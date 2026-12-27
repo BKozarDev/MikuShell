@@ -39,6 +39,8 @@ namespace MacShell
         protected virtual string Closed { get { return "Не запущен"; } }
         protected abstract bool OnLeft { get; }
         protected abstract double Wide(bool small);
+        protected virtual bool Off { get { return false; } }        // the program is closed: only its icon stays, the others get the room
+        protected double Span(bool small) { return Off ? High : Wide(small); }
         protected abstract FrameworkElement Build();                // the content for the present state
         protected abstract void Begin();
         protected abstract void End();
@@ -78,7 +80,7 @@ namespace MacShell
         protected void Fill() { if (!stopped) panel.Child = Build(); }
         protected void ClientChanged()
         {
-            Fill();
+            Fill(); Follow(); // a closed program takes less room
             if (shown && !stopped && panel.IsVisible) Motion.Card.Play(panel.Child);
         }
 
@@ -88,10 +90,10 @@ namespace MacShell
             double u = d.Unit, room = (OnLeft ? d.RestLeft - d.Monitor.Bounds.Left : d.Monitor.Bounds.Right - d.RestRight) / u - 2 * Gap;
             int before = 0;
             foreach (var i in all) if (i != this && i.OnLeft == OnLeft && i.Rank < Rank && i.shown) before += i.at.Right - i.at.Left + i.gapPx;
-            room -= before / u; bool less = room < Wide(false);
-            if (room < Wide(true)) { Hide(); return; }
+            room -= before / u; bool less = room < Span(false);
+            if (room < Span(true)) { Hide(); return; }
             if (less != small) { small = less; wide = 0; Fill(); }
-            double w = Wide(small); int pw = (int)Math.Round(w * u), ph = (int)Math.Round(High * u), g = (int)Math.Round(Gap * u), x = OnLeft ? (int)Math.Round(d.Left) - g - pw - before : (int)Math.Round(d.Right) + g + before, y = d.Bottom - (int)Math.Round((High + 8) * u) + (int)Math.Round(d.Down);
+            double w = Span(small); int pw = (int)Math.Round(w * u), ph = (int)Math.Round(High * u), g = (int)Math.Round(Gap * u), x = OnLeft ? (int)Math.Round(d.Left) - g - pw - before : (int)Math.Round(d.Right) + g + before, y = d.Bottom - (int)Math.Round((High + 8) * u) + (int)Math.Round(d.Down);
             gapPx = g; bool size = !shown || at.Right - at.Left != pw || at.Bottom - at.Top != ph || w != wide;
             if (shown && !size && at.Left == x && at.Top == y) return; wide = w; at = new RECT { Left = x, Top = y, Right = x + pw, Bottom = y + ph };
             Native.SetWindowPos(plate.Handle, IntPtr.Zero, x, y, pw, ph, Native.SWP_NOACTIVATE | Native.SWP_NOZORDER); Native.SetWindowPos(hwnd, IntPtr.Zero, x, y, pw, ph, Native.SWP_NOACTIVATE | Native.SWP_NOZORDER);
@@ -126,7 +128,7 @@ namespace MacShell
         {
             var b = new MenuBarModule.FlatButton(face, new Thickness(0), 10) { Width = width, Height = Pic, HoverBrush = Brushes.Transparent, HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Stretch }; AutomationProperties.SetName(b, name); b.Click += delegate { click(); }; return b;
         }
-        // Keep the same footprint so the other islands don't move when a program opens or closes.
+        // The icon alone, with an arrow: it starts the program.
         protected FrameworkElement ClosedClient(FrameworkElement icon)
         {
             var b = ClientStatus(icon, Closed, "Запустить", delegate { OpenApp(); WidgetClients.ProgramsChanged(); });
@@ -136,7 +138,7 @@ namespace MacShell
         }
         protected MenuBarModule.FlatButton ClientStatus(FrameworkElement icon, string state, string action, Action click)
         {
-            bool tiny = Wide(small) < 100, narrow = Wide(small) < 260;
+            bool tiny = Span(small) < 100, narrow = Span(small) < 260;
             var row = new DockPanel { Margin = new Thickness(9, 0, 9, 0), VerticalAlignment = VerticalAlignment.Center };
             if (tiny)
             {
@@ -185,6 +187,7 @@ namespace MacShell
     {
         protected override bool OnLeft { get { return false; } }
         protected override double Wide(bool small) { return small ? 196 : 336; }
+        protected override bool Off { get { return there == false; } }
         protected abstract string Program { get; }                  // its EXE, for the mixer and the window
         protected abstract string Address { get; }                  // starts it when it is not among the programs
         protected abstract string Cover { get; }                    // what a click on the cover does, for screen readers
@@ -377,6 +380,7 @@ namespace MacShell
         protected override string Title { get { return "Discord"; } }
         protected override bool OnLeft { get { return true; } }
         protected override double Wide(bool small) { return small ? 177 : Features.Config.DiscordIcon ? 333 : 275; }
+        protected override bool Off { get { return there == false; } }
 
         DiscordLink link; DiscordState now = new DiscordState(); string id; internal static DiscordState Fake; // for the tests
         bool? there;

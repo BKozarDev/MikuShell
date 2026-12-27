@@ -78,7 +78,8 @@ namespace MacShell
                     foreach (int state in new[] { -1, 0, 1, 2 }) // closed, no song, playing, paused
                     {
                         Set(yandex, "small", small); Set(yandex, "there", state >= 0); Set(yandex, "music", state < 0 ? null : songs[state]); Set(yandex, "heard", state > 0); Set(yandex, "level", 0.6);
-                        var content = (FrameworkElement)typeof(YandexModule).GetMethod("Build", Fields).Invoke(yandex, null); double width = small ? 196 : 336;
+                        var content = (FrameworkElement)typeof(YandexModule).GetMethod("Build", Fields).Invoke(yandex, null); double width = (double)typeof(YandexModule).GetMethod("Span", Fields).Invoke(yandex, new object[] { small });
+                        Check(width == (state < 0 ? 72 : small ? 196 : 336), "width " + width);
                         var tile = new Border { Width = width, Height = 72, Child = content, Background = Theme.DockSolid, CornerRadius = new CornerRadius(20), BorderBrush = Theme.DockStroke, BorderThickness = new Thickness(1), Margin = new Thickness(6) };
                         root.Children.Add(tile);
                     }
@@ -93,7 +94,7 @@ namespace MacShell
                 foreach (int i in new[] { 6, 7 }) Check((Children<Button>(root.Children[i]).First().ToolTip as string ?? "") == songs[i - 5].Title + ", " + songs[i - 5].Artist, "narrow widget does not tell the song");
                 Check(Children<Button>(root.Children[2]).First().ToolTip == null && Children<Button>(root.Children[5]).First().ToolTip == null, "needless hint on the cover");
                 var labels = Children<MacText>(root).ToArray();
-                Check(labels.Count(t => t.Text == "Не запущена" && t.ActualWidth > 0) == 2, "closed state");
+                Check(Children<Button>(root).Count(b => AutomationProperties.GetName(b) == "Яндекс Музыка не запущена. Запустить Яндекс Музыку" && (string)b.ToolTip == "Запустить Яндекс Музыку") == 2, "closed state");
                 Check(labels.Any(t => t.Text == "Ничего не играет") && labels.Any(t => t.Text == "Группа крови") && labels.Any(t => t.Text == "Кино"), "song or empty state lost");
                 Check(!labels.Any(t => t.Text.Contains("Spotify")), "Spotify named in the Yandex Music widget");
                 Snapshot(root, "yandex-" + theme);
