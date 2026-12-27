@@ -2,7 +2,7 @@
 # The user's settings and sign-ins are not in that folder and are not touched: %LOCALAPPDATA%\MacShell\app.
 $r = $PSScriptRoot; $to = Join-Path (Split-Path $r) 'Program'; $exe = "$to\MacShell.exe"; $data = "$env:LOCALAPPDATA\MacShell\app"
 $ErrorActionPreference = 'Stop'; $new = "$r\build\base\MacShell.exe"; $v = [Diagnostics.FileVersionInfo]::GetVersionInfo($new).FileVersion
-$log = [IO.File]::ReadAllText("$r\CHANGELOG.md"); if (-not $log.Contains("## $($v -replace '(\.0)+$','')") -and -not $log.Contains("## $($v -replace '\.0$','')")) { throw "CHANGELOG.md says nothing about $v" }
+$log = [IO.File]::ReadAllText("$r\CHANGELOG.md"); if (-not $log.Contains("## $($v -replace '(\.0){1,2}$', '') ")) { throw "CHANGELOG.md says nothing about $v" }
 New-Item -ItemType Directory -Force $to | Out-Null
 if (Test-Path $exe) {
     $old = "$r\backup\programs\$(Get-Date -Format 'yyyy-MM-dd HH-mm') $([Diagnostics.FileVersionInfo]::GetVersionInfo($exe).FileVersion)"; New-Item -ItemType Directory -Force $old | Out-Null; Copy-Item $exe $old
