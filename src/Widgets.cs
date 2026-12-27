@@ -4,7 +4,6 @@
 //   DiscordModule  the voice channel, microphone and sound, through DiscordLink.cs.
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Windows;
@@ -75,11 +74,19 @@ namespace MacShell
         void OnFeatures() { if (stopped) return; if (light != Theme.Light) { light = Theme.Light; Dress(); Fill(); } Changed(); }
         protected virtual void Changed() { }
         protected void Fill() { if (!stopped) panel.Child = Build(); }
+        protected void ClientChanged()
+        {
+            Fill();
+            if (shown && !stopped && panel.IsVisible) Motion.Card.Play(panel.Child);
+        }
 
         protected void Follow()
         {
             if (stopped) return; var d = DockModule.Now; if (!d.Visible) { Hide(); return; }
-            double u = d.Unit, room = (OnLeft ? d.RestLeft - d.Monitor.Bounds.Left : d.Monitor.Bounds.Right - d.RestRight) / u - 2 * Gap; int before = all.Where(i => i != this && i.OnLeft == OnLeft && i.Rank < Rank && i.shown).Sum(i => i.at.Right - i.at.Left + i.gapPx); room -= before / u; bool less = room < Wide(false);
+            double u = d.Unit, room = (OnLeft ? d.RestLeft - d.Monitor.Bounds.Left : d.Monitor.Bounds.Right - d.RestRight) / u - 2 * Gap;
+            int before = 0;
+            foreach (var i in all) if (i != this && i.OnLeft == OnLeft && i.Rank < Rank && i.shown) before += i.at.Right - i.at.Left + i.gapPx;
+            room -= before / u; bool less = room < Wide(false);
             if (room < Wide(true)) { Hide(); return; }
             if (less != small) { small = less; wide = 0; Fill(); }
             double w = Wide(small); int pw = (int)Math.Round(w * u), ph = (int)Math.Round(High * u), g = (int)Math.Round(Gap * u), x = OnLeft ? (int)Math.Round(d.Left) - g - pw - before : (int)Math.Round(d.Right) + g + before, y = d.Bottom - (int)Math.Round((High + 8) * u) + (int)Math.Round(d.Down);
@@ -117,6 +124,46 @@ namespace MacShell
         {
             var b = new MenuBarModule.FlatButton(face, new Thickness(0), 10) { Width = width, Height = Pic, HoverBrush = Brushes.Transparent, HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Stretch }; AutomationProperties.SetName(b, name); b.Click += delegate { click(); }; return b;
         }
+        // Keep the same footprint so the other islands don't move when a program opens or closes.
+        protected FrameworkElement ClosedClient(FrameworkElement icon)
+        {
+            var b = ClientStatus(icon, "Не запущен", "Запустить", delegate { OpenApp(); WidgetClients.ProgramsChanged(); });
+            AutomationProperties.SetName(b, Title + " не запущен. Запустить " + Title);
+            b.ToolTip = "Запустить " + Title;
+            return b;
+        }
+        protected MenuBarModule.FlatButton ClientStatus(FrameworkElement icon, string state, string action, Action click)
+        {
+            bool tiny = Wide(small) < 100, narrow = Wide(small) < 260;
+            var row = new DockPanel { Margin = new Thickness(9, 0, 9, 0), VerticalAlignment = VerticalAlignment.Center };
+            if (tiny)
+            {
+                var go = Sign("\uE72A", 11, Brushes.White);
+                row.Children.Add(new Grid { Children = { icon, new Border { Width = 22, Height = 22, Background = Theme.Selection,
+                    BorderBrush = Theme.DockSolid, BorderThickness = new Thickness(2), CornerRadius = new CornerRadius(11),
+                    VerticalAlignment = VerticalAlignment.Bottom, HorizontalAlignment = HorizontalAlignment.Right,
+                    Margin = new Thickness(0, 0, -4, -4), Child = go } } });
+            }
+            else
+            {
+                row.Children.Add(icon);
+                if (action != null)
+                {
+                    var key = new Border { Background = Theme.Hover, CornerRadius = new CornerRadius(14),
+                        Padding = new Thickness(narrow ? 6 : 12, 6, narrow ? 6 : 12, 6), VerticalAlignment = VerticalAlignment.Center,
+                        Child = narrow ? Sign("\uE72A", 13) : MenuBarModule.Label(action, 12, FontWeights.SemiBold) };
+                    DockPanel.SetDock(key, Dock.Right); row.Children.Add(key);
+                }
+                var words = Lines(Title, state); words.Margin = new Thickness(small ? 8 : 12, 0, 2, 0); row.Children.Add(words);
+            }
+            var button = new MenuBarModule.FlatButton(row, new Thickness(0), Radius - 1)
+            {
+                HorizontalContentAlignment = HorizontalAlignment.Stretch, ToolTip = Title + " · " + state + (action == null ? "" : " · " + action)
+            };
+            AutomationProperties.SetName(button, (string)button.ToolTip);
+            button.Click += delegate { click(); };
+            return button;
+        }
         // The program's window comes to the front; without one the program is started.
         protected static void Bring(string exe, Action start)
         {
@@ -138,7 +185,7 @@ namespace MacShell
         protected override bool OnLeft { get { return false; } }
         protected override double Wide(bool small) { return small ? 196 : 336; }
 
-        readonly DockWorker worker = new DockWorker(); GlobalSystemMediaTransportControlsSessionManager manager; GlobalSystemMediaTransportControlsSession session; DispatcherTimer again; CcMusic music; volatile bool asked; bool there; int tries;
+        readonly DockWorker worker = new DockWorker(); GlobalSystemMediaTransportControlsSessionManager manager; GlobalSystemMediaTransportControlsSession session; DispatcherTimer again; CcMusic music; volatile bool asked; bool? there; int tries;
         internal static Func<CcMusic> Fake;                         // for the tests
 
         protected override void Begin()
@@ -148,8 +195,48 @@ namespace MacShell
         }
         protected override void End()
         {
-            again.Stop(); hear.Stop(); AppIndex.Release();
+            CloseBrowser(); WidgetClients.Changed -= Clients; again.Stop(); hear.Stop(); AppIndex.Release();
             worker.Post(delegate { if (manager != null) manager.SessionsChanged -= OnSessions; Drop(); manager = null; }); worker.Stop();
+        }
+        SpotifyWindow browser;
+        protected override bool Using { get { return browser != null && browser.Using; } }
+        protected override void Seen(bool on)
+        {
+            if (on) WidgetClients.Changed += Clients;
+            else { WidgetClients.Changed -= Clients; browser?.Close(); }
+        }
+        void CloseBrowser() { var w = browser; browser = null; w?.Dispose(); }
+        protected override void Changed()
+        {
+            if (browser == null || browser.Light == Theme.Light) return;
+            bool open = browser.IsOpen; CloseBrowser(); if (open) ToggleLibrary();
+        }
+        internal virtual void ToggleLibrary()
+        {
+            try
+            {
+                if (browser == null) browser = new SpotifyWindow(Step);
+                if (browser.IsOpen) { browser.Close(); return; }
+                Shell.Claim(); browser.Music(music); browser.Open(Spot, true);
+            }
+            catch (Exception e) { Log.Error("spotify window", e); CloseBrowser(); }
+        }
+        protected override void More(List<DockMenu.Entry> entries)
+        {
+            if (there != false) entries.Add(new DockMenu.Entry(browser != null && browser.IsOpen ? "Скрыть медиатеку" : "Показать медиатеку", ToggleLibrary));
+        }
+        void Clients(ClientPresence apps)
+        {
+            bool spotify = apps.Spotify;
+            if (stopped || there == spotify || Fake != null) return;
+            bool restart = there == false && spotify;
+            there = spotify;
+            if (!spotify)
+            {
+                CloseBrowser(); music = null; heard = late = false; turn++; hear.Stop();
+            }
+            ClientChanged();
+            if (restart) worker.Post(delegate { try { Find(); } catch (Exception e) { Lost(e); } });
         }
         // On the worker from here on.
         void Connect()
@@ -172,14 +259,17 @@ namespace MacShell
         CcMusic last;
         void Read()
         {
-            CcMusic m = Fake != null ? Fake() : session == null ? null : CcSystem.Of(session, last); last = m; bool runs = session != null || Process.GetProcessesByName("Spotify").Length > 0;
+            CcMusic m = Fake != null ? Fake() : session == null ? null : CcSystem.Of(session, last); last = m;
             Post(delegate
             {
                 if (m != null && m.Pixels != null) { var b = BitmapSource.Create(m.Width, m.Height, 96, 96, PixelFormats.Bgr32, null, m.Pixels, m.Width * 4); b.Freeze(); var i = new ImageBrush(b) { Stretch = Stretch.UniformToFill }; RenderOptions.SetBitmapScalingMode(i, BitmapScalingMode.HighQuality); i.Freeze(); m.Image = i; m.Pixels = null; }
-                music = m; there = runs; if (slider != null && slider.IsMouseCaptured) late = true; else Fill(); lates = 0; Hear(); if (m != null && m.Image == null && m.Reads < 3) { again.Interval = TimeSpan.FromMilliseconds(600); again.Start(); }
+                if ((music != null && m == null) || (there == false && m != null)) WidgetClients.ProgramsChanged();
+                music = m; if (browser != null && browser.IsOpen) browser.Music(m); if (slider != null && slider.IsMouseCaptured) late = true; else Fill();
+                if (there == false) return;
+                lates = 0; Hear(); if (m != null && m.Image == null && m.Reads < 3) { again.Interval = TimeSpan.FromMilliseconds(600); again.Start(); }
             });
         }
-        void Lost(Exception e) { Log.Write("spotify: " + e.GetBaseException().GetType().Name); last = null; Drop(); try { if (manager != null) manager.SessionsChanged -= OnSessions; } catch (Exception) { } manager = null; Post(delegate { music = null; Fill(); again.Interval = TimeSpan.FromSeconds(2); again.Start(); }); }
+        void Lost(Exception e) { Log.Write("spotify: " + e.GetBaseException().GetType().Name); last = null; Drop(); try { if (manager != null) manager.SessionsChanged -= OnSessions; } catch (Exception) { } manager = null; Post(delegate { music = null; browser?.Music(null); Fill(); again.Interval = TimeSpan.FromSeconds(2); again.Start(); }); }
 
         // UI thread. The volume of Spotify alone, as in the mixer of Windows. Another program may change it too: it is read again with every song, and when the mouse comes.
         const string Program = "Spotify"; MenuBarModule.VolumeSlider slider; MacText loud; MenuBarModule.FlatButton mute; DispatcherTimer hear; double level = 1; bool heard, late; volatile bool muted, setting; int lates, turn;
@@ -201,7 +291,7 @@ namespace MacShell
             if (!heard) return; level = Math.Max(0, Math.Min(1, to)); muted = quiet; turn++; Paint(); if (setting) return; setting = true; // only the newest value counts
             worker.Post(delegate { double l = 0; bool m = false; try { setting = false; l = level; m = muted; AppVolume.Set(Program, l, m); } catch (Exception e) { Log.Write("spotify volume: " + e.GetType().Name); } });
         }
-        protected override void Wheel(double notches) { Loud(level + notches * 0.05, false); }
+        protected override void Wheel(double notches) { if (there != false) Loud(level + notches * 0.05, false); }
         protected override void Entered() { if (slider != null && !slider.IsMouseCaptured) { lates = 4; Hear(); } }
         FrameworkElement Sound()
         {
@@ -212,19 +302,24 @@ namespace MacShell
         }
         void Step(int n)
         {
-            var m = music; if (m == null) { OpenApp(); return; }
+            var m = music; if (m == null) { ToggleLibrary(); return; }
             worker.Post(delegate { try { var s = m.Session as GlobalSystemMediaTransportControlsSession; if (s != null) CcSystem.Wait(n < 0 ? s.TrySkipPreviousAsync() : n > 0 ? s.TrySkipNextAsync() : s.TryTogglePlayPauseAsync()); } catch (Exception e) { Lost(e); } });
         }
         protected override void OpenApp() { Bring("Spotify", delegate { StartApp("Spotify", "spotify:"); }); }
         protected override FrameworkElement Build()
         {
+            if (there == false)
+            {
+                slider = null; mute = null; loud = null;
+                return ClosedClient(WidgetArt.Spotify(Pic));
+            }
             var m = music; var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(9, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
-            var cover = new Border { Width = Pic, Height = Pic, CornerRadius = new CornerRadius(Theme.CardRadius), Background = m != null && m.Image != null ? (Brush)m.Image : Theme.Frozen(0xFF, 0x1D, 0xB9, 0x54) }; if (m == null || m.Image == null) cover.Child = Sign("\uE8D6", 22, Brushes.White);
-            row.Children.Add(Plain("Открыть Spotify", cover, Pic, OpenApp));
-            if (!small) { var t = Lines(m == null ? "Spotify" : m.Title, m != null ? m.Artist : there ? "Ничего не играет" : "Не запущен"); var b = Plain(m == null ? "Spotify" : m.Title + ", " + m.Artist, t, 128, OpenApp); b.Margin = new Thickness(11, 0, 6, 0); row.Children.Add(b); } else row.Children.Add(new Border { Width = 8 });
+            FrameworkElement cover = m != null && m.Image != null ? (FrameworkElement)new Border { Width = Pic, Height = Pic, CornerRadius = new CornerRadius(Theme.CardRadius), Background = m.Image } : WidgetArt.Spotify(Pic);
+            row.Children.Add(Plain("Медиатека Spotify", cover, Pic, ToggleLibrary));
+            if (!small) { var t = Lines(m == null ? there == true ? "Выбрать музыку" : "Spotify" : m.Title, m != null ? m.Artist : there == true ? "Ничего не играет" : "Проверка…"); var b = Plain(m == null ? "Выбрать музыку" : m.Title + ", " + m.Artist, t, 128, ToggleLibrary); b.Margin = new Thickness(11, 0, 6, 0); row.Children.Add(b); } else row.Children.Add(new Border { Width = 8 });
             var keys = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 1) }; var right = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Children = { keys, Sound() } }; row.Children.Add(right);
             var back = Round("Назад", Sign("\uE892", 15), 36, delegate { Step(-1); }); back.IsEnabled = m != null && m.CanPrevious; keys.Children.Add(back);
-            var play = Round(m == null ? "Открыть Spotify" : m.Playing ? "Пауза" : "Воспроизвести", Sign(m != null && m.Playing ? "\uE769" : "\uE768", 20), 36, delegate { Step(0); }); play.Margin = new Thickness(4, 0, 4, 0); play.IsEnabled = m == null || m.CanPlay; keys.Children.Add(play);
+            var play = Round(m == null ? "Выбрать музыку" : m.Playing ? "Пауза" : "Воспроизвести", Sign(m != null && m.Playing ? "\uE769" : "\uE768", 20), 36, delegate { Step(0); }); play.Margin = new Thickness(4, 0, 4, 0); play.IsEnabled = m == null || m.CanPlay; keys.Children.Add(play);
             var next = Round("Вперёд", Sign("\uE893", 15), 36, delegate { Step(1); }); next.IsEnabled = m != null && m.CanNext; keys.Children.Add(next); return row;
         }
     }
@@ -238,20 +333,58 @@ namespace MacShell
         protected override double Wide(bool small) { return small ? 177 : Features.Config.DiscordIcon ? 333 : 275; }
 
         DiscordLink link; DiscordState now = new DiscordState(); string id; internal static DiscordState Fake; // for the tests
-        protected override void Begin() { AppIndex.Acquire(); id = Features.Config.DiscordId; link = new DiscordLink(id, delegate (DiscordState s) { ui.BeginInvoke(new Action(delegate { if (stopped) return; now = Fake ?? s; if (window != null) window.State(now); Fill(); })); }); }
-        protected override void End() { Drop(); link.Stop(); AppIndex.Release(); }
+        bool? there;
+        protected override void Begin()
+        {
+            AppIndex.Acquire(); id = Features.Config.DiscordId;
+            link = new DiscordLink(id, s => ui.BeginInvoke(new Action(delegate
+            {
+                if (stopped) return;
+                s = Fake ?? s;
+                if (s.Stage == DiscordStage.Ready && Fake == null) there = true;
+                if (now.Same(s)) return;
+                bool membersOnly = now.SameCard(s);
+                now = s;
+                if (now.Stage == DiscordStage.Off || there == false) WidgetClients.ProgramsChanged();
+                if (window != null) window.State(now);
+                if (membersOnly) { RefreshStrip(); return; }
+                Fill();
+            })));
+        }
+        protected override void End() { WidgetClients.Changed -= Clients; Drop(); link.Stop(); AppIndex.Release(); }
+        void Clients(ClientPresence apps)
+        {
+            if (stopped || there == apps.Discord || Fake != null) return;
+            there = apps.Discord;
+            if (!apps.Discord)
+            {
+                wanted = false;
+                now = new DiscordState { Stage = id == "" ? DiscordStage.NoId : DiscordStage.Off };
+                if (window != null) window.State(now);
+            }
+            else if (link != null) link.Wake();
+            ClientChanged();
+        }
         DiscordWindow window; bool wanted, icon = Features.Config.DiscordIcon;
         void Drop() { var w = window; window = null; if (w != null) w.Dispose(); }
         protected override bool Using { get { return window != null && window.Using; } }
         // With the Dock the window goes and comes, but not again by itself after a game has covered it.
-        protected override void Seen(bool on) { if (on) { if (wanted) { wanted = false; List(false); } } else if (window != null) { wanted = window.IsOpen && !(Spot.Monitor != null && Shell.IsFullscreen(Spot.Monitor)); window.Close(); } }
+        protected override void Seen(bool on)
+        {
+            if (on) { WidgetClients.Changed += Clients; if (wanted) { wanted = false; List(false); } }
+            else
+            {
+                WidgetClients.Changed -= Clients;
+                if (window != null) { wanted = window.IsOpen && !(Spot.Monitor != null && Shell.IsFullscreen(Spot.Monitor)); window.Close(); }
+            }
+        }
         void List(bool focus)
         {
             try { if (window == null) window = new DiscordWindow(link, now, OpenApp); if (window.IsOpen) window.Close(); else { if (focus) Shell.Claim(); window.Open(Spot, focus); } } catch (Exception e) { Log.Error("discord", e); Drop(); }
         }
         protected override void Changed() { if (window != null && window.Light != Theme.Light) { bool open = window.IsOpen; Drop(); if (open) List(false); } if (icon != Features.Config.DiscordIcon) { icon = !icon; Fill(); Follow(); } if (Features.Config.DiscordId == id) return; id = Features.Config.DiscordId; link.Use(id); }
         protected override void OpenApp() { Bring("Discord", delegate { StartApp("Discord", "discord:"); }); }
-        protected override void More(List<DockMenu.Entry> l) { if (now.Stage == DiscordStage.Ready) l.Add(new DockMenu.Entry(window != null && window.IsOpen ? "Скрыть каналы" : "Показать каналы", delegate { List(true); })); l.Add(new DockMenu.Entry("Настройка…", delegate { Program.Open("--settings"); })); }
+        protected override void More(List<DockMenu.Entry> l) { if (there != false && now.Stage == DiscordStage.Ready) l.Add(new DockMenu.Entry(window != null && window.IsOpen ? "Скрыть каналы" : "Показать каналы", delegate { List(true); })); l.Add(new DockMenu.Entry("Настройка…", delegate { Program.Open("--settings"); })); }
 
         void Click()
         {
@@ -259,29 +392,82 @@ namespace MacShell
         }
         protected override FrameworkElement Build()
         {
+            strip = null; quick = null;
+            if (there == false) return ClosedClient(WidgetArt.Discord(Pic));
             var s = now; bool ready = s.Stage == DiscordStage.Ready; string first, second;
             switch (s.Stage)
             {
                 case DiscordStage.NoId: first = "Discord"; second = "Укажите Client ID"; break;
-                case DiscordStage.Off: first = "Discord"; second = "Не запущен"; break;
+                case DiscordStage.Off: first = "Discord"; second = there == true ? "Нет связи с Discord" : "Проверка…"; break;
                 case DiscordStage.NoConsent: first = "Discord"; second = "Войти в Discord"; break;
                 case DiscordStage.Asking: first = "Discord"; second = "Разрешите доступ"; break;
                 case DiscordStage.Refused: first = "Нет доступа"; second = s.Error ?? "Повторить вход"; break;
                 case DiscordStage.Joining: first = "Discord"; second = "Подключение…"; break;
                 default: first = s.InChannel ? (string.IsNullOrEmpty(s.Channel) ? "Звонок" : s.Channel) : "Не в канале"; second = s.InChannel ? s.Guild ?? "" : "Discord"; break;
             }
+            if (!ready)
+            {
+                string action = s.Stage == DiscordStage.NoId ? "Настроить" :
+                    s.Stage == DiscordStage.NoConsent || s.Stage == DiscordStage.Refused ? "Подключить" :
+                    s.Stage == DiscordStage.Off && there == true ? "Открыть" : null;
+                return ClientStatus(WidgetArt.Discord(Pic), second, action, Click);
+            }
             var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(small ? 9 : 15, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
-            if (small || Features.Config.DiscordIcon) { var p = Plain(first + ", " + second, Face(s), Pic, Click); p.Margin = new Thickness(small ? 0 : -6, 0, small ? 8 : 12, 0); row.Children.Add(p); }
-            if (!small) { var b = Plain(first + ", " + second, Lines(first, second), 144, Click); b.Margin = new Thickness(0, 0, 8, 0); row.Children.Add(b); } // to the right of the buttons there is as much room as above and below them
+            if (small || Features.Config.DiscordIcon)
+            {
+                quick = Plain(first + ", " + second, Face(s), Pic, Click);
+                quick.Margin = new Thickness(small ? 0 : -6, 0, small ? 8 : 12, 0); row.Children.Add(quick);
+            }
+            if (!small)
+            {
+                strip = new DockPanel { Margin = new Thickness(0, 3, 0, 0), Height = 23 };
+                var label = new ChatLabel(first, 13.5, FontWeights.SemiBold) { ToolTip = first };
+                var info = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Children = { label, strip } };
+                var b = Plain(first + ", " + second, info, 144, Click);
+                b.Margin = new Thickness(0, 0, 8, 0); row.Children.Add(b);
+            }
+            RefreshStrip();
             bool off = s.Mute || s.Deaf;
             row.Children.Add(Toggle(off ? "Включить микрофон" : "Выключить микрофон", "\uE720", ready && off, ready, delegate { if (s.Deaf) link.Set(false, false); else link.Set(!s.Mute, null); }));
             var ear = Toggle(s.Deaf ? "Включить звук" : "Выключить звук", "\uE7F6", ready && s.Deaf, ready, delegate { link.Set(null, !s.Deaf); }); ear.Margin = new Thickness(8, 0, 0, 0); row.Children.Add(ear); return row;
         }
-        // The picture of the server one is talking on; otherwise a sign for Discord.
+        DockPanel strip;
+        MenuBarModule.FlatButton quick;
+        void RefreshStrip()
+        {
+            var people = now.InChannel ? now.Members : null;
+            string guild = now.InChannel ? now.Guild ?? "" : "Discord";
+            if (quick != null) quick.ToolTip = (now.Channel ?? "Discord") + (people != null && people.Count > 0 ?
+                Environment.NewLine + string.Join(", ", people.Take(8).Select(p => p.Name)) + (people.Count > 8 ? "…" : "") : "");
+            if (strip == null) return;
+            strip.Children.Clear();
+            if (people != null && people.Count > 0)
+            {
+                var icons = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 6, 0) };
+                foreach (var member in people.Take(3))
+                {
+                    var avatar = DiscordFaces.Tile(member.Name, member.Icon, 19, 9.5);
+                    var item = new Border { BorderBrush = Theme.DockSolid, BorderThickness = new Thickness(1.5), CornerRadius = new CornerRadius(11),
+                        ToolTip = member.Name, Margin = new Thickness(icons.Children.Count > 0 ? -4 : 0, 0, 0, 0), Child = avatar };
+                    AutomationProperties.SetName(item, member.Name);
+                    icons.Children.Add(item);
+                }
+                if (people.Count > 3) icons.Children.Add(new ChatLabel("+" + (people.Count - 3), 11, FontWeights.SemiBold) { Margin = new Thickness(3, 0, 0, 0) });
+                DockPanel.SetDock(icons, Dock.Left); strip.Children.Add(icons);
+            }
+            strip.Children.Add(new ChatLabel(guild, 12, FontWeights.Normal, Theme.DockDetail) { ToolTip = guild });
+        }
         FrameworkElement Face(DiscordState s)
         {
-            if (s.Stage == DiscordStage.Ready && s.InChannel && s.GuildId != null && s.Guild != null && Features.Config.DiscordIcon) return DiscordFaces.Tile(s.Guild, s.Icon, Pic, Theme.CardRadius, delegate { if (!stopped && now.GuildId == s.GuildId) Fill(); });
-            return new Border { CornerRadius = new CornerRadius(Theme.CardRadius), Background = Theme.Frozen(0xFF, 0x58, 0x65, 0xF2), Child = Sign("\uE8BD", 23, Brushes.White) };
+            if (s.InChannel && s.GuildId != null && s.Guild != null && Features.Config.DiscordIcon && DiscordFaces.Address(s.Icon) != null)
+            {
+                var image = DiscordFaces.Tile(s.Guild, s.Icon, Pic, Theme.CardRadius);
+                var badge = new Border { Background = Theme.DockSolid, Padding = new Thickness(1.5), CornerRadius = new CornerRadius(6),
+                    HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Bottom,
+                    Margin = new Thickness(0, 0, -3, -3), Child = WidgetArt.Discord(19) };
+                return new Grid { Children = { image, badge } };
+            }
+            return WidgetArt.Discord(Pic);
         }
         // Off is red with a line through it.
         static MenuBarModule.FlatButton Toggle(string name, string glyph, bool off, bool ready, Action click)

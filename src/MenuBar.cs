@@ -33,6 +33,8 @@ namespace MacShell
         IntPtr front;                                               // the monitor of the active window
         bool more;                                                  // the icons behind the arrow are shown
         Under under;
+        readonly DevicePower peripherals = new DevicePower();
+        Border powerPanel;
         readonly Audio audio = new Audio(), mic = new Audio(true);
         DispatcherTimer clock, layoutPoll, replace;
         Flyout flyout; Button flyoutOwner;
@@ -47,12 +49,13 @@ namespace MacShell
         {
             live = this;
             running = true;
+            peripherals.Changed += UpdatePeripherals;
             TrayModule.Changed += UpdateTray;
             audio.Changed += UpdateVolume;
             audio.Start(ui); mic.Start(ui);
 
             clock = new DispatcherTimer(); clock.Tick += delegate { Minute(); };
-            layoutPoll = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(300) }; layoutPoll.Tick += delegate { UpdateLayout(); };
+            layoutPoll = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(300) }; layoutPoll.Tick += delegate { UpdateLayout(); peripherals.CheckMouse(); };
             replace = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(400) }; replace.Tick += delegate { replace.Stop(); foreach (var b in bars) b.Place(); };
 
 
@@ -65,7 +68,7 @@ namespace MacShell
             NetworkChange.NetworkAddressChanged += OnNetwork;
             NetworkChange.NetworkAvailabilityChanged += OnNetworkAvailable;
 
-            Rebuild();
+            Rebuild(); peripherals.Configure();
             under = new Under(delegate (string d) { var b = bars.FirstOrDefault(x => x.Monitor.Device == d); return b != null && b.Visible ? b.Lower : 0; });
             UpdateLayout(); layoutPoll.Start();
             RefreshNetwork();
@@ -83,6 +86,7 @@ namespace MacShell
             Features.Changed -= OnFeatures; Taskbar.PeekChanged -= OnFeatures;
             NetworkChange.NetworkAddressChanged -= OnNetwork;
             NetworkChange.NetworkAvailabilityChanged -= OnNetworkAvailable;
+            peripherals.Changed -= UpdatePeripherals; peripherals.Stop();
             TrayModule.Changed -= UpdateTray; if (under != null) under.Stop();
             audio.Changed -= UpdateVolume;
             foreach (var t in new[] { clock, layoutPoll, replace }) if (t != null) t.Stop();
@@ -108,7 +112,7 @@ namespace MacShell
                 try { b = new Bar(this, m); bars.Add(b); b.Place(); b.ApplyVisibility(); }
                 catch (Exception e) { Log.Error("bar create " + m.Device, e); if (b != null && !bars.Contains(b)) b.Close(); }
             }
-            Front(); UpdateTray(); UpdateVolume(); UpdateClock(); UpdateBattery();
+            Front(); UpdateTray(); UpdateVolume(); UpdateClock(); UpdateBattery(); UpdatePeripherals();
             foreach (var b in bars) { b.LayoutLabel.Text = layoutText; SetNetwork(b); }
         }
 
@@ -125,7 +129,8 @@ namespace MacShell
         }
         // The active window was carried to another screen.
         void CheckFront() { IntPtr h = Shell.Foreground; if (bars.Count < 2 || h == IntPtr.Zero || Native.MonitorFromWindow(h, 2) == front || Native.IsIconic(h)) return; string c = Native.Class(h); if (c != "Progman" && c != "WorkerW" && !ActiveApp.Passing(h, c)) Front(); }
-        void UpdateTray() { var all = TrayModule.Icons; if (!all.Any(i => !i.Shown)) more = false; foreach (var b in bars) Try("tray", delegate { b.Icons(all, more); }); }
+        void UpdateTray() { UpdateTray(TrayModule.Icons); }
+        void UpdateTray(List<TrayIcon> all) { if (!all.Any(i => !i.Shown)) more = false; foreach (var b in bars) Try("tray", delegate { b.Icons(all, more); }); }
         void OnExplorer() { foreach (var b in bars) b.Reregister(); }
         void OnFullscreen()
         {
@@ -142,7 +147,8 @@ namespace MacShell
                 case 0x21: handled = true; return new IntPtr(3);                 // WM_MOUSEACTIVATE: MA_NOACTIVATE
                 case AppBarMessage: if ((int)w.ToInt64() == 1) { replace.Stop(); replace.Start(); } break; // ABN_POSCHANGED
                 case 0x1E: CultureInfo.CurrentCulture.ClearCachedData(); TimeZoneInfo.ClearCachedData(); Minute(); break; // WM_TIMECHANGE
-                case 0x218: ui.BeginInvoke(new Action(Minute)); break;             // WM_POWERBROADCAST
+                case 0x219: peripherals.DevicesChanged(); break;                   // WM_DEVICECHANGE
+                case 0x218: if (w.ToInt64() == 18) peripherals.DevicesChanged(); ui.BeginInvoke(new Action(Minute)); break;             // WM_POWERBROADCAST
                 case 0x2E0: handled = true; ui.BeginInvoke(new Action(delegate { if (running) Rebuild(); })); break; // WM_DPICHANGED
                 case 0x20A:                                                        // WM_MOUSEWHEEL
                     if (bar.Volume.IsVisible && Contains(bar.Volume, l)) { handled = true; audio.Step((short)(w.ToInt64() >> 16) / 120.0 * 0.02); }
@@ -261,10 +267,26 @@ namespace MacShell
         }
 
         bool light = Theme.Light;
+        void UpdatePeripherals()
+        {
+            foreach (var b in bars) b.ShowPower(peripherals.Items);
+            if (powerPanel == null || flyout == null) return;
+            if (peripherals.Items.Length == 0) { CloseFlyout(); return; }
+            var m = flyout.Monitor;
+            powerPanel.Child = PowerView.Panel(peripherals.Items, m.Bounds.Height / m.Scale - BarHeight - 18);
+            flyout.Fit();
+        }
+
         void OnFeatures()
         {
+            peripherals.Configure();
             if (light != Theme.Light) { light = Theme.Light; if (dialog != null) dialog.Close(); Rebuild(); return; }
-            foreach (var b in bars) b.Fit();
+            foreach (var b in bars)
+            {
+                b.Fit();
+                b.ApplyVisibility();
+                if (!b.Visible) DismissPanel(b.Monitor);
+            }
             if (flyout != null && !Features.Active("cc") && bars.Any(b => b.Centre == flyoutOwner)) CloseFlyout();
         }
 
@@ -297,7 +319,7 @@ namespace MacShell
         List<MenuEntry> LogoMenu()
         {
             var m = new List<MenuEntry> { new MenuEntry("Об этом компьютере", ShowAbout), null };
-            if (Features.Active("pad")) m.Add(new MenuEntry("Launchpad", LaunchpadModule.Toggle));
+            if (Features.Active("start")) m.Add(new MenuEntry("Launchpad", StartModule.Toggle));
             if (Features.Active("mission")) m.Add(new MenuEntry("Все окна", MissionModule.Toggle));
             if (m.Count > 2) m.Add(null);
             m.AddRange(new[]
@@ -333,11 +355,51 @@ namespace MacShell
         // ---------------------------------------------------------------- menus
 
         static MenuBarModule current;
+        // A borrowed bar does not reserve the screen edge again. Only its own menu,
+        // search and notification surfaces participate in Launchpad's outside-click test.
+        internal static void LauncherChanged(MonitorInfo monitor)
+        {
+            var m = current;
+            if (m == null) return;
+            foreach (var b in m.bars) if (b.Monitor.Device == monitor.Device) b.ApplyVisibility();
+        }
+
+        internal static bool OwnsInput(MonitorInfo monitor, IntPtr hit)
+        {
+            var m = current;
+            if (m == null || !StartModule.BarOn(monitor)) return false;
+            foreach (var b in m.bars)
+                if (b.Visible && b.Monitor.Device == monitor.Device && b.Owns(hit)) return true;
+            var f = m.flyout;
+            return (f != null && f.Monitor.Device == monitor.Device && f.Owns(hit))
+                || SpotlightModule.OwnsInput(hit) || NotesModule.OwnsInput(hit);
+        }
+
+        internal static bool DismissPanel(MonitorInfo monitor)
+        {
+            var m = current;
+            if (m != null && m.flyout != null && m.flyout.Monitor.Device == monitor.Device) { Dismiss(); return true; }
+            if (SpotlightModule.HostedOn(monitor)) { SpotlightModule.Dismiss(); return true; }
+            if (NotesModule.HostedOn(monitor)) { NotesModule.Dismiss(); return true; }
+            return false;
+        }
+
+        // Get fresh work bounds: the bar may have been created before the Dock reserved space.
+        internal static MonitorInfo PanelMonitor(MonitorInfo wanted, bool hosted)
+        {
+            var all = MonitorInfo.All();
+            if (wanted != null) return all.Find(m => m.Device == wanted.Device && (hosted || !Shell.IsFullscreen(m)));
+            all.RemoveAll(Shell.IsFullscreen);
+            POINT p; Native.GetCursorPos(out p);
+            return all.Find(m => p.X >= m.Bounds.Left && p.X < m.Bounds.Right && p.Y >= m.Bounds.Top && p.Y < m.Bounds.Bottom)
+                ?? all.Find(m => m.Primary) ?? all.FirstOrDefault();
+        }
+
         // For what opens without a click elsewhere: a screen corner.
         public static void Dismiss() { var m = current; if (m != null) Try("dismiss", m.CloseFlyout); }
         void CloseFlyout()
         {
-            var f = flyout; flyout = null;
+            var f = flyout; flyout = null; powerPanel = null;
             if (flyoutOwner is BarButton) ((BarButton)flyoutOwner).Open = false; flyoutOwner = null;
             if (f != null) f.Close();
         }
@@ -345,6 +407,8 @@ namespace MacShell
         void Toggle(Bar bar, BarButton owner, Func<FrameworkElement> content)
         {
             bool same = flyoutOwner == owner; CloseFlyout(); if (same) return;
+            if (SpotlightModule.HostedOn(bar.Monitor)) SpotlightModule.Dismiss();
+            if (NotesModule.HostedOn(bar.Monitor)) NotesModule.Dismiss();
             FrameworkElement c = content(); if (c == null) return;
             owner.Open = true; flyoutOwner = owner;
             flyout = new Flyout(bar.Monitor, c, owner, delegate (POINT p) { return bars.Any(b => b.Visible && b.Hit(p)); }, CloseFlyout);
@@ -493,11 +557,12 @@ namespace MacShell
             public MenuEntry(string text, Action run, bool enabled = true) { Text = text; Run = run; Enabled = enabled; }
         }
 
-        // A button without focus, chrome or animation. Real Button, so screen readers can use it.
+        // A real button for automation. Only the background changes, so the hit target stays still.
         internal class FlatButton : Button
         {
             public Brush HoverBrush = Theme.Hover, NormalBrush = Brushes.Transparent, Outline;
             readonly Border face;
+            SolidColorBrush tint;
             public FlatButton(UIElement content, Thickness padding, double radius)
             {
                 Focusable = false; Padding = padding; HorizontalContentAlignment = HorizontalAlignment.Center; VerticalContentAlignment = VerticalAlignment.Center;
@@ -518,22 +583,35 @@ namespace MacShell
                 return Theme.Frozen(c.A, (byte)(c.R * 0.86), (byte)(c.G * 0.86), (byte)(c.B * 0.86));
             }
             static bool Blue(Brush b) { return b == Theme.Selection.Dark || b == Theme.Selection.Light || b == Theme.Accent.Dark || b == Theme.Accent.Light; }
-            protected void Paint()
+            protected void Paint(bool respond = false)
             {
-                bool lit = Lit && IsEnabled; var fill = lit ? HoverBrush : NormalBrush; face.Background = IsPressed && IsEnabled ? Deeper(fill) : fill;
-                if (Blue(HoverBrush) || Blue(NormalBrush)) { var t = face.Child as MacText; if (t != null) t.Foreground = Blue(NormalBrush) || lit ? Theme.OnAccent : (Brush)Theme.Text; }
+                bool lit = Lit && IsEnabled, blue = Blue(HoverBrush) || Blue(NormalBrush);
+                var fill = lit ? HoverBrush : NormalBrush;
+                if (IsPressed && IsEnabled) fill = Deeper(fill);
+                // Apply the press immediately. Ease the return and hover, except when changing
+                // the text colour at the same time (a white label must never sit on a pale plate).
+                if (respond && !blue && !IsPressed && IsEnabled && IsVisible && Motion.Enabled &&
+                    face.Background is SolidColorBrush before && fill is SolidColorBrush after)
+                {
+                    if (tint == null) tint = new SolidColorBrush(before.Color);
+                    else if (tint != before) { tint.BeginAnimation(SolidColorBrush.ColorProperty, null); tint.Color = before.Color; }
+                    face.Background = tint;
+                    Motion.Tint(tint, after.Color, lit ? 75 : 110);
+                }
+                else face.Background = fill;
+                if (blue) { var t = face.Child as MacText; if (t != null) t.Foreground = Blue(NormalBrush) || lit ? Theme.OnAccent : (Brush)Theme.Text; }
                 if (Outline != null) { face.BorderBrush = Outline; face.BorderThickness = new Thickness(1); }
             }
-            protected override void OnIsPressedChanged(DependencyPropertyChangedEventArgs e) { base.OnIsPressedChanged(e); Paint(); }
-            protected override void OnMouseEnter(MouseEventArgs e) { base.OnMouseEnter(e); Paint(); }
-            protected override void OnMouseLeave(MouseEventArgs e) { base.OnMouseLeave(e); Paint(); }
+            protected override void OnIsPressedChanged(DependencyPropertyChangedEventArgs e) { base.OnIsPressedChanged(e); Paint(true); }
+            protected override void OnMouseEnter(MouseEventArgs e) { base.OnMouseEnter(e); Paint(true); }
+            protected override void OnMouseLeave(MouseEventArgs e) { base.OnMouseLeave(e); Paint(true); }
         }
 
         class BarButton : FlatButton
         {
             bool open;
             public BarButton(UIElement content, string name, double pad = 8) : base(content, new Thickness(pad, 0, pad, 0), 5) { Margin = new Thickness(0, 2, 0, 2); AutomationProperties.SetName(this, name); }
-            public bool Open { get { return open; } set { open = value; Paint(); } }
+            public bool Open { get { return open; } set { open = value; Paint(true); } }
             protected override bool Lit { get { return open || IsMouseOver; } }
         }
 
@@ -542,6 +620,11 @@ namespace MacShell
         {
             static readonly Tone Track = Theme.Duo(0x38FFFFFF, 0x38000000), Fill = Theme.Duo(0xFFF5F5F7, 0xFFFFFFFF), Dim = Theme.Duo(0x80F5F5F7, 0x80FFFFFF), Edge = Theme.Duo(0x78000000, 0x70000000);
             static readonly Brush Ink = Theme.Frozen(0xFF, 0x55, 0x55, 0x5A);
+            static Pen Ring(Brush b, double size) { var p = new Pen(b, size); p.Freeze(); return p; }
+            static readonly Pen[] rings = { Ring(Edge.Dark, 1), Ring(Edge.Light, 1), Ring(Theme.Selection.Dark, 2),
+                Ring(Theme.Selection.Light, 2), Ring(Theme.Stroke.Dark, 1), Ring(Theme.Stroke.Light, 1) };
+            FormattedText glyphText;
+            double glyphHeight, glyphDpi;
             bool muted, showing; public string Glyph; /* drawn over the left end, which is always filled */ public Brush Colour; // of the filled part, instead of the accent colour
             public event Action<double> Changed; // by the user, not by Show
             public VolumeSlider()
@@ -549,7 +632,13 @@ namespace MacShell
                 Template = null; Focusable = false; Minimum = 0; Maximum = 1; SmallChange = 0.02; LargeChange = 0.1;
                 IsKeyboardFocusedChanged += delegate { InvalidateVisual(); }; IsMouseCaptureWithinChanged += delegate { InvalidateVisual(); }; IsEnabledChanged += delegate { InvalidateVisual(); };
             }
-            public void Show(double level, bool mute) { showing = true; if (!IsMouseCaptured) Value = level; showing = false; muted = mute; InvalidateVisual(); }
+            public void Show(double level, bool mute)
+            {
+                if (muted != mute) { muted = mute; InvalidateVisual(); }
+                if (IsMouseCaptured || Value == level) return;
+                showing = true;
+                try { Value = level; } finally { showing = false; }
+            }
             protected override void OnValueChanged(double a, double b) { base.OnValueChanged(a, b); InvalidateVisual(); if (!showing && Changed != null) Changed(b); }
             protected override void OnRender(DrawingContext d)
             {
@@ -557,11 +646,19 @@ namespace MacShell
                 d.DrawRoundedRectangle(Track, null, new Rect(0, 0, ActualWidth, h), r, r);
                 d.DrawRoundedRectangle(!IsEnabled ? Dim : Glyph == null ? muted ? Dim : Colour ?? Theme.Accent : muted ? Dim : Fill, null, new Rect(0, 0, x + r, h), r, r);
                 // A full white track still needs an edge against the light control centre.
-                if (Glyph != null && Theme.Light && ActualWidth >= h && h > 1) d.DrawRoundedRectangle(null, new Pen(Theme.Stroke, 1), new Rect(0.5, 0.5, ActualWidth - 1, h - 1), r, r);
-                bool active = IsKeyboardFocused || IsMouseCaptured; double ring = active ? 2 : 1;
-                d.DrawEllipse(IsEnabled ? Fill : Dim, new Pen(active ? Theme.Selection : IsEnabled ? Edge : Theme.Stroke, ring), new Point(x, r), r - ring / 2, r - ring / 2);
+                if (Glyph != null && Theme.Light && ActualWidth >= h && h > 1) d.DrawRoundedRectangle(null, rings[5], new Rect(0.5, 0.5, ActualWidth - 1, h - 1), r, r);
+                bool active = IsKeyboardFocused || IsMouseCaptured;
+                var ring = rings[(active ? 2 : IsEnabled ? 0 : 4) + (Theme.Light ? 1 : 0)];
+                double radius = Math.Max(0, r - ring.Thickness / 2);
+                d.DrawEllipse(IsEnabled ? Fill : Dim, ring, new Point(x, r), radius, radius);
                 if (Glyph == null) return;
-                var t = new FormattedText(Glyph, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, new Typeface(Theme.Icons, FontStyles.Normal, FontWeights.Normal, FontStretches.Normal), h * 0.58, Ink, VisualTreeHelper.GetDpi(this).PixelsPerDip);
+                double dpi = VisualTreeHelper.GetDpi(this).PixelsPerDip;
+                if (glyphText == null || glyphHeight != h || glyphDpi != dpi || glyphText.Text != Glyph)
+                {
+                    glyphHeight = h; glyphDpi = dpi;
+                    glyphText = new FormattedText(Glyph, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, new Typeface(Theme.Icons, FontStyles.Normal, FontWeights.Normal, FontStretches.Normal), h * 0.58, Ink, dpi);
+                }
+                var t = glyphText;
                 d.DrawText(t, new Point(r + 1 - t.Width / 2, r - t.Height / 2));
             }
             void Move(MouseEventArgs e) { Value = Math.Max(0, Math.Min(1, (e.GetPosition(this).X - ActualHeight / 2) / Math.Max(1, ActualWidth - ActualHeight))); }
@@ -656,8 +753,34 @@ namespace MacShell
             // more: also those the user keeps behind the arrow.
             public void Icons(List<TrayIcon> all, bool more)
             {
-                behind = all.Any(i => !i.Shown); Fill(hidden, more ? all.Where(i => !i.Shown).ToList() : new List<TrayIcon>()); Fill(shown, all.Where(i => i.Shown).ToList()); Fit();
+                bool had = behind; behind = all.Any(i => !i.Shown);
+                bool layout = had != behind || !RefreshIcons(all, hidden, shown, more);
+                if (layout)
+                {
+                    Fill(hidden, more ? all.Where(i => !i.Shown).ToList() : new List<TrayIcon>());
+                    Fill(shown, all.Where(i => i.Shown).ToList());
+                }
+                Fit();
+                if (!layout) return;
                 if (Monitor.Primary) { source.RootVisual.Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(delegate { if (!closed) foreach (var p in new[] { hidden, shown }) foreach (TrayButton b in p.Children) b.Place(); })); }
+            }
+            // Most updates change just one image or tooltip. In that case keep the existing
+            // buttons, mouse capture and hit positions on each monitor.
+            static bool RefreshIcons(List<TrayIcon> all, StackPanel hidden, StackPanel shown, bool more)
+            {
+                int left = 0, right = 0;
+                foreach (var icon in all)
+                {
+                    if (!icon.Shown && !more) continue;
+                    var panel = icon.Shown ? shown : hidden;
+                    int i = icon.Shown ? right++ : left++;
+                    if (i >= panel.Children.Count) return false;
+                    var b = (TrayButton)panel.Children[i];
+                    if (b.Icon == icon) continue;
+                    if (b.Icon.Key != icon.Key) return false;
+                    b.Show(icon);
+                }
+                return left == hidden.Children.Count && right == shown.Children.Count;
             }
             // An icon is being pulled: the arrow and what is behind it show, so that there is somewhere to pull it to. Left of the arrow is behind it, right of it beside the clock; off the bar means away, as on a Mac.
             bool carrying, wasMore; readonly MenuBarModule owner;
@@ -681,6 +804,8 @@ namespace MacShell
             public readonly MonitorInfo Monitor; public bool Visible { get; private set; }
             public readonly MacText AppLabel, LayoutLabel, ClockLabel, VolumeIcon, NetIcon, BatteryIcon, BatteryLabel, ChevronIcon;
             public readonly BarButton App, Volume, Network, Centre; public readonly FrameworkElement Battery;
+            readonly StackPanel readings = new StackPanel { Orientation = Orientation.Horizontal };
+            readonly BarButton devices;
             readonly HwndSource source; readonly AppBar appbar; readonly BarButton chevron, search; RECT rect; bool closed;
 
             public Bar(MenuBarModule o, MonitorInfo m)
@@ -701,9 +826,12 @@ namespace MacShell
                 var layout = new BarButton(LayoutLabel, "Раскладка клавиатуры"); layout.Click += delegate { o.CloseFlyout(); WinKey(0x20); }; right.Children.Add(layout);
                 VolumeIcon = Glyph("", 15); Volume = new BarButton(VolumeIcon, "Громкость"); Menu(o, Volume, o.VolumePanel); right.Children.Add(Volume);
                 NetIcon = Glyph("", 15); Network = new BarButton(NetIcon, "Сеть"); Menu(o, Network, delegate { return new NetworkPanel(o.CloseFlyout, delegate { if (o.flyout != null) o.flyout.Fit(); }, m.Bounds.Height / m.Scale - BarHeight - 18).View; }); right.Children.Add(Network);
+                devices = new BarButton(readings, "Заряд устройств", 7);
+                Menu(o, devices, delegate { o.peripherals.Inspect(); return o.powerPanel = new Border { Child = PowerView.Panel(o.peripherals.Items, m.Bounds.Height / m.Scale - BarHeight - 18) }; });
+                right.Children.Add(devices);
                 BatteryIcon = Glyph("", 17); BatteryLabel = Label("", 12); BatteryLabel.Margin = new Thickness(0, 0, 5, 0);
                 var bat = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(8, 0, 8, 0), Visibility = Visibility.Collapsed }; bat.Children.Add(BatteryLabel); bat.Children.Add(BatteryIcon); Battery = bat; right.Children.Add(bat);
-                search = new BarButton(Glyph("\uE721", 13), "Поиск"); search.Click += delegate { o.CloseFlyout(); SpotlightModule.Toggle(); }; right.Children.Add(search);
+                search = new BarButton(Glyph("\uE721", 13), "Поиск"); search.Click += delegate { o.CloseFlyout(); SpotlightModule.Toggle(Monitor); }; right.Children.Add(search);
                 Centre = new BarButton(ControlCentreIcon(), "Пункт управления"); right.Children.Add(Centre);
                 Action centre = delegate { o.Toggle(this, Centre, delegate { return o.CentrePanel(Monitor); }); }; // switched off, the button opens the Windows panel
                 Centre.Click += delegate { if (Features.Active("cc")) centre(); else { o.CloseFlyout(); WinKey(0x41); } };
@@ -723,6 +851,15 @@ namespace MacShell
                 Action toggle = delegate { o.Toggle(this, b, content); };
                 b.ClickMode = ClickMode.Press; b.Click += delegate { toggle(); }; if (b == Network) OpenNetwork = toggle;
                 b.MouseEnter += delegate { o.HoverMenu(b, toggle); };
+            }
+
+            public void ShowPower(Peripheral[] items)
+            {
+                devices.Visibility = items.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+                PowerView.Fill(readings, items, Monitor.Bounds.Width / Monitor.Scale < 1250 ? 2 : 3);
+                string description = string.Join("\n", items.Select(p => p.Name + "  " + p.Status));
+                devices.ToolTip = description;
+                AutomationProperties.SetHelpText(devices, description);
             }
 
             // Shows the buttons of the functions that are on.
@@ -749,11 +886,12 @@ namespace MacShell
             }
             public void ApplyVisibility()
             {
-                bool show = !Shell.IsFullscreen(Monitor); if (show && Visible) return;
+                bool show = !Shell.IsFullscreen(Monitor) || StartModule.BarOn(Monitor); if (show == Visible) return;
                 Visible = show;
                 if (Visible) Native.SetWindowPos(source.Handle, Native.HWND_TOPMOST, 0, 0, 0, 0, Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE | Native.SWP_SHOWWINDOW);
                 else Native.ShowWindow(source.Handle, Native.SW_HIDE);
             }
+            public bool Owns(IntPtr h) { return h == source.Handle || Content.IsMouseCaptureWithin; }
             public bool Hit(POINT p) { return p.X >= rect.Left && p.X < rect.Right && p.Y >= rect.Top && p.Y < rect.Bottom; }
             public void Close() { if (closed) return; closed = true; Visible = false; appbar.Release(); source.Dispose(); }
         }
@@ -780,6 +918,7 @@ namespace MacShell
                 int x = Math.Max(m.Bounds.Left + gap, Math.Min((int)a.X, m.Bounds.Right - w - gap)), y = (int)b.Y + gap;
                 rect = new RECT { Left = x, Top = y, Right = x + w, Bottom = y + h };
                 Native.SetWindowPos(source.Handle, Native.HWND_TOPMOST, x, y, w, h, Native.SWP_NOACTIVATE);
+                Motion.Menu.Play(content);
                 root.UpdateLayout();
                 Native.SetWindowPos(source.Handle, Native.HWND_TOPMOST, 0, 0, 0, 0, Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE | Native.SWP_SHOWWINDOW);
                 hotkey = Win.RegisterHotKey(source.Handle, 1, 0x4000, 0x1B); // Esc closes the menu and does not reach the app below
@@ -787,6 +926,7 @@ namespace MacShell
                 Win.GetAsyncKeyState(0x1B);
                 poll = new DispatcherTimer(DispatcherPriority.Input) { Interval = TimeSpan.FromMilliseconds(30) }; poll.Tick += delegate { Poll(); }; poll.Start();
             }
+            public bool Owns(IntPtr h) { return h == source.Handle || content.IsMouseCaptureWithin; }
             // The content has another height now.
             public void Fit()
             {

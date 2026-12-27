@@ -41,6 +41,8 @@ namespace MacShell
         // ---------------------------------------------------------------- for the other modules, UI thread only
         internal static int Beside { get { return current == null || current.toasts == null ? 0 : current.toasts.Beside; } } // the width our panel takes at the right edge
         public static bool IsOpen { get { return current != null && current.window != null && current.window.IsOpen; } }
+        internal static bool HostedOn(MonitorInfo m) { return IsOpen && current.window.Hosted && current.window.Monitor.Device == m.Device; }
+        internal static bool OwnsInput(IntPtr h) { return IsOpen && current.window.Hosted && (current.window.Handle == h || current.window.Plate == h); }
         public static void Toggle() { Toggle(null); }
         // m: the monitor whose clock was clicked; null: the one with the pointer.
         public static void Toggle(MonitorInfo m) { var c = current; if (c != null) c.Guard(delegate { c.ToggleNow(m); }); }
@@ -65,10 +67,12 @@ namespace MacShell
         void ToggleNow(MonitorInfo m)
         {
             Make(); if (window.IsOpen) { window.Close(); return; } if (window.JustClosed) return; // this very click has closed it
-            if (MissionModule.IsOpen) MissionModule.Toggle(); LaunchpadModule.Dismiss(); SpotlightModule.Dismiss(); window.Open(m);
+            if (MissionModule.IsOpen) MissionModule.Toggle();
+            if (!StartModule.BarOn(m)) StartModule.Dismiss();
+            SpotlightModule.Dismiss(); window.Open(m);
         }
         void OnDisplays() { Dismiss(); toasts.Check(); toasts.Again(); Near(); }
-        void OnFullscreen() { if (IsOpen && Shell.IsFullscreen(window.Monitor)) Dismiss(); }
+        void OnFullscreen() { if (IsOpen && !window.Hosted && Shell.IsFullscreen(window.Monitor)) Dismiss(); }
         void OnForeground() { if (IsOpen && window.Age > 500) Dismiss(); } // closing the search or Launchpad gives the focus back a little later
         void OnFeatures() { if (mac != Features.Active("icons")) { mac = !mac; if (banner != null) banner.Forget(); } if (banner != null && banner.Light != Theme.Light && !banner.IsOpen) NoBanner(); if (window != null) window.Icons(); if (window != null && window.Light != Theme.Light) { Drop(); if (!prewarm.IsEnabled) prewarm.Start(); } }
     }
@@ -263,6 +267,7 @@ namespace MacShell
         readonly HashSet<string> open = new HashSet<string>();                  // stacks that are spread out
         readonly Dictionary<string, ImageSource> icons = new Dictionary<string, ImageSource>(); readonly HashSet<string> asking = new HashSet<string>(); readonly List<KeyValuePair<string, Border>> places = new List<KeyValuePair<string, Border>>(); int iconPx, iconRun; bool mac;
         bool hidden = true, disposed, held, suppress, hotkey; int openedAt, frames, released; double from, to, shift = Travel; readonly Stopwatch run = new Stopwatch(); POINT origin; int pxW, pxH;
+        internal bool Hosted { get; private set; }
         public bool IsOpen { get; private set; } public MonitorInfo Monitor { get; private set; } public int Age { get { return unchecked(Environment.TickCount - openedAt); } }
         public bool JustClosed { get { return suppress && (held || unchecked(Environment.TickCount - released) < 250); } }
         internal static double LastOpen, LastIn; internal static MonitorInfo Test; readonly Stopwatch opening = new Stopwatch(); // for the tests
@@ -308,8 +313,9 @@ namespace MacShell
         // ---------------------------------------------------------------- open and close
         public void Open(MonitorInfo wanted)
         {
-            opening.Restart(); var all = MonitorInfo.All().Where(m => !Shell.IsFullscreen(m)).ToList(); POINT p; Native.GetCursorPos(out p);
-            var mon = Test ?? (wanted != null ? all.FirstOrDefault(m => m.Device == wanted.Device) : all.FirstOrDefault(m => p.X >= m.Bounds.Left && p.X < m.Bounds.Right && p.Y >= m.Bounds.Top && p.Y < m.Bounds.Bottom) ?? all.FirstOrDefault(m => m.Primary) ?? all.FirstOrDefault()); if (mon == null) return;
+            opening.Restart();
+            Hosted = StartModule.BarOn(wanted);
+            var mon = Test ?? MenuBarModule.PanelMonitor(wanted, Hosted); if (mon == null) return;
             double k = mon.Scale; Monitor = mon; IsOpen = true; suppress = busy = false; openedAt = Environment.TickCount; tick = 0; open.Clear(); minute = -1;
             pxW = (int)Math.Round((Wide + Gap + Pad) * k); pxH = mon.Inner.Height; origin = new POINT { X = mon.Inner.Right - (int)Math.Round((Wide + Gap) * k), Y = mon.Inner.Top + (int)Math.Round(Gap * k) };
             double high = Math.Floor(pxH / k) - 2 * Gap; panel.Height = high; shadow.Fit(Wide, high); list.BeginAnimation(UIElement.OpacityProperty, null);
@@ -358,7 +364,7 @@ namespace MacShell
                 held = now; released = Environment.TickCount; POINT p; Native.GetCursorPos(out p); double k = Monitor.Scale;
                 if (p.X < origin.X || p.Y < origin.Y || p.X >= origin.X + Wide * k || p.Y >= origin.Y + panel.Height * k) { suppress = true; Close(); return; }
             }
-            if (MissionModule.IsOpen || LaunchpadModule.IsOpen || SpotlightModule.IsOpen || (!hotkey && (DockNative.GetAsyncKeyState(0x1B) & 0x8001) != 0)) { Close(); return; }
+            if (MissionModule.IsOpen || (Hosted ? !StartModule.BarOn(Monitor) : StartModule.IsOpen) || SpotlightModule.IsOpen || (!hotkey && (DockNative.GetAsyncKeyState(0x1B) & 0x8001) != 0)) { Close(); return; }
             if (++tick % 25 == 0) { Clock(); if (tick % 50 == 0) Read(); } // Windows tells programs like this one nothing about new notifications, so it is asked while the panel is open
         }
         public void Dispose()

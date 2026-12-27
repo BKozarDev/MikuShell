@@ -37,8 +37,20 @@ namespace MacShell
             public List<DockWin> Wins = new List<DockWin>();
             public BitmapSource Rest, Big; public bool IconAsked;
             public double X = double.NaN, Target, Grow = 1;     // left edge at rest, eased
-            public double Bounce = -1; public int BounceWins; public bool BounceEnd;
-            public double L, R, Top;                            // last drawn cell
+            public double Bounce = -1, Land; public int BounceWins;
+            public void Jump(double now, bool once)
+            {
+                Bounce = now; BounceWins = Wins.Count;
+                Land = now + (once ? 1 : Math.Ceiling(BounceMax / BouncePeriod)) * BouncePeriod;
+            }
+            public void FinishJump(double now)
+            {
+                // Stop at the next landing, even when the rendering thread misses that exact frame.
+                if (Bounce >= 0) Land = Math.Min(Land, Bounce + Math.Max(1, Math.Ceiling((now - Bounce) / BouncePeriod)) * BouncePeriod);
+            }
+            public double L, R, Top, Press;                      // last drawn cell
+            public MacLine Label; public string LabelFor;
+            public StreamGeometry Bubble; public double Arrow;
             public string Count; public bool Attention;         // unread count from a window title; the app asked for attention
             public double Width { get { return (Kind == Kind.Sep ? SepCell : Cell) * Grow; } }
         }
@@ -59,10 +71,11 @@ namespace MacShell
         bool sizing; double sizeFrom; int sizeY;                                // the separator is being dragged
 
         // Animation state
-        bool running; TimeSpan lastFrame; double amp, ampTarget, mouse, panelL, panelR; bool over;
+        bool running; TimeSpan? lastFrame; double startedAt, amp, ampTarget, mouse, panelL, panelR; bool over;
+        double ampVelocity, awayVelocity;
+        internal const double ZoomRate = 42, SlideRate = 34;
         readonly Stopwatch clock = Stopwatch.StartNew();
         Item hovered, pressed, dropOn; Point pressAt; bool dragging; double dragX; List<DockWin> pending; string notice;
-        MacLine label; string labelFor;
         DockMenu menu; bool swallowClick;
 
         // ---------------------------------------------------------------- for the other modules, UI thread only
@@ -99,7 +112,18 @@ namespace MacShell
                 return new Place_ { Visible = d.visible && d.ready && d.away < 1, Left = c + d.Map(d.panelL) * u, Right = c + d.Map(d.panelR) * u, RestLeft = c + (d.start.Target - PadX) * u, RestRight = c + (d.bin.Target + Cell + PadX) * u, Down = d.away * Out * u, Unit = u, Bottom = d.winBottom, Monitor = d.mon };
             }
         }
-        static void Tell() { if (Moved != null) try { Moved(); } catch (Exception e) { Log.Error("islands", e); } }
+        Place_ previous;
+        void Tell()
+        {
+            if (Moved == null) return;
+            var p = Now;
+            if (previous != null && previous.Visible == p.Visible && previous.Monitor == p.Monitor && previous.Unit == p.Unit &&
+                previous.Bottom == p.Bottom && previous.RestLeft == p.RestLeft && previous.RestRight == p.RestRight &&
+                Math.Round(previous.Left) == Math.Round(p.Left) && Math.Round(previous.Right) == Math.Round(p.Right) &&
+                Math.Round(previous.Down) == Math.Round(p.Down)) return;
+            previous = p;
+            try { Moved(); } catch (Exception e) { Log.Error("islands", e); }
+        }
         int winX, winBottom;
         // How much of the monitor, from its lower edge, the Dock covers when it shows. In physical pixels.
         public static int Room(MonitorInfo m) { var d = current; return d == null || d.stopped || m.Device != d.mon.Device ? 0 : (int)Math.Ceiling((PanelH + Margin) * d.unitPx); }
@@ -145,7 +169,7 @@ namespace MacShell
 
             Shell.WindowsChanged += QueueScan; Shell.ForegroundChanged += OnForeground; Shell.DisplaysChanged += Place;
             Shell.ExplorerRestarted += OnExplorer; Shell.FullscreenChanged += OnFullscreen;
-            Features.Changed += OnFeatures; launchpad = Features.Active("pad"); start.Name = launchpad ? "Launchpad" : "Пуск"; macIcons = Features.Active("icons");
+            Features.Changed += OnFeatures; launchpad = Features.Active("start"); start.Name = launchpad ? "Launchpad" : "Пуск"; macIcons = Features.Active("icons");
             RegisterBin();
             shellHook = Native.RegisterWindowMessage("SHELLHOOK"); DockNative.RegisterShellHookWindow(back.Handle); // documented; tells us when a window flashes
 
@@ -171,7 +195,7 @@ namespace MacShell
             Shell.ExplorerRestarted -= OnExplorer; Shell.FullscreenChanged -= OnFullscreen;
             Features.Changed -= OnFeatures;
             foreach (var t in new[] { scanTimer, binTimer, hoverTimer, placeTimer, noticeTimer, iconTimer, callTimer }) if (t != null) t.Stop();
-            if (running) { CompositionTarget.Rendering -= Frame; running = false; }
+            Rest();
             // Each step on its own: a failure must not leave a window or reserved space behind.
             Try(delegate { if (menu != null) menu.Dismiss(); });
             Try(delegate { if (binNotify != 0) DockNative.SHChangeNotifyDeregister(binNotify); if (back != null) DockNative.DeregisterShellHookWindow(back.Handle); });
@@ -186,9 +210,9 @@ namespace MacShell
         bool launchpad, macIcons;
         void OnFeatures()
         {
-            bool l = Features.Active("pad"), m = Features.Active("icons"); if (stopped) return;
-            if (l != launchpad || m != macIcons) { launchpad = l; macIcons = m; start.Name = l ? "Launchpad" : "Пуск"; label = null; ReloadIcons(); }
-            label = null; if (hovered == overview) hovered = null; // the label: the colours may have changed
+            bool l = Features.Active("start"), m = Features.Active("icons"); if (stopped) return;
+            if (l != launchpad || m != macIcons) { launchpad = l; macIcons = m; start.Name = l ? "Launchpad" : "Пуск"; ReloadIcons(); }
+            if (hovered == overview) hovered = null;
             bool h = Features.Active("hide"); double z = Features.Config.DockSize / 100.0;
             if (h != hide && Features.Config.On("dock")) { hide = h; if (!sizing) size = z; // while the Dock itself is being switched off it stays as it is
                 Show(!h); Look(h && visible); if (h) leftAt = Environment.TickCount; Place(); return; }
@@ -199,7 +223,20 @@ namespace MacShell
 
         // ---------------------------------------------------------------- hiding
         void Look(bool on) { if (on == watching) return; watching = on; edge = 0; if (on) Pointer.Moved += OnPointer; else Pointer.Moved -= OnPointer; }
-        void Show(bool on) { if (shown == on) return; shown = on; leftAt = Environment.TickCount; if (!on) { Leave(); label = null; } Kick(); }
+        void Show(bool on)
+        {
+            if (shown == on) return;
+            shown = on; leftAt = Environment.TickCount; edge = 0;
+            if (!on) Leave();
+            else if (away == 1) SettleLayout();
+            Kick();
+        }
+        // App changes that finished out of sight must not replay when the Dock returns.
+        void SettleLayout()
+        {
+            foreach (var i in cells) { i.X = i.Target; i.Grow = 1; i.Press = 0; }
+            panelL = start.Target - PadX; panelR = bin.Target + Cell + PadX;
+        }
         // Twenty times a second while hiding is on. Works while a file is dragged, too.
         void OnPointer(POINT p)
         {
@@ -207,7 +244,7 @@ namespace MacShell
             if (!shown)
             {
                 int side = (int)(48 * mon.Scale); bool at = !Taskbar.Peeking && p.Y >= bottom - 1 && p.Y < bottom && p.X >= mon.Bounds.Left + side && p.X < mon.Bounds.Right - side; // the corners have their own meaning
-                edge = at ? edge + 1 : 0; if (edge >= 3 || Kept()) Show(true); return;
+                edge = at ? edge + 1 : 0; if (edge >= 2 || Kept()) Show(true); return;
             }
             if (Near(p) || Kept() || IslandWindow.Holds(mon, p)) leftAt = now; else if (unchecked(now - leftAt) > 400) Show(false);
         }
@@ -225,7 +262,7 @@ namespace MacShell
             if (click || Island.Busy || Island.Used || dragging || sizing || menu != null || notice != null) return;
             callTimer.Stop(); called = false; SetVisible(!Covered()); if (hide && !visible) { shown = false; away = 1; edge = 0; } // else it would come out when the game ends
         }
-        bool Kept() { return called || Island.Busy || dragging || sizing || menu != null || notice != null || MissionModule.IsOpen || LaunchpadModule.IsOpen; }
+        bool Kept() { return called || Island.Busy || dragging || sizing || menu != null || notice != null || MissionModule.IsOpen || StartModule.IsOpen; }
 
         static DispatcherTimer Timer(int ms, Action a) { var t = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(ms) }; t.Tick += delegate { a(); }; return t; }
         void Post(Action a) { ui.BeginInvoke(new Action(delegate { if (!stopped) a(); })); }
@@ -252,7 +289,8 @@ namespace MacShell
             int need = (int)Math.Ceiling(((restW + 2 * Overflow) * unit + 260 * mon.Scale) / 400) * 400;
             int w = Math.Min(mon.Bounds.Width, Math.Max(need, winPxW)) & ~1;
             if (w == winPxW && unit == unitPx) return;
-            winPxW = w; unitPx = unit; winW = w / unitPx; winH = PanelH + Margin + 24 + 48 * LabelZoom;
+            // Reserve vertical room for the tooltip above a magnified icon at the top of its jump.
+            winPxW = w; unitPx = unit; winW = w / unitPx; winH = PanelH + Margin + 26 + BounceHeight + 48 * LabelZoom;
             if (px != iconPx) { bool first = iconPx == 0; iconPx = px; if (!first && loaded) { iconTimer.Stop(); iconTimer.Start(); } }
             int x = mon.Bounds.Left + (mon.Bounds.Width - w) / 2, hh = (int)Math.Ceiling(winH * unitPx), ph = (int)Math.Round((PanelH + Margin) * unitPx);
             // A hidden taskbar may still hold its strip; the Dock belongs at the screen edge then.
@@ -260,7 +298,6 @@ namespace MacShell
             winX = x; winBottom = bottom;
             Native.SetWindowPos(back.Handle, Native.HWND_TOPMOST, x, bottom - ph, w, ph, Native.SWP_NOACTIVATE); // down to the edge, because it slides there
             Native.SetWindowPos(hwnd, Native.HWND_TOPMOST, x, bottom - hh, w, hh, Native.SWP_NOACTIVATE);
-            label = null;
             double k = HwndSource.FromHwnd(hwnd).CompositionTarget.TransformToDevice.M11;
             view.SetScale(unitPx / k);
         }
@@ -271,6 +308,9 @@ namespace MacShell
             if (v == visible) return; visible = v; Look(v && hide);
             if (v)
             {
+                // A fullscreen overlay can disappear before its last hide frame. Clear both
+                // the icon layer and the glass before showing their windows again.
+                if (!shown && away == 1) { SettleLayout(); Draw(clock.Elapsed.TotalSeconds); }
                 Native.ShowWindow(back.Handle, Native.SW_SHOWNA); win.Show();
                 Native.SetWindowPos(back.Handle, Native.HWND_TOPMOST, 0, 0, 0, 0, Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE);
                 Native.SetWindowPos(hwnd, Native.HWND_TOPMOST, 0, 0, 0, 0, Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE);
@@ -279,7 +319,7 @@ namespace MacShell
             else
             {
                 if (menu != null) menu.Dismiss();
-                Leave(); amp = 0; win.Hide(); Native.ShowWindow(back.Handle, Native.SW_HIDE);
+                Leave(); amp = ampVelocity = awayVelocity = 0; Rest(); win.Hide(); Native.ShowWindow(back.Handle, Native.SW_HIDE);
             }
             Tell();
         }
@@ -302,14 +342,16 @@ namespace MacShell
 
         // ---------------------------------------------------------------- items
         Item NewItem(DockPin p) { return new Item { Kind = Kind.App, Pin = p, Name = p.Name, Exe = p.Target, Aumid = p.Aumid, Key = "pin" }; }
-        IEnumerable<Item> All() { yield return start; if (Features.Active("mission")) yield return overview; foreach (var i in apps) yield return i; yield return sep; yield return bin; }
+        readonly List<Item> cells = new List<Item>();
 
         void Relayout()
         {
-            double w = 0; foreach (var i in All()) w += i.Kind == Kind.Sep ? SepCell : Cell;
+            cells.Clear(); cells.Add(start); if (Features.Active("mission")) cells.Add(overview);
+            cells.AddRange(apps); cells.Add(sep); cells.Add(bin);
+            double w = (cells.Count - 1) * Cell + SepCell;
             Fit(w + 2 * PadX);
             double x = -Math.Floor(w / 2);
-            foreach (var i in All())
+            foreach (var i in cells)
             {
                 i.Target = x; if (double.IsNaN(i.X)) i.X = x;
                 x += i.Kind == Kind.Sep ? SepCell : Cell;
@@ -345,7 +387,7 @@ namespace MacShell
         {
             h = Native.GetAncestor(h, 3); if (h == Native.GetAncestor(Native.GetForegroundWindow(), 3)) return;
             var i = apps.FirstOrDefault(a => a.Wins.Any(w => w.Handle == h)); if (i == null || i.Attention) return;
-            i.Attention = true; if (i.Bounce < 0) { i.Bounce = clock.Elapsed.TotalSeconds; i.BounceWins = int.MaxValue; i.BounceEnd = true; }
+            i.Attention = true; if (i.Bounce < 0) i.Jump(clock.Elapsed.TotalSeconds, true);
             Kick();
         }
         // Messengers put the unread count in the title: "(3) Chat", or "Telegram (3)". Only known ones: "(2) report.docx - Word" is a file name.
@@ -390,7 +432,7 @@ namespace MacShell
                 i.Wins = i.Wins.OrderBy(w => { int n; return order.TryGetValue(w.Handle, out n) ? n : -1; }).ToList();
                 List<DockWin> was; int old = before.TryGetValue(i, out was) ? was.Count : 0;
                 if ((old == 0) != (i.Wins.Count == 0)) changed = true;
-                if (i.Bounce >= 0 && i.Wins.Count > i.BounceWins) i.BounceEnd = true;
+                if (i.Bounce >= 0 && i.Wins.Count > i.BounceWins) i.FinishJump(clock.Elapsed.TotalSeconds);
             }
             if (apps.RemoveAll(i => i.Pin == null && i.Wins.Count == 0) > 0) changed = true;
             foreach (var i in apps) if (!i.IconAsked) AskIcon(i);
@@ -400,8 +442,8 @@ namespace MacShell
                 string n = UnreadIn(i); if (n != i.Count) { if (n == null) i.Attention = false; i.Count = n; Kick(); } // read elsewhere, for example on the phone
                 if (i.Attention && (i.Wins.Count == 0 || i.Wins.Any(w => w.Handle == front))) { i.Attention = false; Kick(); }
             }
-            if (!asked) { asked = true; worker.Post(delegate { Post(delegate { ready = true; }); }); } // after the icons asked for above
-            if (changed) { if (hovered != null && hovered.Kind == Kind.App && !apps.Contains(hovered)) hovered = null; Relayout(); }
+            if (!asked) { asked = true; worker.Post(delegate { Post(delegate { ready = true; Kick(); }); }); } // after the icons asked for above
+            if (changed) { if (hovered != null && hovered.Kind == Kind.App && !apps.Contains(hovered)) hovered = null; Relayout(); WidgetClients.ProgramsChanged(); }
         }
 
         static bool Same(string a, string b) { return a != null && b != null && string.Equals(a, b, StringComparison.OrdinalIgnoreCase); }
@@ -465,9 +507,11 @@ namespace MacShell
         // ---------------------------------------------------------------- animation
         void Kick()
         {
-            if (running || stopped || view == null) return;
-            running = true; lastFrame = TimeSpan.Zero; CompositionTarget.Rendering += Frame;
+            if (running || stopped || !visible || view == null || (!shown && away == 1)) return;
+            running = true; lastFrame = null; startedAt = clock.Elapsed.TotalSeconds;
+            CompositionTarget.Rendering += Frame;
         }
+        void Rest() { if (running) { CompositionTarget.Rendering -= Frame; running = false; } }
         // Position after magnification. The point under the cursor stays where it is.
         double Map(double x)
         {
@@ -481,38 +525,68 @@ namespace MacShell
             if (v == to) return false;
             v += (to - v) * (1 - Math.Exp(-dt / tau));
             if (Math.Abs(v - to) < eps) v = to;
-            return true;
+            return v != to;
         }
         void Frame(object s, EventArgs e)
         {
+            if (!running) return;
             var t = ((RenderingEventArgs)e).RenderingTime; if (t == lastFrame) return;
-            double dt = lastFrame == TimeSpan.Zero ? 0.016 : Math.Min(0.05, (t - lastFrame).TotalSeconds); lastFrame = t;
-            bool busy = false;
-            if (over && !dragging) { double m = CursorUnits().X; if (m != mouse) { mouse = m; busy = true; hovered = Hit(m); } }
-            busy |= Ease(ref amp, ampTarget, dt, 0.07, 0.004); busy |= Ease(ref away, shown ? 0 : 1, dt, 0.06, 0.004);
             double now = clock.Elapsed.TotalSeconds;
-            foreach (var i in All())
+            double dt = Math.Min(0.1, Math.Max(0, lastFrame.HasValue ? (t - lastFrame.Value).TotalSeconds : now - startedAt));
+            lastFrame = t;
+            if (over && !dragging) mouse = CursorUnits().X;
+            bool busy = Advance(now, dt, Motion.Enabled);
+            if (dragging) { busy = true; if (!win.IsMouseCaptured || Mouse.LeftButton == MouseButtonState.Released) ReleaseDrag(); }
+            if (!busy || (!shown && away == 1)) Rest();
+            Draw(now); Tell();
+        }
+        internal bool Advance(double now, double dt, bool animate)
+        {
+            bool busy = false;
+            if (animate)
             {
-                busy |= Ease(ref i.X, i.Target, dt, 0.08, 0.3);
-                busy |= Ease(ref i.Grow, 1, dt, 0.08, 0.01);
+                busy |= Motion.Approach(ref amp, ref ampVelocity, ampTarget, ZoomRate, dt);
+                busy |= Motion.Approach(ref away, ref awayVelocity, shown ? 0 : 1, SlideRate, dt);
+            }
+            else
+            {
+                amp = ampVelocity = awayVelocity = 0; away = shown ? 0 : 1;
+                SettleLayout();
+            }
+            foreach (var i in cells)
+            {
+                busy |= Ease(ref i.X, i.Target, dt, 0.058, 0.2);
+                busy |= Ease(ref i.Grow, 1, dt, 0.052, 0.005);
+                bool push = i == pressed && over && !dragging;
+                if (animate) busy |= Ease(ref i.Press, push ? 1 : 0, dt, push ? 0.018 : 0.029, 0.008);
+                else i.Press = push ? 1 : 0;
                 if (i.Bounce >= 0)
                 {
-                    busy = true; double p = now - i.Bounce;
-                    if (p > BounceMax) i.BounceEnd = true;
-                    if (i.BounceEnd && (p % BouncePeriod) + dt * 1.5 >= BouncePeriod) i.Bounce = -1;
+                    if (!animate || now >= i.Land) i.Bounce = -1; else busy = true;
                 }
             }
             double l = start.Target - PadX, r = bin.Target + Cell + PadX;
             if (panelL == panelR) { panelL = l; panelR = r; }
-            busy |= Ease(ref panelL, l, dt, 0.08, 0.3); busy |= Ease(ref panelR, r, dt, 0.08, 0.3);
-            if (dragging) { busy = true; if (!win.IsMouseCaptured || Mouse.LeftButton == MouseButtonState.Released) ReleaseDrag(); }
-            Draw(now); Tell();
-            if (!busy) { running = false; CompositionTarget.Rendering -= Frame; }
+            busy |= Ease(ref panelL, l, dt, 0.058, 0.2); busy |= Ease(ref panelR, r, dt, 0.058, 0.2);
+            return busy;
         }
 
         static readonly Tone Dot = Theme.Duo(0xD9FFFFFF, 0xB3000000), Line = Theme.Duo(0x40FFFFFF, 0x38000000), Bubble = Theme.Duo(0xF02A2A2D, 0xF5F7F7F9);
         static readonly Brush Catch = Theme.Frozen(1, 0, 0, 0), Blank = Theme.Frozen(0x40, 0x8E, 0x8E, 0x93);
         static readonly Pen[] Hairs = { FrozenPen(Theme.DockStroke.Dark), FrozenPen(Theme.DockStroke.Light) }, BubbleEdges = { FrozenPen(Theme.Stroke.Dark), FrozenPen(Theme.Stroke.Light) };
+        static readonly Brush[] Reflections = { Reflection(21), Reflection(58) }, Lights = { Halo(62, 255), Halo(37, 255) };
+        static readonly Brush Contact = Halo(95, 0);
+        static readonly Pen BadgeEdge = FrozenPen(Theme.Frozen(95, 255, 255, 255));
+        static Brush Reflection(byte alpha)
+        {
+            var b = new LinearGradientBrush(Color.FromArgb(alpha, 255, 255, 255), Color.FromArgb(0, 255, 255, 255), 90);
+            b.Freeze(); return b;
+        }
+        static Brush Halo(byte alpha, byte value)
+        {
+            var b = new RadialGradientBrush(Color.FromArgb(alpha, value, value, value), Color.FromArgb(0, value, value, value));
+            b.Freeze(); return b;
+        }
         static Pen Hair { get { return Hairs[Theme.Light ? 1 : 0]; } } static Pen BubbleEdge { get { return BubbleEdges[Theme.Light ? 1 : 0]; } }
         static Pen FrozenPen(Brush ink) { var p = new Pen(ink, 1); p.Freeze(); return p; }
 
@@ -525,26 +599,38 @@ namespace MacShell
             if (away < 1)
             {
                 if (away > 0) dc.PushTransform(new TranslateTransform(0, down));
-                dc.DrawRoundedRectangle(glass != null ? Theme.DockTint : Theme.DockSolid, Hair, new Rect(c + pl + 0.5, top + 0.5, pr - pl - 1, PanelH - 1), Radius, Radius);
+                var plate = new Rect(c + pl + 0.5, top + 0.5, pr - pl - 1, PanelH - 1);
+                dc.DrawRoundedRectangle(glass != null ? Theme.DockTint : Theme.DockSolid, Hair, plate, Radius, Radius);
+                dc.DrawRoundedRectangle(Reflections[Theme.Light ? 1 : 0], null, plate, Radius, Radius);
+                if (over && !dragging && !sizing && menu == null)
+                {
+                    double lit = Math.Max(pl + 48, Math.Min(pr - 48, mouse));
+                    dc.DrawEllipse(Lights[Theme.Light ? 1 : 0], null, new Point(c + lit, top + 36), 46, 34);
+                }
                 dc.DrawRectangle(Catch, null, new Rect(c + pl, h - Margin, pr - pl, Margin)); // the screen edge under the Dock is clickable too
                 Item moving = null;
-                foreach (var i in All())
+                foreach (var i in cells)
                 {
                     double l = Map(i.X), r = Map(i.X + i.Width), s = (r - l) / (i.Kind == Kind.Sep ? SepCell : Cell);
                     i.L = l; i.R = r;
                     if (i.Kind == Kind.Sep) { dc.DrawRectangle(Catch, null, new Rect(c + l, top, r - l, PanelH)); dc.DrawRectangle(Line, null, new Rect(c + Snap((l + r) / 2), top + 12, line, PanelH - 24)); i.Top = top; continue; }
                     double size = Icon * s, x = (l + r) / 2 - size / 2, y = floor - size;
-                    i.Top = Math.Min(top, y);
                     if (dragging && i == pressed) { moving = i; continue; }
-                    if (i.Bounce >= 0) { double p = ((now - i.Bounce) % BouncePeriod) / BouncePeriod; y -= BounceHeight * 4 * p * (1 - p); }
-                    if (amp > 0 && i.Top < top) dc.DrawRectangle(Catch, null, new Rect(c + l, i.Top, r - l, top - i.Top + 1)); // no flicker between raised icons
+                    if (amp > 0 && y < top) dc.DrawRectangle(Catch, null, new Rect(c + l, y, r - l, top - y + 1)); // no flicker between raised icons
+                    double lift = 0;
+                    if (i.Bounce >= 0) { double p = ((now - i.Bounce) % BouncePeriod) / BouncePeriod; lift = BounceHeight * 4 * p * (1 - p); y -= lift; }
+                    i.Top = y;
+                    if (size >= 8 && (lift > 0 || s > 1.02))
+                        dc.DrawEllipse(Contact, null, new Point(c + (l + r) / 2, floor - 0.5), (0.48 - 0.13 * lift / BounceHeight) * size, 4.5);
                     if (i == dropOn) dc.DrawRoundedRectangle(Theme.Hover, null, new Rect(c + l, floor - Icon - 4, r - l, Icon + 8), Theme.CardRadius, Theme.CardRadius);
-                    DrawIcon(dc, i, c + x, y, size, i == pressed && over ? 0.6 : i.Grow);
+                    if (i.Press > 0) { double inset = size * 0.034 * i.Press; x += inset; y += inset; size -= 2 * inset; }
+                    DrawIcon(dc, i, c + x, y, size, i.Grow * (1 - 0.28 * i.Press));
                     if (i.Wins.Count > 0) dc.DrawEllipse(Dot, null, new Point(c + (l + r) / 2, floor + 6.5), 2, 2);
                 }
                 if (moving != null) DrawIcon(dc, moving, c + dragX - Icon / 2, floor - Icon - 8, Icon, 0.9);
+                if (over && !dragging && !sizing) hovered = Hit(mouse);
                 Item tip = notice != null ? bin : dropOn ?? (over && !dragging && !sizing && menu == null ? hovered : null);
-                if (tip != null && tip.Name != null) DrawLabel(dc, notice ?? tip.Name, c + (tip.L + tip.R) / 2, floor - Icon * (tip.R - tip.L) / Cell);
+                if (tip != null && tip.Name != null) DrawLabel(dc, tip, notice ?? tip.Name, c + (tip.L + tip.R) / 2, tip.Top);
             }
             if (glass != null)
                 try { glass.Shape((c + pl) * unitPx, (c + pr) * unitPx, PanelH * unitPx, Radius * unitPx, away < 1 ? down * unitPx : Out * unitPx); }
@@ -574,21 +660,35 @@ namespace MacShell
             }
             double h = 19, w = Math.Max(h, t.Width + 11);
             dc.PushTransform(new MatrixTransform(s, 0, 0, s, right + 3 * s, y - 3 * s));
-            dc.DrawRoundedRectangle(Theme.Badge, null, new Rect(-w, 0, w, h), h / 2, h / 2);
+            dc.DrawRoundedRectangle(Theme.Badge, BadgeEdge, new Rect(-w, 0, w, h), h / 2, h / 2);
             t.Draw(dc, new Point(-w / 2 - t.Width / 2, (h - t.Height) / 2));
             dc.Pop();
         }
-        void DrawLabel(DrawingContext dc, string text, double x, double iconTop)
+        void DrawLabel(DrawingContext dc, Item item, string text, double x, double iconTop)
         {
-            if (label == null || labelFor != text)
+            if (item.Label == null || item.LabelFor != text)
             {
-                label = new MacLine(text.Replace('\n', ' '), Theme.Font, 13, FontWeights.Normal, Theme.Text, 320);
-                labelFor = text;
+                item.Label = new MacLine(text.Replace('\n', ' '), Theme.Font, 13, FontWeights.Normal, null, 320);
+                item.LabelFor = text; item.Bubble = null;
             }
-            // Drawn in its own scale, in which a unit is a pixel of the monitor's scale whatever the size of the Dock.
-            double f = LabelZoom, wide = winW / f; if (f != 1) dc.PushTransform(new ScaleTransform(f, f)); x /= f; iconTop /= f;
-            double w = Math.Ceiling(label.Width) + 22, h = 26, l = Math.Round(Math.Max(2, Math.Min(wide - w - 2, x - w / 2))) + 0.5, t = Math.Round(iconTop - h - 11) + 0.5;
-            x = Math.Max(l + 14, Math.Min(l + w - 14, x));
+            // Build the outline in local coordinates. Only a label against the edge needs a moving arrow.
+            var label = item.Label;
+            double f = LabelZoom, wide = winW / f; x /= f; iconTop /= f;
+            double w = Math.Ceiling(label.Width) + 22, h = 26, centre = x - w / 2;
+            double l = Math.Max(2, Math.Min(wide - w - 2, centre)), t = Math.Max(1, Math.Round(iconTop - h - 11)) + 0.5;
+            double arrow = l == centre ? w * 0.5 : Math.Max(14, Math.Min(w - 14, Math.Round(x - l)));
+            if (item.Bubble == null || item.Arrow != arrow)
+            {
+                item.Arrow = arrow; item.Bubble = Outline(w, h, arrow);
+            }
+            dc.PushTransform(new MatrixTransform(f, 0, 0, f, (Math.Round(l) + 0.5) * f, t * f));
+            dc.DrawGeometry(Bubble, BubbleEdge, item.Bubble);
+            label.Draw(dc, new Point(11, (h - label.Height) / 2 - 0.5), Theme.Text, 0, TextAlignment.Left, mon.Scale);
+            dc.Pop();
+        }
+        static StreamGeometry Outline(double w, double h, double x)
+        {
+            const double l = 0, t = 0;
             var g = new StreamGeometry();
             using (var q = g.Open())
             {
@@ -600,8 +700,7 @@ namespace MacShell
                 q.LineTo(new Point(l + a, t + h), true, true); q.ArcTo(new Point(l, t + h - a), z, 0, false, SweepDirection.Clockwise, true, true);
                 q.LineTo(new Point(l, t + a), true, true); q.ArcTo(new Point(l + a, t), z, 0, false, SweepDirection.Clockwise, true, true);
             }
-            dc.DrawGeometry(Bubble, BubbleEdge, g);
-            label.Draw(dc, new Point(l + 11, t + (h - label.Height) / 2 - 0.5), null, 0, TextAlignment.Left, mon.Scale); if (f != 1) dc.Pop();
+            g.Freeze(); return g;
         }
         // ---------------------------------------------------------------- mouse
         Point CursorUnits()
@@ -609,7 +708,7 @@ namespace MacShell
             POINT p; RECT r; Native.GetCursorPos(out p); Native.GetWindowRect(hwnd, out r);
             return new Point((p.X - r.Left) / unitPx - winW / 2, (p.Y - r.Top) / unitPx);
         }
-        Item Hit(double x) { foreach (var i in All()) if (x >= i.L && x < i.R) return i.Kind == Kind.Sep ? null : i; return null; }
+        Item Hit(double x) { foreach (var i in cells) if (x >= i.L && x < i.R) return i.Kind == Kind.Sep ? null : i; return null; }
 
         bool OnSep(Point p) { return p.X >= sep.L && p.X < sep.R; }
         void EndSizing()
@@ -670,9 +769,9 @@ namespace MacShell
 
         void DragTo(double x)
         {
-            var rest = apps.Where(i => i != pressed).ToList(); int pinned = rest.Count(i => i.Pin != null);
-            int to = Math.Max(0, Math.Min(rest.Count, (int)Math.Floor((x - start.Target - (Features.Active("mission") ? 2 : 1) * Cell) / Cell))); // the slot under the cursor
-            if (pressed.Pin != null) to = Math.Min(to, pinned);
+            int last = apps.Count - 1;
+            if (pressed.Pin != null) { last = 0; foreach (var i in apps) if (i != pressed && i.Pin != null) last++; }
+            int to = Math.Max(0, Math.Min(last, (int)Math.Floor((x - start.Target - (Features.Active("mission") ? 2 : 1) * Cell) / Cell))); // the slot under the cursor
             if (apps.IndexOf(pressed) == to) return;
             apps.Remove(pressed); apps.Insert(to, pressed); Relayout();
         }
@@ -718,7 +817,7 @@ namespace MacShell
         // ---------------------------------------------------------------- actions
         void Click(Item i)
         {
-            if (i.Kind == Kind.Start) { if (launchpad) LaunchpadModule.Toggle(); else StartModule.Windows_(); return; }
+            if (i.Kind == Kind.Start) { if (launchpad) StartModule.Toggle(); else StartModule.Windows_(); return; }
             if (i.Kind == Kind.View) { MissionModule.Toggle(); return; }
             if (i.Kind == Kind.Bin) { OpenBin(); return; }
             i.Wins.RemoveAll(w => !Native.IsWindow(w.Handle));
@@ -785,9 +884,9 @@ namespace MacShell
         }
         void Launch(Item i)
         {
-            i.Bounce = clock.Elapsed.TotalSeconds; i.BounceWins = i.Wins.Count; i.BounceEnd = false; Kick();
+            i.Jump(clock.Elapsed.TotalSeconds, false); Kick();
             var pin = i.Pin ?? new DockPin { Target = i.Exe, Aumid = i.Aumid };
-            Run(delegate { DockShell.Launch(pin); }, delegate { i.BounceEnd = true; });
+            Run(delegate { DockShell.Launch(pin); }, delegate { i.FinishJump(clock.Elapsed.TotalSeconds); });
         }
         static void OpenBin() { Run(delegate { DockShell.Start("explorer.exe", "shell:RecycleBinFolder"); }, null); }
         // Shell calls can wait on dialogs, so each gets its own short-lived thread.
@@ -820,9 +919,9 @@ namespace MacShell
             else
             {
                 var pin = i.Pin ?? new DockPin { Target = i.Exe, Aumid = i.Aumid };
-                if (i.Wins.Count == 0) { i.Bounce = clock.Elapsed.TotalSeconds; i.BounceWins = 0; i.BounceEnd = false; Kick(); }
+                if (i.Wins.Count == 0) { i.Jump(clock.Elapsed.TotalSeconds, false); Kick(); }
                 string real = i.Wins.Count > 0 ? i.Wins[0].Exe : null;
-                Run(delegate { DockShell.OpenFiles(pin, real, files); }, delegate { i.BounceEnd = true; });
+                Run(delegate { DockShell.OpenFiles(pin, real, files); }, delegate { i.FinishJump(clock.Elapsed.TotalSeconds); });
             }
         }
         void Notice(string text) { notice = text; noticeTimer.Stop(); noticeTimer.Start(); Kick(); }
@@ -915,7 +1014,7 @@ namespace MacShell
     // extra build reference). SetWindowRgn does not clip Native.EnableAcrylic on Windows 11, and DWM rounds corners by 8 px only.
     class DockGlass
     {
-        static dynamic comp; object target; dynamic root, clip; Type vec; double l = double.NaN, r, h, t;
+        static dynamic comp; object target; dynamic root, clip; Type vec; double l = double.NaN, r, h, t, corner = double.NaN;
         public static DockGlass Create(IntPtr hwnd)
         {
             try { return new DockGlass(hwnd); } catch (Exception e) { Log.Error("dock: no blur, plain fill is used", e); return null; }
@@ -932,14 +1031,19 @@ namespace MacShell
         // Physical pixels. Half a pixel inside the outline that the icon window draws.
         public void Shape(double left, double right, double height, double radius, double top = 0)
         {
-            if (left == l && right == r && height == h && top == t) return;
-            if (height != h || top != t)
+            if (left == l && right == r && height == h && top == t && radius == corner) return;
+            if (corner != radius)
             {
                 dynamic c = Activator.CreateInstance(vec, (float)radius, (float)radius);
-                clip.TopLeftRadius = c; clip.TopRightRadius = c; clip.BottomLeftRadius = c; clip.BottomRightRadius = c; clip.Top = (float)top + 0.5f; clip.Bottom = (float)(top + height) - 0.5f;
+                clip.TopLeftRadius = c; clip.TopRightRadius = c; clip.BottomLeftRadius = c; clip.BottomRightRadius = c;
+                corner = radius;
             }
+            if (top != t || double.IsNaN(l)) clip.Top = (float)top + 0.5f;
+            if (top != t || height != h) clip.Bottom = (float)(top + height) - 0.5f;
             if (right != r || height != h || top != t) root.Size = (dynamic)Activator.CreateInstance(vec, (float)right, (float)(top + height));
-            l = left; r = right; h = height; t = top; clip.Left = (float)left + 0.5f; clip.Right = (float)right - 0.5f;
+            if (left != l) clip.Left = (float)left + 0.5f;
+            if (right != r) clip.Right = (float)right - 0.5f;
+            l = left; r = right; h = height; t = top;
         }
         public void Dispose() { try { ((dynamic)target).Root = null; ((IDisposable)target).Dispose(); } catch (Exception e) { Log.Error("dock blur", e); } }
     }

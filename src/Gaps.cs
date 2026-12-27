@@ -32,13 +32,20 @@ namespace MacShell
             // The shell needs a moment for a new work area, and it does not move windows that are maximised already.
             settle = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) }; settle.Tick += delegate { Follow(); if (--left <= 0) settle.Stop(); };
             again = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) }; again.Tick += delegate { again.Stop(); Fit(); };
-            order = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) }; order.Tick += delegate { Round(); }; // a program can lift its window without telling
-            Shell.WindowsChanged += Round; Shell.DisplaysChanged += OnDisplays; Shell.ExplorerRestarted += OnExplorer; Shell.ForegroundChanged += Watch; Shell.FullscreenChanged += Watch;
+            order = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(500) };
+            order.Tick += delegate
+            {
+                // Foreground, visibility and location events are immediate. Only the fallback for
+                // silent z-order changes can slow down when the desktop has been idle.
+                bool idle = unchecked((uint)Environment.TickCount - LookNative.LastInput()) > 4000;
+                order.Interval = TimeSpan.FromMilliseconds(idle ? 2000 : 500); Round();
+            };
+            Shell.WindowLayoutChanged += Round; Shell.DisplaysChanged += OnDisplays; Shell.ExplorerRestarted += OnExplorer; Shell.ForegroundChanged += Watch; Shell.FullscreenChanged += Watch;
             Features.Changed += Fit; Taskbar.PeekChanged += Fit; AppBar.Gap = Size; Bars(); Fit(); Watch();
         }
         public void Stop()
         {
-            stopped = true; if (current == this) current = null; order.Stop(); corners.Free(); Shell.WindowsChanged -= Round; Shell.DisplaysChanged -= OnDisplays; Shell.ExplorerRestarted -= OnExplorer; Shell.ForegroundChanged -= Watch; Shell.FullscreenChanged -= Watch;
+            stopped = true; if (current == this) current = null; order.Stop(); corners.Free(); Shell.WindowLayoutChanged -= Round; Shell.DisplaysChanged -= OnDisplays; Shell.ExplorerRestarted -= OnExplorer; Shell.ForegroundChanged -= Watch; Shell.FullscreenChanged -= Watch;
             Features.Changed -= Fit; Taskbar.PeekChanged -= Fit; again.Stop(); Unhook();
             AppBar.Gap = 0; Clear(s => true); Bars(); Run(10); // the windows get the whole area back
         }

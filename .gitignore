@@ -2,7 +2,12 @@
 /build/
 # earlier versions, what this PC was like before, old notes: private
 /backup/
+# private workspace notes and local configuration
+/.codex/
+.env
+.env.*
 # never: settings, pins, sign-ins, logs, screenshots
+device-power.txt
 settings.json*
 start.txt*
 dock.json

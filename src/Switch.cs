@@ -142,7 +142,7 @@ namespace MacShell
         }
         void Show()
         {
-            StartModule.Dismiss(); LaunchpadModule.Dismiss(); SpotlightModule.Dismiss(); NotesModule.Dismiss(); MenuBarModule.Dismiss();
+            StartModule.Dismiss(); SpotlightModule.Dismiss(); NotesModule.Dismiss(); MenuBarModule.Dismiss();
             if (window == null) window = new SwitchWindow(this); window.Open(monitor, list, at);
         }
         // Windows were opened or closed meanwhile. The choice stays where it is.

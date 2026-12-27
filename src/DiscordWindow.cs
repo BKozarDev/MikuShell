@@ -18,55 +18,17 @@ using System.Windows.Threading;
 
 namespace MacShell
 {
-    // The pictures of the servers, from Discord's own picture server; kept in memory only. UI thread, except where said.
-    static class DiscordFaces
-    {
-        static readonly Dictionary<string, ImageSource> known = new Dictionary<string, ImageSource>(); static readonly Dictionary<string, List<Action>> asked = new Dictionary<string, List<Action>>();
-        static DockWorker loader;
-        // Null: there is none, or not yet; then done is called once when it is there.
-        public static ImageSource Get(string address, Action done)
-        {
-            ImageSource i; Uri u; if (string.IsNullOrEmpty(address) || !Uri.TryCreate(address, UriKind.Absolute, out u) || u.Scheme != "https" || u.Host != "cdn.discordapp.com" || !u.IsDefaultPort) return null;
-            if (known.TryGetValue(address, out i)) return i; List<Action> l; if (asked.TryGetValue(address, out l)) { if (done != null) l.Add(done); return null; } asked[address] = l = new List<Action>(); if (done != null) l.Add(done);
-            string png = "https://cdn.discordapp.com" + Regex.Replace(u.AbsolutePath, @"\.(webp|gif|jpe?g)$", ".png") + "?size=128"; var ui = Dispatcher.CurrentDispatcher; // Windows need not know WebP
-            (loader ?? (loader = new DockWorker())).Post(delegate // one after another, on a thread of its own: the lists and the microphone do not wait for pictures
-            {
-                ImageSource got = null; bool gone = false;
-                try
-                {
-                    ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12; var q = (HttpWebRequest)WebRequest.Create(png); q.UserAgent = "MacShell/1.0"; q.Timeout = q.ReadWriteTimeout = 10000; q.AllowAutoRedirect = false;
-                    using (var a = (HttpWebResponse)q.GetResponse()) using (var s = a.GetResponseStream()) using (var m = new MemoryStream())
-                    {
-                        if (a.StatusCode != HttpStatusCode.OK) throw new WebException(); var b = new byte[16384]; int n; while ((n = s.Read(b, 0, b.Length)) > 0) { m.Write(b, 0, n); if (m.Length > 2000000) throw new InvalidDataException(); }
-                        m.Position = 0; var p = new BitmapImage(); p.BeginInit(); p.CacheOption = BitmapCacheOption.OnLoad; p.CreateOptions = BitmapCreateOptions.IgnoreColorProfile; p.DecodePixelWidth = 128; p.StreamSource = m; p.EndInit(); p.Freeze(); got = p;
-                    }
-                }
-                catch (WebException e) { var r = e.Response as HttpWebResponse; gone = r != null && r.StatusCode == HttpStatusCode.NotFound; if (r != null) r.Close(); }
-                catch (Exception e) { Log.Write("discord picture: " + e.GetType().Name); gone = true; }
-                ui.BeginInvoke(new Action(delegate { asked.Remove(address); if (got != null || gone) known[address] = got; if (got != null) foreach (var d in l) d(); }));
-            });
-            return null;
-        }
-        // The picture as a rounded tile, or the first letters of the name as Discord does it.
-        public static Border Tile(string name, string address, double size, double radius, Action done)
-        {
-            var p = Get(address, done); if (p != null) { var b = new ImageBrush(p) { Stretch = Stretch.UniformToFill }; RenderOptions.SetBitmapScalingMode(b, BitmapScalingMode.HighQuality); return new Border { Width = size, Height = size, CornerRadius = new CornerRadius(radius), Background = b }; }
-            string s = string.Concat((name ?? "").Split(new[] { ' ', '-', '_' }, StringSplitOptions.RemoveEmptyEntries).Take(2).Select(w => StringInfo.GetNextTextElement(w))).ToUpper();
-            var t = MenuBarModule.Label(s, Math.Round(size * 0.34), FontWeights.SemiBold); t.HorizontalAlignment = HorizontalAlignment.Center; return new Border { Width = size, Height = size, CornerRadius = new CornerRadius(radius), Background = Theme.Hover, Child = t };
-        }
-    }
-
     // A part of our window for the web page, which is larger than it: what lies outside is cut off.
     class Pane : System.Windows.Forms.NativeWindow
     {
         public Pane(IntPtr parent) { CreateHandle(new System.Windows.Forms.CreateParams { Caption = "", Width = 10, Height = 10, Style = 0x40000000 | 0x02000000 | 0x04000000, ExStyle = 0x10000, Parent = parent }); } // child, clipped; a control parent
     }
 
-    class DiscordWindow : IslandWindow
+    partial class DiscordWindow : IslandWindow
     {
         const double Rail = 64, List = 312, Side = 780; const string Site = "https://discord.com"; // Side: from this width on the list and the chat stand beside each other
         readonly DiscordLink link; readonly Action app; readonly DispatcherTimer rest, look; DiscordState now; readonly Grid body = new Grid(); readonly Grid lists = new Grid { HorizontalAlignment = HorizontalAlignment.Left }; readonly StackPanel rail = new StackPanel { Margin = new Thickness(0, 10, 0, 10) }, rows = new StackPanel { Margin = new Thickness(8, 4, 8, 10) };
-        readonly TextBox find; readonly MacText hint; readonly Border area = new Border(); readonly MenuBarModule.FlatButton back, full; readonly ScrollViewer scroll;
+        readonly TextBox find; readonly MacText hint; readonly Border area = new Border(); readonly MenuBarModule.FlatButton back, full; readonly ScrollViewer scroll, left;
         List<DiscordServer> servers; string server; List<DiscordChannel> channels; string failed, busy; readonly List<string> recent = new List<string>(); int run;
         Pane pane; WebView web; bool ready; string text, title; int cut; bool sign, loaded; // loaded: the page is there and listens; sign: the page asks to sign in, and has the whole window; text: the channel whose chat is open; cut: how much of the page's left side stays hidden, in pixels of the page
         protected override string Folder { get { return Place("Discord"); } }
@@ -77,11 +39,14 @@ namespace MacShell
         DiscordWindow(DiscordLink link, DiscordState now, Action app, Action[] go, MenuBarModule.FlatButton back, MenuBarModule.FlatButton full) : base("Каналы Discord", "Discord", "discord", 400, 640, 320, 400, true, back, full)
         {
             this.link = link; this.now = now; this.app = app; this.back = back; this.full = full; go[0] = Back; go[1] = delegate { string t = text; Close(); if (!string.IsNullOrEmpty(t)) link.Show(t); app(); };
-            find = new TextBox { Background = Brushes.Transparent, BorderThickness = new Thickness(0), Foreground = Theme.Text, CaretBrush = Theme.Accent, SelectionBrush = Theme.Accent, FontFamily = Theme.Font, FontSize = 13, VerticalContentAlignment = VerticalAlignment.Center, MaxLength = 100, ContextMenu = null, Padding = new Thickness(0), FocusVisualStyle = null }; AutomationProperties.SetName(find, "Найти канал");
+            find = new TextBox { Background = Brushes.Transparent, BorderThickness = new Thickness(0), Foreground = Theme.Text, CaretBrush = Theme.Accent, SelectionBrush = Theme.Accent, FontFamily = ChatLabel.Family, FontSize = 14, VerticalContentAlignment = VerticalAlignment.Center, MaxLength = 100, ContextMenu = null, Padding = new Thickness(0), FocusVisualStyle = null }; AutomationProperties.SetName(find, "Найти канал");
             hint = MenuBarModule.Label("Найти канал", 13); hint.Foreground = Theme.SubText; hint.IsHitTestVisible = false; hint.Margin = new Thickness(3, 0, 0, 0); var glass = MenuBarModule.Glyph("\uE721", 12); glass.Foreground = Theme.SubText; glass.Margin = new Thickness(0, 0, 7, 0); DockPanel.SetDock(glass, Dock.Left);
             var field = new Border { Height = 30, CornerRadius = new CornerRadius(Theme.ControlRadius), Background = Theme.Hover, Padding = new Thickness(10, 0, 8, 0), Margin = new Thickness(12, 10, 12, 4), Child = new DockPanel { Children = { glass, new Grid { Children = { hint, find } } } } }; DockPanel.SetDock(field, Dock.Top);
-            find.TextChanged += delegate { hint.Visibility = find.Text.Length == 0 ? Visibility.Visible : Visibility.Hidden; Rows(); }; find.PreviewKeyDown += delegate (object s, KeyEventArgs e) { if (e.Key == Key.Escape) { e.Handled = true; if (find.Text.Length > 0) find.Text = ""; else Close(); } };
-            var left = new ScrollViewer { Content = rail, VerticalScrollBarVisibility = ScrollBarVisibility.Hidden, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Focusable = false }; scroll = new ScrollViewer { Content = rows, VerticalScrollBarVisibility = ScrollBarVisibility.Hidden, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Focusable = false };
+            find.TextChanged += delegate { hint.Visibility = find.Text.Length == 0 ? Visibility.Visible : Visibility.Hidden; Filter(); }; find.PreviewKeyDown += delegate (object s, KeyEventArgs e) { if (e.Key == Key.Escape) { e.Handled = true; if (find.Text.Length > 0) find.Text = ""; else Close(); } };
+            left = new ScrollViewer { Content = rail, VerticalScrollBarVisibility = ScrollBarVisibility.Hidden, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Focusable = false }; scroll = new ScrollViewer { Content = rows, VerticalScrollBarVisibility = ScrollBarVisibility.Hidden, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Focusable = false };
+            settled.Tick += delegate { VisiblePeople(); };
+            scroll.ScrollChanged += (s, e) => { Realize(scroll, rows); if (e.VerticalChange != 0) AfterScroll(); };
+            left.ScrollChanged += delegate { Realize(left, rail); };
             lists.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(Rail) }); lists.ColumnDefinitions.Add(new ColumnDefinition()); var edge = new Border { Background = Theme.Hover, Child = left }; lists.Children.Add(edge); var main = new DockPanel { Children = { field, scroll } }; Grid.SetColumn(main, 1); lists.Children.Add(main);
             body.Children.Add(area); body.Children.Add(lists); room.Child = body; ReadRecent();
             rest = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMinutes(10) }; rest.Tick += delegate { rest.Stop(); if (!IsOpen) EndWeb(); };
@@ -91,18 +56,26 @@ namespace MacShell
         // ---------------------------------------------------------------- the window
         protected override void Opening()
         {
-            rest.Stop(); look.Start(); if (!Chat) { busy = null; string at = now.GuildId ?? server ?? recent.FirstOrDefault(); if (servers == null) { if (at != null && at != server) { server = at; channels = null; run++; } } else if (at != null && at != server) Pick(at, false); } Ask(); Arrange();
+            rest.Stop(); look.Start(); busy = null;
+            string at = now.GuildId ?? server ?? recent.FirstOrDefault();
+            if (!Chat && at != null && at != server) { ResetChannels(); server = at; Servers(); }
+            if (channels != null)
+            {
+                SyncSelected(); Rows();
+                if (unchecked(Environment.TickCount - fetched) < 30000) { People(); Arrange(); return; }
+            }
+            Ask(); Arrange();
         }
         protected override void Opened() { if (Chat && sign) Stretch(900, 640); if (ready && Chat) web.Show(true); }
-        protected override void Closed() { look.Stop(); try { if (ready) web.Show(false); } catch (Exception e) { Log.Error("discord", e); EndWeb(); } finally { rest.Start(); } }
+        protected override void Closed() { look.Stop(); CancelBatch(); try { if (ready) web.Show(false); } catch (Exception e) { Log.Error("discord", e); EndWeb(); } finally { rest.Start(); } }
         protected override void Moved() { if (web != null) web.Moved(); }
         protected override void Focus() { if (find.IsKeyboardFocusWithin || (Chat && lists.IsMouseOver)) return; if (ready && Chat) web.Focus(); else if (lists.IsVisible) find.Focus(); }
         protected override void Fit() { Arrange(); Lay(); }
-        protected override void Ended() { rest.Stop(); look.Stop(); EndWeb(); if (pane != null) pane.DestroyHandle(); }
+        protected override void Ended() { rest.Stop(); look.Stop(); CancelBatch(); EndWeb(); if (pane != null) pane.DestroyHandle(); }
         void Arrange()
         {
             bool side = Beside; lists.Visibility = !Chat || side ? Visibility.Visible : Visibility.Collapsed; area.Visibility = Chat ? Visibility.Visible : Visibility.Collapsed; lists.Width = Chat && side ? List : double.NaN; lists.HorizontalAlignment = Chat && side ? HorizontalAlignment.Left : HorizontalAlignment.Stretch; area.Margin = new Thickness(side ? List : 0, 0, 0, 0);
-            back.Visibility = Chat ? Visibility.Visible : Visibility.Collapsed; var s = servers == null ? null : servers.FirstOrDefault(i => i.Id == server); name.Text = Chat && sign ? "Вход в Discord" : Chat && !side ? title == null ? "Discord" : "# " + title : s != null ? s.Name : "Discord";
+            back.Visibility = Chat ? Visibility.Visible : Visibility.Collapsed; var s = servers == null ? null : servers.FirstOrDefault(i => i.Id == server); name.SetCaption(Chat && sign ? "Вход в Discord" : Chat && !side ? title == null ? "Discord" : "# " + title : s != null ? s.Name : "Discord");
         }
         // The place of the page: the free part of the window, and in it the page moved to the left by its own lists.
         void Lay()
@@ -112,72 +85,101 @@ namespace MacShell
         }
 
         // ---------------------------------------------------------------- the lists
+        int fetched, request;
+        void ResetChannels()
+        {
+            CancelBatch(); run++; channels = null; views.Clear(); cursor = 0; failed = busy = null;
+        }
+        void SyncSelected()
+        {
+            if (now.ChannelId == null || now.Members == null || channels == null) return;
+            var c = channels.FirstOrDefault(x => x.Id == now.ChannelId);
+            if (c != null) UpdatePeople(c, now.Members);
+        }
         public void State(DiscordState s)
         {
-            bool was = now.Stage == DiscordStage.Ready; string at = now.ChannelId; now = s; if (s.Stage != DiscordStage.Ready) { busy = null; if (was) { failed = null; Rows(); } return; } if (!was) { if (IsOpen) Ask(); else { servers = null; channels = null; } } else if (at != s.ChannelId) { busy = null; if (IsOpen) { Rows(); People(); } }
+            var old = now; now = s;
+            if (s.Stage != DiscordStage.Ready)
+            {
+                if (old.Stage == DiscordStage.Ready)
+                {
+                    request++; ResetChannels(); servers = null; rail.Children.Clear(); rows.Children.Clear(); ordered.Clear();
+                    if (Chat) Back();
+                }
+                if (IsOpen) { Rows(); Arrange(); }
+                return;
+            }
+            if (old.Stage != DiscordStage.Ready) { if (IsOpen) Ask(); return; }
+            if (!IsOpen) return;
+            if (old.ChannelId != s.ChannelId) { busy = null; CancelBatch(); Rows(); People(); }
+            if (old.Members != s.Members) SyncSelected();
         }
         void Say(Action a) { win.Dispatcher.BeginInvoke(new Action(delegate { if (!disposed) try { a(); } catch (Exception e) { Log.Error("discord window", e); } })); }
         void Ask()
         {
             if (now.Stage != DiscordStage.Ready) { Rows(); return; }
+            int mine = ++request;
             link.Servers(l => Say(delegate
             {
-                if (l == null) { failed = "Discord не показал список серверов"; Rows(); return; } failed = null; bool same = servers != null && servers.Select(i => i.Id + i.Name + i.Icon).SequenceEqual(l.Select(i => i.Id + i.Name + i.Icon)); servers = l; if (!l.Any(i => i.Id == server)) { channels = null; server = l.Any(i => i.Id == recent.FirstOrDefault()) ? recent[0] : l.Select(i => i.Id).FirstOrDefault(); }
-                if (!same || rail.Children.Count == 0) Servers(); Arrange(); Load();
-            })); if (channels == null) Rows();
+                if (mine != request || now.Stage != DiscordStage.Ready) return;
+                if (l == null) { failed = "Discord не показал список серверов"; Rows(); return; }
+                failed = null;
+                bool same = servers != null && servers.Select(i => i.Id + i.Name + i.Icon).SequenceEqual(l.Select(i => i.Id + i.Name + i.Icon));
+                servers = l;
+                if (!l.Any(i => i.Id == server))
+                {
+                    ResetChannels(); same = false;
+                    server = l.Any(i => i.Id == recent.FirstOrDefault()) ? recent[0] : l.Select(i => i.Id).FirstOrDefault();
+                }
+                if (!same || rail.Children.Count == 0) Servers();
+                Arrange(); Load();
+            }));
+            if (channels == null) Rows();
         }
         void Load()
         {
-            string of = server; int mine = ++run; if (of == null) { Rows(); return; }
+            string of = server; int mine = ++run; CancelBatch();
+            if (of == null) { Rows(); return; }
             link.Channels(of, l => Say(delegate
             {
-                if (mine != run || of != server) return; if (l == null) { failed = "Discord не показал каналы"; channels = null; Rows(); return; }
-                if (channels != null) foreach (var c in l) { var o = channels.FirstOrDefault(i => i.Id == c.Id); if (o != null) { c.Position = o.Position; c.People = o.People; } } channels = l; failed = null; Rows(); People();
+                if (mine != run || of != server) return;
+                if (l == null) { ResetChannels(); failed = "Discord не показал каналы"; Rows(); return; }
+                var old = (channels ?? new List<DiscordChannel>()).ToDictionary(c => c.Id);
+                channels = new List<DiscordChannel>(l.Count);
+                var seen = new HashSet<string>();
+                foreach (var c in l)
+                {
+                    if (!seen.Add(c.Id)) continue;
+                    DiscordChannel cached;
+                    if (old.TryGetValue(c.Id, out cached) && cached.Type == c.Type && cached.Name == c.Name)
+                    { if (c.Position >= 0) cached.Position = c.Position; channels.Add(cached); continue; }
+                    views.Remove(c.Id); channels.Add(c);
+                }
+                foreach (var id in old.Keys) if (!seen.Contains(id)) views.Remove(id);
+                failed = null; fetched = Environment.TickCount;
+                SyncSelected(); Rows(); People();
             }));
-        }
-        // Discord names who is in a channel only one channel at a time.
-        void People()
-        {
-            if (channels == null || now.Stage != DiscordStage.Ready) return; int mine = run; var voice = channels.Where(c => c.Voice).Take(60).ToList(); int left = voice.Count; bool changed = false;
-            foreach (var c in voice) { var channel = c; link.People(c.Id, (n, l) => Say(delegate { if (mine != run) return; if (channel.Position != n || channel.People == null || !channel.People.SequenceEqual(l)) { channel.Position = n; channel.People = l; changed = true; } if (--left == 0 && changed) Rows(); })); }
         }
         void Pick(string id, bool click)
         {
-            if (id != server) { server = id; channels = null; failed = null; run++; busy = null; if (find.Text.Length > 0) find.Text = ""; scroll.ScrollToTop(); } if (click) Used(id); Servers(); Arrange(); Rows(); Load();
+            if (id == server && channels != null && failed == null) { scroll.ScrollToTop(); return; }
+            request++; ResetChannels(); server = id;
+            if (find.Text.Length > 0) find.Text = "";
+            scroll.ScrollToTop(); if (click) Used(id); Servers(); Arrange(); Rows(); Load();
         }
         void Servers()
         {
             rail.Children.Clear(); if (servers == null) return; var first = servers.Count > 8 ? recent.Select(r => servers.FirstOrDefault(s => s.Id == r)).Where(s => s != null).Take(4).ToList() : new List<DiscordServer>();
-            foreach (var s in first) rail.Children.Add(Server(s)); if (first.Count > 0) rail.Children.Add(new Border { Height = 1, Background = Theme.Rule, Margin = new Thickness(16, 5, 16, 5) }); foreach (var s in servers.Except(first)) rail.Children.Add(Server(s));
+            foreach (var s in first) rail.Children.Add(new Border { Height = 52, Tag = s });
+            if (first.Count > 0) rail.Children.Add(new Border { Height = 1, Background = Theme.Rule, Margin = new Thickness(16, 5, 16, 5) });
+            foreach (var s in servers.Except(first)) rail.Children.Add(new Border { Height = 52, Tag = s });
+            Realize(left, rail);
         }
         FrameworkElement Server(DiscordServer s)
         {
             var g = new Grid { Height = 52 }; bool on = s.Id == server; if (on) g.Children.Add(new Border { Width = 4, Height = 30, CornerRadius = new CornerRadius(0, 2, 2, 0), Background = Theme.Text, HorizontalAlignment = HorizontalAlignment.Left });
-            var b = new MenuBarModule.FlatButton(new Border(), new Thickness(0), 14) { Width = 44, Height = 44, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, ToolTip = s.Name, HoverBrush = Brushes.Transparent }; AutomationProperties.SetName(b, s.Name + (on ? ", выбран" : "")); ToolTipService.SetPlacement(b, System.Windows.Controls.Primitives.PlacementMode.Right); ToolTipService.SetInitialShowDelay(b, 250);
-            Action put = null; put = delegate { b.Content = DiscordFaces.Tile(s.Name, s.Icon, 44, 14, put); }; put(); b.Click += delegate { Pick(s.Id, true); }; g.Children.Add(b); return g;
-        }
-        void Rows()
-        {
-            rows.Children.Clear(); if (now.Stage != DiscordStage.Ready) { rows.Children.Add(Top(now.Stage == DiscordStage.Joining ? Notice("Подключение к Discord…") : Notice("Нет связи с Discord", "Открыть Discord", app))); return; }
-            if (failed != null) { rows.Children.Add(Top(Notice(failed, "Повторить", Ask))); return; } if (channels == null) { rows.Children.Add(Top(Notice(servers != null && servers.Count == 0 ? "Серверов пока нет" : "Загрузка каналов…"))); return; }
-            string f = find.Text.Trim(); var l = channels.Where(c => f.Length == 0 || c.Name.IndexOf(f, StringComparison.CurrentCultureIgnoreCase) >= 0).ToList(); if (l.Count == 0) { rows.Children.Add(Top(Notice(f.Length == 0 ? "Здесь нет каналов" : "Ничего не найдено"))); return; }
-            Part("Голосовые", l.Where(c => c.Voice).OrderBy(c => c.Position)); Part("Текстовые", l.Where(c => c.Text));
-        }
-        static FrameworkElement Top(FrameworkElement e) { e.Margin = new Thickness(12, 90, 12, 0); return e; }
-        void Part(string head, IEnumerable<DiscordChannel> l)
-        {
-            bool first = true; foreach (var c in l) { if (first) { var t = MenuBarModule.Label(head, Theme.CaptionSize, FontWeights.SemiBold); t.Foreground = Theme.SubText; t.HorizontalAlignment = HorizontalAlignment.Left; t.Margin = new Thickness(8, 10, 0, 4); rows.Children.Add(t); first = false; } rows.Children.Add(Row(c)); }
-        }
-        FrameworkElement Row(DiscordChannel c)
-        {
-            bool here = c.Voice && c.Id == now.ChannelId, on = here || c.Id == text; var sign = c.Voice ? MenuBarModule.Glyph("\uE767", 13) : MenuBarModule.Label("#", 16, FontWeights.Medium); sign.Foreground = here ? Theme.Accent : Theme.SubText; sign.Width = 24; DockPanel.SetDock(sign, Dock.Left);
-            var name = MenuBarModule.Label(c.Name, 13, on ? FontWeights.SemiBold : FontWeights.Normal); name.TextTrimming = TextTrimming.CharacterEllipsis; name.TipWhenTrimmed = true; var line = new DockPanel { Height = 32 };
-            if (here) { var x = MenuBarModule.Glyph("\uE778", 13); x.Foreground = Theme.ErrorText; x.HorizontalAlignment = HorizontalAlignment.Center; var off = new MenuBarModule.FlatButton(x, new Thickness(0), 13) { Width = 26, Height = 26, ToolTip = "Отключиться" }; AutomationProperties.SetName(off, "Отключиться от канала"); off.Click += delegate (object s, RoutedEventArgs e) { e.Handled = true; Join(null); }; DockPanel.SetDock(off, Dock.Right); line.Children.Add(off); }
-            else if (c.Id == busy) { var w = MenuBarModule.Label("Вход…", Theme.CaptionSize); w.Foreground = Theme.SubText; w.Margin = new Thickness(6, 0, 4, 0); DockPanel.SetDock(w, Dock.Right); line.Children.Add(w); }
-            line.Children.Add(sign); line.Children.Add(name); var p = new StackPanel { Children = { line } };
-            if (c.People != null && c.People.Count > 0) { var who = MenuBarModule.Label(string.Join(", ", c.People), Theme.CaptionSize); who.Foreground = Theme.SubText; who.TextWrapping = TextWrapping.Wrap; who.Margin = new Thickness(24, 0, 8, 7); who.HorizontalAlignment = HorizontalAlignment.Left; p.Children.Add(who); }
-            var b = new MenuBarModule.FlatButton(p, new Thickness(8, 0, 6, 0), Theme.ControlRadius) { HorizontalContentAlignment = HorizontalAlignment.Stretch }; if (on) b.NormalBrush = Theme.Pressed; AutomationProperties.SetName(b, (c.Voice ? "Голосовой канал " : "Текстовый канал ") + c.Name + (here ? ", вы здесь" : ""));
-            b.Click += delegate { if (!c.Voice) Read(c); else if (!here) Join(c); }; return b;
+            var b = new MenuBarModule.FlatButton(DiscordFaces.Tile(s.Name, s.Icon, 44, 14), new Thickness(0), 14) { Width = 44, Height = 44, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, ToolTip = s.Name, HoverBrush = Brushes.Transparent }; AutomationProperties.SetName(b, s.Name + (on ? ", выбран" : "")); ToolTipService.SetPlacement(b, System.Windows.Controls.Primitives.PlacementMode.Right); ToolTipService.SetInitialShowDelay(b, 250);
+            b.Click += delegate { Pick(s.Id, true); }; g.Children.Add(b); return g;
         }
         // A click on a voice channel; null: leave the one we are in.
         void Join(DiscordChannel c)
@@ -246,7 +248,15 @@ namespace MacShell
     history.pushState({}, '', to); dispatchEvent(new PopStateEvent('popstate', { state: {} }));
     setTimeout(function () { if (mine === run && location.pathname === to && !document.querySelector('main [class*=""emptyChannel""], main [class*=""forum""], main [class*=""grid""]') && !document.querySelector('[id^=""chat-messages-' + m[1] + '""]')) location.assign(to); }, 2500);
   });
-  setInterval(look, 250); addEventListener('resize', look);
+  function schedule() {
+    if (document.hidden) return;
+    look();
+    pending = setTimeout(schedule, last ? 850 : 240);
+  }
+  var pending = 0;
+  function refresh() { clearTimeout(pending); schedule(); }
+  addEventListener('resize', refresh); addEventListener('popstate', refresh);
+  document.addEventListener('visibilitychange', refresh); schedule();
 })();";
     }
 }

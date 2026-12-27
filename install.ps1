@@ -5,11 +5,17 @@ $ErrorActionPreference = 'Stop'; $new = "$r\build\base\MacShell.exe"; $v = [Diag
 $log = [IO.File]::ReadAllText("$r\CHANGELOG.md"); if (-not $log.Contains("## $($v -replace '(\.0){1,2}$', '') ")) { throw "CHANGELOG.md says nothing about $v" }
 New-Item -ItemType Directory -Force $to | Out-Null
 if (Test-Path $exe) {
-    $old = "$r\backup\programs\$(Get-Date -Format 'yyyy-MM-dd HH-mm') $([Diagnostics.FileVersionInfo]::GetVersionInfo($exe).FileVersion)"; New-Item -ItemType Directory -Force $old | Out-Null; Copy-Item $exe $old
-    Start-Process $exe '--quit' -Wait
+    $old = "$r\backup\programs\$(Get-Date -Format 'yyyy-MM-dd HH-mm-ss') $([Diagnostics.FileVersionInfo]::GetVersionInfo($exe).FileVersion)"
+    New-Item -ItemType Directory -Path $old | Out-Null
+    foreach ($file in 'MacShell.exe', 'LICENSE.txt', 'Прочитай меня.txt', 'Что нового.txt') {
+        if (Test-Path -LiteralPath "$to\$file") { Copy-Item -LiteralPath "$to\$file" -Destination $old }
+    }
+    $quit = Start-Process $exe '--quit' -WindowStyle Hidden -Wait -PassThru
+    if ($quit.ExitCode -ne 0) { throw "MacShell could not restore the taskbar. The previous files are in $old" }
 }
+Copy-Item -LiteralPath "$r\LICENSE" -Destination "$to\LICENSE.txt" -Force
 Copy-Item $new $to -Force; Copy-Item "$r\docs\friend.txt" "$to\Прочитай меня.txt" -Force; Copy-Item "$r\CHANGELOG.md" "$to\Что нового.txt" -Force
-Start-Process explorer.exe $exe; Start-Sleep 9
+Start-Process -FilePath explorer.exe -ArgumentList $exe -WindowStyle Hidden; Start-Sleep 9
 $p = Get-Process -Id ([int](Get-Content "$data\macshell.pid")); $c = $p.TotalProcessorTime; Start-Sleep 10; $p.Refresh()
 "$v from $($p.Path), responding $($p.Responding), cpu 10 s $(($p.TotalProcessorTime-$c).TotalMilliseconds) ms, $([int]($p.PrivateMemorySize64/1MB)) MB"
 Get-Content "$data\macshell.log" -Tail 6 -Encoding UTF8

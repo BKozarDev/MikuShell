@@ -18,7 +18,7 @@ namespace MacShell
     abstract class IslandWindow : IDisposable
     {
         protected const double Head = 42; readonly double least, low; readonly bool left; double wide, tall;
-        protected readonly Window win; protected readonly IntPtr hwnd; protected readonly Border room = new Border(); protected readonly MacText name; protected readonly Grid head; protected bool disposed; protected double scale = 1; protected readonly string log;
+        protected readonly Window win; protected readonly IntPtr hwnd; protected readonly Border room = new Border(); protected readonly ChatLabel name; protected readonly Grid head; protected bool disposed; protected double scale = 1; protected readonly string log;
         readonly ScaleTransform zoom = new ScaleTransform(1, 1); Grip grip; MonitorInfo at; static readonly List<IslandWindow> all = new List<IslandWindow>();
         public bool IsOpen { get; private set; } public readonly bool Light = Theme.Light;
         // Everything that belongs to one such window is kept here, for this Windows account only.
@@ -36,7 +36,7 @@ namespace MacShell
         protected IslandWindow(string title, string heading, string id, double wide, double tall, double least, double low, bool left, FrameworkElement start, params FrameworkElement[] ends)
         {
             log = id; this.wide = wide; this.tall = tall; this.least = least; this.low = low; this.left = left;
-            name = MenuBarModule.Label(heading, 13, FontWeights.SemiBold); name.HorizontalAlignment = HorizontalAlignment.Center; name.VerticalAlignment = VerticalAlignment.Center; name.IsHitTestVisible = false; name.TextTrimming = TextTrimming.CharacterEllipsis; name.Margin = new Thickness(46 + 36 * Math.Max(0, ends.Length), 0, 46 + 36 * Math.Max(0, ends.Length), 0);
+            name = new ChatLabel(heading, 13, FontWeights.SemiBold); name.HorizontalAlignment = HorizontalAlignment.Center; name.VerticalAlignment = VerticalAlignment.Center; name.IsHitTestVisible = false; name.TextTrimming = TextTrimming.CharacterEllipsis; name.Margin = new Thickness(46 + 36 * Math.Max(0, ends.Length), 0, 46 + 36 * Math.Max(0, ends.Length), 0);
             var close = Button("\uE711", "Закрыть", Close); var right = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right }; foreach (var e in ends) { e.Margin = new Thickness(0); right.Children.Add(e); } right.Children.Add(close); start.HorizontalAlignment = HorizontalAlignment.Left;
             head = new Grid { Height = Head, Background = Theme.WindowHeader }; head.Children.Add(name); head.Children.Add(start); head.Children.Add(right);
             head.Children.Add(new Border { Height = 1, VerticalAlignment = VerticalAlignment.Bottom, Background = Theme.Rule, IsHitTestVisible = false });
@@ -83,6 +83,36 @@ namespace MacShell
         // ---------------------------------------------------------------- who has the keyboard
         // The user is in this window, or it has just been opened and Windows has not brought it to the front yet.
         int openedAt; bool been;
+        IntPtr returnTo;
+        uint returnPid;
+        DispatcherTimer retryFocus;
+
+        // Hiding an active WPF flyout can give the keyboard to another topmost
+        // overlay. Return it to the previous app only while this flyout still owns it.
+        void RememberFocus()
+        {
+            var h = Native.GetForegroundWindow();
+            if (h == hwnd) return;
+            uint pid; Native.GetWindowThreadProcessId(h, out pid);
+            if (h == IntPtr.Zero || pid == Me || Native.Class(h) == "Windows.UI.Core.CoreWindow")
+                h = Shell.Behind;
+            returnTo = h; Native.GetWindowThreadProcessId(h, out returnPid);
+        }
+        void StopRetry()
+        {
+            if (retryFocus != null) { retryFocus.Stop(); retryFocus = null; }
+        }
+        void ReleaseFocus()
+        {
+            StopRetry();
+            var h = returnTo; returnTo = IntPtr.Zero;
+            if (h == IntPtr.Zero || returnPid == 0 || returnPid == Me || Native.GetForegroundWindow() != hwnd) return;
+            uint pid; Native.GetWindowThreadProcessId(h, out pid);
+            if (pid != returnPid || !Native.IsWindowVisible(h) || !Native.IsWindowEnabled(h) ||
+                Native.IsIconic(h) || Shell.Cloaked(h) ||
+                (Native.GetWindowLongPtr(h, Native.GWL_EXSTYLE).ToInt64() & Native.WS_EX_NOACTIVATE) != 0) return;
+            Native.SetForegroundWindow(h);
+        }
         public bool Using
         {
             get
@@ -104,9 +134,29 @@ namespace MacShell
         // The menu of the Windows key closes at the same click, and Windows then gives the focus to the game behind it: ask again a few times.
         public void Front()
         {
-            if (!IsOpen) return; been = false; openedAt = Environment.TickCount; int n = 0; var t = new DispatcherTimer(DispatcherPriority.Input) { Interval = TimeSpan.FromMilliseconds(80) };
-            Action ask = delegate { if (Native.GetForegroundWindow() == hwnd) { been = true; Focus(); if (n > 4) t.Stop(); return; } if (been && n > 4) { t.Stop(); return; } Shell.Claim(); Native.SetForegroundWindow(hwnd); };
-            t.Tick += delegate { if (disposed || !IsOpen || ++n > 10) { t.Stop(); return; } ask(); }; ask(); t.Start();
+            if (!IsOpen) return;
+            StopRetry(); RememberFocus();
+            been = false; openedAt = Environment.TickCount;
+            var before = Native.GetForegroundWindow();
+            bool game = at != null && Shell.IsFullscreen(at);
+            if (before == hwnd) { been = true; Focus(); return; }
+            Shell.Claim(); Native.SetForegroundWindow(hwnd);
+            been = Native.GetForegroundWindow() == hwnd;
+            if (been && !game) return; // Activated will focus the search or chat once.
+            int n = 0;
+            var timer = retryFocus = new DispatcherTimer(DispatcherPriority.Input) { Interval = TimeSpan.FromMilliseconds(80) };
+            timer.Tick += delegate
+            {
+                if (retryFocus != timer) return;
+                if (disposed || !IsOpen || ++n > 10) { StopRetry(); return; }
+                var f = Native.GetForegroundWindow();
+                if (f == hwnd) { been = true; if (!game || n > 4) StopRetry(); return; }
+                // Let a different window chosen by the user keep the focus.
+                if ((been && (!game || n > 4)) || (f != IntPtr.Zero && f != before && f != returnTo))
+                { StopRetry(); return; }
+                Shell.Claim(); Native.SetForegroundWindow(hwnd);
+            };
+            timer.Start();
         }
         // The Windows key pressed in a window that stands over a full-screen game goes back to the game.
         public static bool BackToGame()
@@ -118,7 +168,7 @@ namespace MacShell
         // above: the island, in pixels.
         public void Open(IslandSpot above, bool focus)
         {
-            if (disposed || IsOpen) return; IsOpen = true; at = above.Monitor; var a = at.Inner; scale = at.Scale; int gap = (int)Math.Round(10 * scale); if (above.At.Top <= a.Top) above.At = left ? new RECT { Left = a.Left, Right = a.Left, Top = a.Bottom, Bottom = a.Bottom } : new RECT { Left = a.Right, Right = a.Right, Top = a.Bottom, Bottom = a.Bottom };
+            if (disposed || IsOpen) return; RememberFocus(); IsOpen = true; at = above.Monitor; var a = at.Inner; scale = at.Scale; int gap = (int)Math.Round(10 * scale); if (above.At.Top <= a.Top) above.At = left ? new RECT { Left = a.Left, Right = a.Left, Top = a.Bottom, Bottom = a.Bottom } : new RECT { Left = a.Right, Right = a.Right, Top = a.Bottom, Bottom = a.Bottom };
             int w = Math.Min((int)Math.Round(wide * scale), a.Width - 2 * gap), bottom = Math.Min(above.At.Top, a.Bottom) - gap, h = Math.Min((int)Math.Round(tall * scale), bottom - a.Top - gap);
             int x = Math.Max(a.Left + gap, Math.Min(left ? above.At.Left : above.At.Right - w, a.Right - gap - w)); Native.SetWindowPos(hwnd, Native.HWND_TOPMOST, x, bottom - h, w, h, Native.SWP_NOACTIVATE);
             zoom.ScaleX = zoom.ScaleY = scale / HwndSource.FromHwnd(hwnd).CompositionTarget.TransformToDevice.M11; Opening(); win.Show(); Native.SetWindowPos(hwnd, Native.HWND_TOPMOST, x, bottom - h, w, h, Native.SWP_NOACTIVATE); Fit(); Opened(); been = false; openedAt = Environment.TickCount; if (focus) Front();
@@ -126,9 +176,9 @@ namespace MacShell
         }
         public void Close()
         {
-            if (!IsOpen) return; IsOpen = false; try { Closed(); } finally { if (grip != null) grip.Hide(); win.Hide(); }
+            if (!IsOpen) return; IsOpen = false; try { Closed(); } finally { ReleaseFocus(); if (grip != null) grip.Hide(); win.Hide(); }
         }
         protected abstract void Ended();
-        public void Dispose() { if (disposed) return; disposed = true; all.Remove(this); IsOpen = false; Ended(); if (grip != null) grip.Close(); win.Close(); }
+        public void Dispose() { if (disposed) return; disposed = true; all.Remove(this); IsOpen = false; ReleaseFocus(); Ended(); if (grip != null) grip.Close(); win.Close(); }
     }
 }

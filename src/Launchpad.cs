@@ -1,14 +1,11 @@
-// Launchpad: a grid of all programs over the blurred desktop, on the monitor with the pointer.
-// From the bottom: Base (a live thumbnail of the desktop, nothing else in it), the blur (MissionGlass) and Stage, which takes the
-// input. The pages are drawn once into compositor surfaces and moved by the compositor itself, so turning them stays smooth
-// whatever this program is doing. The windows are kept, hidden, between two uses; the pages go after ten minutes.
+// Launchpad grid and native compositor shared by the two sizes of StartWindow.
+// All input, search, pins and system actions belong to the same menu in Start.cs.
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
 using System.Linq;
 using System.Runtime.InteropServices;
-using System.Threading;
 using System.Windows;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
@@ -16,299 +13,27 @@ using System.Windows.Threading;
 
 namespace MacShell
 {
-    public class LaunchpadModule : IModule
+    // Discrete notches stay responsive in both directions. Small touchpad deltas are one
+    // gesture until they stop or reverse, including the coasting events after release.
+    struct PageWheel
     {
-        enum Phase { Closed, Opening, Open, Closing }
-        const double OpenMs = Theme.OverviewIn, CloseMs = Theme.OverviewOut;
-
-        static LaunchpadModule current;
-        Phase now = Phase.Closed; bool stopped, launched, focused, down, dragging, caret, refresh; int opened, away, focusAt, page, selected = -1, hot = -1; IntPtr before; POINT cursor;
-        volatile bool rendering, stalled; volatile int runs, beat, guards;
-        PadStage stage; List<AppEntry> items = new List<AppEntry>(); string query = ""; int wheel, lastTurn, ticks;
-        readonly Stopwatch clock = new Stopwatch(); double fade, fadeFrom; DispatcherTimer watch, prewarm, cool;
-        Point pressAt; double dragFrom; readonly Queue<KeyValuePair<int, double>> trail = new Queue<KeyValuePair<int, double>>();
-
-        // ---------------------------------------------------------------- for the other modules, UI thread only
-        public static bool IsOpen { get { return current != null && (current.now == Phase.Opening || current.now == Phase.Open); } }
-        public static void Toggle() { var m = current; if (m != null) m.Guard(m.ToggleNow); }
-        // Something else is about to take the screen.
-        public static void Dismiss() { var m = current; if (m != null) m.Guard(delegate { m.Close(false); }); }
-
-        public void Start()
+        int stamp, direction, partial;
+        bool consumed;
+        internal int Step(int delta, int tick)
         {
-            current = this; AppIndex.Acquire(); AppIndex.Changed += OnApps;
-            watch = new DispatcherTimer(DispatcherPriority.Send) { Interval = TimeSpan.FromMilliseconds(80) }; watch.Tick += delegate { Guard(Watch); };
-            cool = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMinutes(10) }; cool.Tick += delegate { cool.Stop(); if (now == Phase.Closed && stage != null) stage.Cool(); };
-            // The first use of the graphics device costs a few hundred ms; spend them now, not at the first click.
-            prewarm = new DispatcherTimer(DispatcherPriority.ApplicationIdle) { Interval = TimeSpan.FromSeconds(3) };
-            prewarm.Tick += delegate { if (!AppIndex.Loaded) return; prewarm.Stop(); if (now == Phase.Closed) Guard(Prepare); };
-            prewarm.Start();
-            Shell.DisplaysChanged += Kill; Shell.FullscreenChanged += OnFullscreen;
-        }
-        public void Stop()
-        {
-            if (stopped) return; stopped = true; if (current == this) current = null;
-            Shell.DisplaysChanged -= Kill; Shell.FullscreenChanged -= OnFullscreen; AppIndex.Changed -= OnApps;
-            prewarm.Stop(); cool.Stop(); Kill(); watch.Stop();
-            if (stage != null) try { stage.Dispose(); } catch (Exception e) { Log.Error("launchpad stop", e); } stage = null;
-            if (!Features.Active("mission")) MissionGlass.Clear(); // otherwise the overview uses the same ones
-            AppIndex.Release();
-        }
-        // Any error takes the grid off the screen at once.
-        void Guard(Action a) { try { a(); } catch (Exception e) { Log.Error("launchpad", e); Kill(); } }
-
-        // ---------------------------------------------------------------- open
-        void ToggleNow()
-        {
-            if (now == Phase.Closed) Open();
-            else if (now == Phase.Closing) { if (!launched) { Run(Phase.Opening); focusAt = Environment.TickCount; Native.SetForegroundWindow(stage.Handle); } } // changed their mind half way
-            else if (unchecked(Environment.TickCount - opened) > MissionNative.GetDoubleClickTime()) Close(true); // the second half of a double click must not close it
-        }
-        static MonitorInfo Target()
-        {
-            var all = MonitorInfo.All().Where(m => !Shell.IsFullscreen(m)).ToList(); POINT p; Native.GetCursorPos(out p);
-            return all.FirstOrDefault(m => p.X >= m.Bounds.Left && p.X < m.Bounds.Right && p.Y >= m.Bounds.Top && p.Y < m.Bounds.Bottom) ?? all.FirstOrDefault(m => m.Primary) ?? all.FirstOrDefault();
-        }
-        void Prepare() { var m = Target(); if (m == null) return; Setup(m); stage.Draw(0); cool.Stop(); cool.Start(); }
-        void Setup(MonitorInfo m)
-        {
-            if (stage == null) stage = new PadStage(m.Bounds, Message);
-            query = ""; items = AppIndex.All; page = 0; selected = hot = -1;
-            stage.Use(m, new PadLayout(m, m.Bounds.Top, m.Bounds.Bottom)); Fill();
-        }
-        void Open()
-        {
-            if (MissionModule.IsOpen) MissionModule.Toggle(); SpotlightModule.Dismiss(); NotesModule.Dismiss();
-            var m = Target(); if (m == null) return; var w = Stopwatch.StartNew(); cool.Stop();
-            before = Native.GetForegroundWindow(); Native.GetCursorPos(out cursor); opened = Environment.TickCount;
-            launched = focused = down = dragging = refresh = false; away = 0; fade = 0; wheel = 0;
-            // Lift our bars above other topmost windows, keeping their order; the grid then goes right below them.
-            var bars = Bars(); for (int i = bars.Count - 1; i >= 0; i--) Native.SetWindowPos(bars[i], Native.HWND_TOPMOST, 0, 0, 0, 0, Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE);
-            bars = Bars(); int top = m.Bounds.Top, bottom = m.Bounds.Bottom; Room(m, bars, ref top, ref bottom);
-            if (stage == null) stage = new PadStage(m.Bounds, Message);
-            query = ""; items = AppIndex.All; page = 0; selected = hot = -1; stage.Use(m, new PadLayout(m, top, bottom)); Fill(); stage.Draw(0);
-            now = Phase.Opening; stage.Show(bars.Count > 0 ? bars[bars.Count - 1] : Native.HWND_TOPMOST);
-            Sentry(); watch.Start(); Run(Phase.Opening); focusAt = Environment.TickCount; Native.SetForegroundWindow(stage.Handle); AppIndex.Refresh();
-            LastOpen = w.Elapsed.TotalMilliseconds;
-        }
-        internal static double LastOpen;                            // for the tests
-        // Our other visible topmost windows (Dock, top bars, their menus), topmost first.
-        List<IntPtr> Bars()
-        {
-            var l = new List<IntPtr>(); uint me = (uint)MissionNative.GetCurrentProcessId();
-            Native.EnumWindows(delegate (IntPtr h, IntPtr x)
+            if (delta == 0) return 0;
+            int sign = Math.Sign(delta);
+            if (delta % 120 == 0) { this = new PageWheel(); return delta / 120; }
+            if (direction != sign || unchecked(tick - stamp) >= 125)
             {
-                uint pid; Native.GetWindowThreadProcessId(h, out pid);
-                if (pid == me && Native.IsWindowVisible(h) && (Native.GetWindowLongPtr(h, Native.GWL_EXSTYLE).ToInt64() & 8) != 0 && (stage == null || !stage.Owns(h)) && !Native.Text(h).StartsWith("MacShellMission")) l.Add(h);
-                return true;
-            }, IntPtr.Zero);
-            return l;
-        }
-        // Between the top bar and the Dock, if they are on this monitor.
-        static void Room(MonitorInfo m, List<IntPtr> own, ref int top, ref int bottom)
-        {
-            RECT r; IntPtr dock = DockModule.LowestWindow;
-            foreach (var h in own)
-            {
-                bool d = h == dock; if ((!d && Native.Text(h) != "MacShellBar") || !Native.GetWindowRect(h, out r)) continue;
-                if (r.Right <= m.Bounds.Left || r.Left >= m.Bounds.Right || r.Bottom <= m.Bounds.Top || r.Top >= m.Bounds.Bottom) continue;
-                if (d) bottom = Math.Min(bottom, r.Top); else top = Math.Max(top, r.Bottom);
+                partial = 0; consumed = false; direction = sign;
             }
+            stamp = tick;
+            if (consumed) return 0;
+            partial += delta;
+            if (Math.Abs(partial) < 120) return 0;
+            consumed = true; return sign;
         }
-
-        // ---------------------------------------------------------------- what is shown
-        int Pages { get { return Math.Max(1, (items.Count + stage.L.PerPage - 1) / stage.L.PerPage); } }
-        void Fill()
-        {
-            page = Math.Min(page, Pages - 1); stage.SetItems(items, query, AppIndex.Loaded, AppIndex.Version);
-            if (selected >= 0 && selected / stage.L.PerPage != page) Leave();
-            stage.Turn(page, false); stage.Search(query, caret); stage.Dots(Pages, page); Mark();
-        }
-        void Mark() { stage.Select(selected, hot); }
-        void SetQuery(string s)
-        {
-            if (s.Length > 100 || s == query) return; query = s; bool any = s.Trim().Length > 0;
-            items = any ? AppIndex.Find(s, 1000) : AppIndex.All; page = 0; selected = any && items.Count > 0 ? 0 : -1; hot = -1; caret = true; ticks = 0; Fill(); stage.Draw(0);
-        }
-        void OnApps()
-        {
-            if (now != Phase.Opening && now != Phase.Open) return;
-            if (down) { refresh = true; return; } // keep the page under the finger until release
-            refresh = false;
-            Guard(delegate
-            {
-                var sel = selected >= 0 && selected < items.Count ? items[selected] : null;
-                items = query.Trim().Length > 0 ? AppIndex.Find(query, 1000) : AppIndex.All; selected = sel == null ? -1 : items.IndexOf(sel); hot = -1;
-                Fill(); stage.Draw(page);
-            });
-        }
-        void Turn(int p) { p = Math.Max(0, Math.Min(Pages - 1, p)); stage.Draw(p); page = p; if (selected >= 0 && selected / stage.L.PerPage != page) Leave(); stage.Turn(p, true); stage.Dots(Pages, p); lastTurn = Environment.TickCount; }
-        void Select(int i)
-        {
-            if (items.Count == 0) return; selected = Math.Max(0, Math.Min(items.Count - 1, i)); Mark();
-            if (selected / stage.L.PerPage != page) Turn(selected / stage.L.PerPage);
-        }
-
-        // ---------------------------------------------------------------- animation
-        void Run(Phase p) { now = p; fadeFrom = fade; clock.Restart(); stage.Appear(p == Phase.Opening, p == Phase.Opening ? OpenMs : CloseMs); Render(true); }
-        // The blur and the thumbnail are not compositor animations of ours: a thread waits for each frame and lets the UI thread set them.
-        void Render(bool on)
-        {
-            if (on == rendering) return; rendering = on; if (!on) return;
-            var ui = Dispatcher.CurrentDispatcher; int run = ++runs;
-            var t = new Thread(delegate ()
-            {
-                try
-                {
-                    while (rendering && run == runs)
-                    {
-                        if (MissionNative.DwmFlush() != 0) Thread.Sleep(8);
-                        ui.Invoke(DispatcherPriority.Send, new Action(delegate { if (rendering && run == runs) Guard(Step); }));
-                    }
-                }
-                catch (Exception e) { if (!ui.HasShutdownStarted) Log.Error("launchpad", e); }
-            });
-            t.IsBackground = true; t.Name = "Launchpad"; t.Start();
-        }
-        void Step()
-        {
-            double k = Math.Min(1, clock.Elapsed.TotalMilliseconds / (now == Phase.Opening ? OpenMs : CloseMs)), to = now == Phase.Opening ? 1 : 0;
-            fade = fadeFrom + (to - fadeFrom) * Theme.EaseOut(k); stage.SetFade(fade); if (k >= 1) Finish();
-        }
-        void Finish() { Render(false); if (now == Phase.Opening) { now = Phase.Open; fade = 1; stage.SetFade(1); } else Kill(); }
-
-        // ---------------------------------------------------------------- close
-        void Close(bool giveBack)
-        {
-            if (now != Phase.Opening && now != Phase.Open) return;
-            if (giveBack && Native.GetForegroundWindow() == stage.Handle) GiveBack(); else if (!giveBack) launched = true; // the focus is somebody else's now
-            down = dragging = false; Run(Phase.Closing);
-        }
-        void GiveBack() { if (before != IntPtr.Zero && before != stage.Handle && Native.IsWindow(before) && Native.IsWindowVisible(before) && !Native.IsIconic(before)) Native.SetForegroundWindow(before); }
-        void Launch(int i) { if (i < 0 || i >= items.Count) return; var a = items[i]; AppIndex.Launch(a); Close(false); }
-        // Takes everything off the screen now. Safe at any time.
-        void Kill()
-        {
-            if (now == Phase.Closed) return; now = Phase.Closed; guards++;
-            try { Render(false); watch.Stop(); clock.Stop(); } catch (Exception e) { Log.Error("launchpad", e); }
-            try { if (!launched && Native.GetForegroundWindow() == stage.Handle) GiveBack(); } catch (Exception e) { Log.Error("launchpad", e); }
-            try { stage.Hide(); } catch (Exception e) { Log.Error("launchpad", e); try { stage.Dispose(); } catch { } stage = null; }
-            items = new List<AppEntry>(); cool.Stop(); cool.Start();
-        }
-
-        // ---------------------------------------------------------------- safety net, only while the grid is up
-        // Everything else that can close it runs on the UI thread. If that thread hangs, this one makes the windows invisible.
-        void Sentry()
-        {
-            var all = stage.Handles; int run = ++guards; stalled = false; beat = Environment.TickCount;
-            var t = new Thread(delegate ()
-            {
-                while (run == guards)
-                {
-                    Thread.Sleep(250);
-                    if (run != guards || unchecked(Environment.TickCount - beat) < 2500) continue;
-                    stalled = true; foreach (var h in all) MissionStage.Cloak(h, true);
-                    Log.Write("launchpad: the program did not respond, grid hidden"); return;
-                }
-            });
-            t.IsBackground = true; t.Name = "Launchpad sentry"; t.Start();
-        }
-        void Watch()
-        {
-            beat = Environment.TickCount; if (stalled) { stalled = false; Kill(); return; }
-            double ms = clock.Elapsed.TotalMilliseconds;
-            if (now == Phase.Closing) { if (ms > CloseMs + 300) Kill(); return; }
-            if (now == Phase.Opening && ms > OpenMs + 300) Finish();
-            if (MissionModule.IsOpen) { Kill(); return; }
-            if (++ticks % 7 == 0) { caret = !caret; stage.Caret(caret); }
-            if (refresh && !down) OnApps();
-            if (now == Phase.Open && !dragging) stage.DrawNext(page);
-            stage.Above();
-            IntPtr f = Native.GetForegroundWindow(); if (f == stage.Handle) { focused = true; away = 0; return; }
-            if (!focused && (f == before || f == IntPtr.Zero)) { if (unchecked(Environment.TickCount - focusAt) >= 1500) Close(false); away = 0; return; }
-            if (++away >= (f == IntPtr.Zero ? 12 : 2)) Close(false);
-        }
-        void OnFullscreen() { if (now != Phase.Closed && Shell.IsFullscreen(stage.L.Monitor)) Kill(); }
-
-        // ---------------------------------------------------------------- mouse and keyboard
-        bool Message(int msg, IntPtr w, IntPtr l)
-        {
-            bool used = false; Guard(delegate { used = Handle(msg, w.ToInt64(), l.ToInt64()); }); return used;
-        }
-        bool Handle(int msg, long w, long l)
-        {
-            if (msg == 0x7E || msg == 0x2E0) { Dispatcher.CurrentDispatcher.BeginInvoke(new Action(Kill)); return true; } // WM_DISPLAYCHANGE, WM_DPICHANGED
-            if (msg == 0x10) { Close(true); return true; }          // WM_CLOSE, also Alt+F4
-            if (now != Phase.Opening && now != Phase.Open) return false;
-            var p = new Point((short)(l & 0xFFFF), (short)((l >> 16) & 0xFFFF));
-            switch (msg)
-            {
-                case 0x201: case 0x203: Down(p); return true;       // WM_LBUTTONDOWN; the second click of a double click comes as another message
-                case 0x200: if (down) Drag(p); return true;
-                case 0x202: if (down) Up(p); return true;
-                case 0x215: if (down) { down = false; hot = -1; Mark(); if (dragging) { dragging = false; Turn(page); } } return true; // WM_CAPTURECHANGED
-                case 0x20A: Wheel(-(short)((w >> 16) & 0xFFFF)); return true;
-                case 0x20E: Wheel((short)((w >> 16) & 0xFFFF)); return true; // sideways
-                case 0x100: return Key((int)w);
-                case 0x102: if (w >= 32 && w != 127) { if (query.Length > 0 || w != 32) SetQuery(query + (char)w); return true; } return w != 9; // WM_CHAR
-            }
-            return false;
-        }
-        void Down(Point p)
-        {
-            int d = stage.DotAt(p, Pages); if (d >= 0) { Turn(d); return; }
-            down = true; dragging = false; pressAt = p; hot = stage.Hit(p, page, items.Count); dragFrom = stage.Position; trail.Clear(); PadNative.SetCapture(stage.Handle); Mark();
-        }
-        void Drag(Point p)
-        {
-            double k = stage.L.K, dx = p.X - pressAt.X;
-            if (!dragging) { if (Math.Abs(dx) < 8 * k || Pages < 2) return; dragging = true; hot = -1; Mark(); dragFrom = stage.Position; foreach (int i in new[] { page, page - 1, page + 1 }) if (i >= 0 && i < Pages) stage.Draw(i); }
-            double x = dragFrom - dx, max = (Pages - 1) * (double)stage.L.Width; if (x < 0) x *= 0.35; else if (x > max) x = max + (x - max) * 0.35; // nothing there: it resists
-            stage.MoveTo(x); trail.Enqueue(new KeyValuePair<int, double>(Environment.TickCount, p.X)); while (trail.Count > 1 && unchecked(Environment.TickCount - trail.Peek().Key) > 100) trail.Dequeue();
-        }
-        void Up(Point p)
-        {
-            down = false; bool was = dragging; dragging = false; PadNative.ReleaseCapture();
-            if (was)
-            {
-                double dx = p.X - pressAt.X, speed = trail.Count < 2 ? 0 : (p.X - trail.Peek().Value) / Math.Max(1, unchecked(Environment.TickCount - trail.Peek().Key)); int go = 0; // pixels per ms
-                if (Math.Abs(speed) > 0.4 * stage.L.K) go = speed < 0 ? 1 : -1; else if (Math.Abs(dx) > stage.L.Width * 0.3) go = dx < 0 ? 1 : -1;
-                Turn(page + go); return;
-            }
-            int h = hot; hot = -1; Mark(); if (h >= 0) { if (stage.Hit(p, page, items.Count) == h) Launch(h); return; }
-            if (!stage.InSearch(p) && stage.Hit(p, page, items.Count) < 0) Close(true);
-        }
-        // One notch of a wheel is one page. A touchpad sends many small steps and goes on after the finger has left.
-        void Wheel(int d)
-        {
-            if (dragging) return; if (unchecked(Environment.TickCount - lastTurn) < 180) { wheel = 0; return; }
-            if (Math.Sign(d) != Math.Sign(wheel)) wheel = 0; wheel += d; if (Math.Abs(wheel) < 120) return;
-            int go = Math.Sign(wheel); wheel = 0; if (page + go >= 0 && page + go < Pages) Turn(page + go);
-        }
-        bool Key(int vk)
-        {
-            bool ctrl = PadNative.GetKeyState(0x11) < 0; int per = stage.L.PerPage, cols = stage.L.Cols;
-            switch (vk)
-            {
-                case 0x1B: Close(true); return true;
-                case 0x0D: Launch(selected); return true;
-                case 0x08: if (query.Length > 0) SetQuery(ctrl ? "" : query.Substring(0, query.Length - 1)); return true;
-                case 0x2E: SetQuery(""); return true;
-                case 0x56: if (!ctrl) return false; string s = null; try { s = System.Windows.Forms.Clipboard.GetText(); } catch { } if (!string.IsNullOrEmpty(s)) SetQuery(query + s.Split('\r', '\n')[0]); return true;
-                case 0x21: Turn(page - 1); Leave(); return true;
-                case 0x22: Turn(page + 1); Leave(); return true;
-                case 0x24: Turn(0); Leave(); return true;
-                case 0x23: Turn(Pages - 1); Leave(); return true;
-                // Without a chosen program the side arrows turn the pages, the down arrow starts choosing.
-                case 0x25: if (selected < 0) Turn(page - 1); else if (selected > 0) Select(selected - 1); return true;
-                case 0x27: if (selected < 0) Turn(page + 1); else Select(selected + 1); return true;
-                case 0x26: if (selected >= 0) { if (selected % per >= cols) Select(selected - cols); else if (query.Length == 0) { selected = -1; Mark(); } } return true;
-                case 0x28: if (selected < 0) Select(page * per); else if (selected % per + cols < per && selected / cols < (items.Count - 1) / cols) Select(selected + cols); return true;
-                case 0x09: Select(selected < 0 ? page * per : (selected + 1) % items.Count); return true;
-            }
-            return false;
-        }
-        void Leave() { if (selected >= 0) { selected = query.Length > 0 && items.Count > 0 ? page * stage.L.PerPage : -1; Mark(); } }
     }
 
     // ==================================================================== sizes
@@ -330,9 +55,55 @@ namespace MacShell
             CellW = (int)Math.Min(Width * 0.80 / Cols, Icon * 2.35); CellH = (int)Math.Min(h / (double)Rows, Icon * 1.95 + 10 * K);
             Grid = new Int32Rect((Width - CellW * Cols) / 2, y0 + (h - CellH * Rows) / 2, CellW * Cols, CellH * Rows);
         }
+        // The same physical-pixel grid for both launcher sizes. The monitor passed here
+        // is the window's rectangle; top and bottom exclude the menu bar and Dock.
+        public readonly bool Compact, Light;
+        public readonly Int32Rect Tabs, Footer;
+        public PadLayout(MonitorInfo m, int top, int bottom, bool compact)
+        {
+            Monitor = m; K = m.Scale; Width = m.Bounds.Width; Height = m.Bounds.Height;
+            Compact = compact; Light = compact && Theme.Light;
+            top -= m.Bounds.Top; bottom -= m.Bounds.Top;
+            double space = (bottom - top) / K;
+            bool shortPanel = space < 570;
+            int sw = Math.Min(Width - Px(38), Px(compact ? 404 : 452)), sh = Px(shortPanel ? 36 : compact ? 40 : 44);
+            int sy = top + Px(shortPanel ? 10 : compact ? 18 : Math.Min(46, space * 0.032));
+            Search = new Int32Rect((Width - sw) / 2, sy, sw, sh);
+            int tw = Math.Min(Width - Px(32), Px(394));
+            Tabs = new Int32Rect((Width - tw) / 2, sy + sh + Px(shortPanel ? 6 : 12), tw, Px(34));
+            int fw = Math.Min(Width - Px(20), Px(compact ? 702 : 578)), fh = Px(shortPanel ? 44 : 52);
+            Footer = new Int32Rect((Width - fw) / 2, bottom - fh - Px(shortPanel ? 6 : compact ? 10 : 18), fw, fh);
+            DotsY = Footer.Y - Px(shortPanel ? 14 : compact ? 18 : 24);
+            int y0 = Tabs.Y + Tabs.Height + Px(shortPanel ? 4 : compact ? 8 : 12);
+            int h = (int)DotsY - Px(13) - y0;
+            int room = compact ? Width - Px(32) : (int)Math.Floor(Width * 0.86);
+            Icon = Math.Max(Px(34), Math.Min(compact ? Px(50) : IconFor(m), h - Px(52)));
+            Cols = Math.Max(2, Math.Min(7, room / Math.Max(Px(compact ? 88 : 108), (int)(Icon * 1.35))));
+            Rows = Math.Max(1, Math.Min(Height > Width ? 7 : 5, h / (Icon + Px(compact ? 46 : 54))));
+            CellW = Math.Min(room / Cols, (int)(Icon * 2.35));
+            CellH = Math.Min(h / Rows, Icon + Px(compact ? 56 : 64) + (compact ? 0 : Icon / 4));
+            Grid = new Int32Rect((Width - CellW * Cols) / 2, y0 + (h - CellH * Rows) / 2, CellW * Cols, CellH * Rows);
+        }
+        int Px(double value) { return (int)Math.Round(value * K); }
         // Inside the grid.
         public Rect IconAt(int slot) { double x = slot % Cols * CellW + (CellW - Icon) / 2, y = slot / Cols * CellH + Math.Round((CellH - Icon - 30 * K) / 2); return new Rect(x, y, Icon, Icon); }
-        public Rect CellAt(int slot) { var r = IconAt(slot); double side = Math.Min(CellW - 8 * K, Icon + 44 * K); return new Rect(r.X + (r.Width - side) / 2, r.Y - 10 * K, side, r.Height + 57 * K); }
+        public Rect CellAt(int slot)
+        {
+            var r = IconAt(slot); double side = Math.Min(CellW - 6 * K, Icon + 44 * K);
+            double y = Math.Max(r.Y - 10 * K, slot / Cols * CellH + 2 * K);
+            return new Rect(r.X + (r.Width - side) / 2, y, side, Math.Min((slot / Cols + 1) * CellH - 2 * K, r.Bottom + 47 * K) - y);
+        }
+        internal int Hit(Point point, double offset, int count)
+        {
+            // A click can land on either of the two pages that are currently sliding past.
+            double x = point.X + offset;
+            if (x < 0 || Width <= 0) return -1;
+            int page = (int)(x / Width);
+            var local = new Point(x - page * Width - Grid.X, point.Y - Grid.Y);
+            for (int slot = 0; slot < PerPage && page * PerPage + slot < count; slot++)
+                if (CellAt(slot).Contains(local)) return page * PerPage + slot;
+            return -1;
+        }
     }
 
     // ==================================================================== drawing, also used by the tests
@@ -345,21 +116,26 @@ namespace MacShell
         {
             return new MacLine(s.Replace('\n', ' '), Theme.Font, size, weight, b, max, scale: k);
         }
-        static void Label(DrawingContext dc, string s, double size, Brush b, double cx, double y, double max, double k)
+        static void Label(DrawingContext dc, string s, double size, Brush b, double cx, double y, double max, double k, bool light, bool wrap = false)
         {
-            var dark = Text(s, size, Shade, FontWeights.Medium, max, k); var t = Text(s, size, b, FontWeights.Medium, max, k); double x = Math.Round(cx - t.Width / 2);
-            dark.Draw(dc, new Point(x, y + k)); t.Draw(dc, new Point(x, y));
+            var t = wrap ? new MacLine(s.Replace('\n', ' '), Theme.Font, size, FontWeights.Medium, b, max,
+                wrap: true, high: Math.Round(15 * k), most: 2, scale: k) : Text(s, size, b, FontWeights.Medium, max, k); double x = Math.Round(cx - t.Width / 2);
+            if (wrap) x = Math.Round(cx - max / 2);
+            if (!light) t.Draw(dc, new Point(x, y + k), Shade, wrap ? max : 0, TextAlignment.Center, directGlyphs: true);
+            t.Draw(dc, new Point(x, y), null, wrap ? max : 0, TextAlignment.Center, directGlyphs: true);
         }
         public static void Page(DrawingContext dc, PadLayout l, List<AppEntry> items, int page, string note)
         {
             double k = l.K;
-            if (items.Count == 0) { var t = Text(note, 22 * k, Theme.Text.Dark, FontWeights.Medium, 0, k); t.Draw(dc, new Point(Math.Round((l.Grid.Width - t.Width) / 2), Math.Round(l.Grid.Height * 0.4))); return; }
+            var ink = l.Light ? Theme.Text.Light : Theme.Text.Dark;
+            if (items.Count == 0) { var t = Text(note, (l.Compact ? 15 : 19) * k, ink, FontWeights.Medium, l.Grid.Width - 28 * k, k); t.Draw(dc, new Point(Math.Round((l.Grid.Width - t.Width) / 2), Math.Round(l.Grid.Height * 0.4))); return; }
             for (int s = 0; s < l.PerPage && page * l.PerPage + s < items.Count; s++)
             {
-                var a = items[page * l.PerPage + s]; var r = l.IconAt(s); var b = a.Big;
-                if (b != null) dc.DrawImage(b, r); else { var e = r; e.Inflate(-r.Width * 0.035, -r.Width * 0.035); dc.DrawRoundedRectangle(Empty, null, e, r.Width * 0.21, r.Width * 0.21); }
-                double cx = r.X + r.Width / 2, y = Math.Round(r.Bottom + 7 * k), max = l.CellW - 28 * k;
-                Label(dc, a.Name, 13.5 * k, Theme.Text.Dark, cx, y, max, k); if (a.Note != null) Label(dc, a.Note, 11.5 * k, Theme.Text.Dark, cx, y + Math.Round(18 * k), max, k);
+                var a = items[page * l.PerPage + s]; var r = l.IconAt(s); var b = a.Big ?? a.Small;
+                if (b != null) dc.DrawImage(b, r); else { var e = r; e.Inflate(-r.Width * 0.035, -r.Width * 0.035); dc.DrawRoundedRectangle(l.Light ? Theme.Hover.Light : Empty, null, e, r.Width * 0.21, r.Width * 0.21); }
+                double cx = r.X + r.Width / 2, y = Math.Round(r.Bottom + (l.Compact ? 5 : 7) * k), max = l.CellW - (l.Compact ? 10 : 20) * k;
+                Label(dc, a.Name, (l.Compact ? 12.5 : 13.5) * k, ink, cx, y, max, k, l.Light, l.Compact && a.Note == null);
+                if (a.Note != null) Label(dc, a.Note, 11.5 * k, ink, cx, y + Math.Round((l.Compact ? 15 : 18) * k), max, k, l.Light);
             }
         }
         // Returns where the caret goes.
@@ -377,25 +153,104 @@ namespace MacShell
             dc.PushClip(new RectangleGeometry(new Rect(left, 0, room, h))); q.Draw(dc, new Point(left - shift, Math.Round((h - q.Height) / 2))); dc.Pop();
             return left + full - shift + k;
         }
-        public static void Dots(DrawingContext dc, PadLayout l, double width, double height, int count, int page) { for (int i = 0; i < count; i++) dc.DrawEllipse(i == page ? Theme.Text.Dark : Dim, null, new Point(DotX(l, width, count, i), height / 2), 3.6 * l.K, 3.6 * l.K); }
+        public static void Dots(DrawingContext dc, PadLayout l, double width, double height, int count, int page)
+        {
+            double r = Math.Min(3.3 * l.K, 0.31 * Step(l, width, count));
+            for (int i = 0; i < count; i++)
+            {
+                double x = DotX(l, width, count, i), y = height / 2;
+                if (i == page) dc.DrawRoundedRectangle(l.Light ? Theme.Text.Light : Theme.Text.Dark, null, new Rect(x - 2 * r, y - r, 4 * r, 2 * r), r, r);
+                else dc.DrawEllipse(l.Light ? Theme.SwitchOff.Light : Dim, null, new Point(x, y), r, r);
+            }
+        }
         public static double DotX(PadLayout l, double width, int count, int i) { return Math.Round(width / 2 + (i - (count - 1) / 2.0) * Step(l, width, count)); }
         static double Step(PadLayout l, double width, int count) { return Math.Min(18 * l.K, width / Math.Max(1, count)); }
         // What lies over an icon while the mouse button is down.
         public static void Press(DrawingContext dc, BitmapSource icon, int size) { if (icon == null) return; var b = new ImageBrush(icon); dc.PushOpacityMask(b); dc.DrawRectangle(Theme.Frozen(0x66, 0, 0, 0), null, new Rect(0, 0, size, size)); dc.Pop(); }
     }
 
+    // What has actually been painted. AppEntry.Big is populated in batches on another thread.
+    // Remember the bitmap reference as well as the strings, not the mutable AppEntry.
+    sealed class PadContents
+    {
+        struct Tile { public string Name, Note; public BitmapSource Icon; }
+        Tile[] tiles;
+        string empty;
+        public void Clear() { tiles = null; empty = null; }
+        public void Capture(List<AppEntry> items, int page, int per, string note)
+        {
+            int start = page * per, n = Math.Min(per, Math.Max(0, items.Count - start));
+            if (tiles == null || tiles.Length != n) tiles = new Tile[n];
+            empty = note;
+            for (int i = 0; i < n; i++)
+            {
+                var a = items[start + i];
+                tiles[i] = new Tile { Name = a.Name, Note = a.Note, Icon = a.Big ?? a.Small };
+            }
+        }
+        public bool Matches(List<AppEntry> items, int page, int per, string note)
+        {
+            int start = page * per, n = Math.Min(per, Math.Max(0, items.Count - start));
+            if (tiles == null || tiles.Length != n) return false;
+            if (n == 0) return note == empty;
+            for (int i = 0; i < n; i++)
+            {
+                var a = items[start + i];
+                if (tiles[i].Name != a.Name || tiles[i].Note != a.Note || tiles[i].Icon != (a.Big ?? a.Small)) return false;
+            }
+            return true;
+        }
+    }
+
+    // One worker, one raster and one transfer buffer for this layout. The WPF bitmap stays
+    // on its STA, the UI copies the completed rows before another job may be scheduled.
+    sealed class PadPainter : DockWorker
+    {
+        readonly PadLayout layout;
+        RenderTargetBitmap image;
+        byte[] pixels;
+        public PadPainter(PadLayout layout) { this.layout = layout; }
+        public void Raster(List<AppEntry> snapshot)
+        {
+            int w = layout.Grid.Width, h = layout.Grid.Height;
+            if (image == null)
+            {
+                image = new RenderTargetBitmap(w, h, 96, 96, PixelFormats.Pbgra32);
+                pixels = new byte[checked(w * h * 4)];
+            }
+            else image.Clear();
+            PadGpu.Render(image, delegate (DrawingContext dc) { PadArt.Page(dc, layout, snapshot, 0, ""); });
+            image.CopyPixels(pixels, w * 4, 0);
+        }
+        public void CopyTo(IntPtr address, int pitch)
+        {
+            int stride = layout.Grid.Width * 4;
+            if (pitch < stride) throw new ArgumentOutOfRangeException("pitch");
+            if (pitch == stride) Marshal.Copy(pixels, 0, address, pixels.Length);
+            else for (int row = 0; row < layout.Grid.Height; row++)
+                Marshal.Copy(pixels, row * stride, IntPtr.Add(address, row * pitch), stride);
+        }
+    }
+
     // ==================================================================== the three windows and what the compositor shows in them
     class PadStage : IDisposable
     {
-        class Page { public dynamic Box, Sprite; public PadSurface Pic; public bool Drawn; }
+        class Page { public dynamic Box, Sprite; public PadSurface Pic; public bool Drawn; public PadContents Contents = new PadContents(); }
         readonly MissionPlate back; readonly PadWindow front; MissionGlass blur; IntPtr desktop; bool shown;
         readonly object target; readonly dynamic root, dim, body, strip, top, search, caretBox, dots, sel, press; PadSurface searchPic, dotsPic, pressPic;
         static PadGpu gpu; // one for all starts, like the compositor: the driver leaves 7-9 MB behind for every device that is closed
         readonly List<Page> pages = new List<Page>(); List<AppEntry> items = new List<AppEntry>(); string note = ""; string key; int pressed = -1; bool placing, caretShown;
-        double from, to; readonly Stopwatch turning = new Stopwatch(); const double TurnMs = 320;
+        double from, to, turnMs; readonly Stopwatch turning = new Stopwatch();
+        string drawnSearch; int dotCount, dotPage, resident;
+        PadPainter painter;
+        bool warmFailed;
+        internal bool Warming { get; private set; }
+        // Budget for raw BGRA page pixels. Keep at least two visible pages and one destination.
+        internal int SurfaceLimit { get { return Math.Max(3, Math.Min(6, (int)((48L << 20) / Math.Max(1, 4L * L.Grid.Width * L.Grid.Height)))); } }
+        internal bool Turning { get { return turning.IsRunning && turning.Elapsed.TotalMilliseconds < turnMs; } }
         public PadLayout L { get; private set; }
         public IntPtr Handle { get { return front.Handle; } }
-        public IntPtr[] Handles { get { return blur == null ? new[] { front.Handle, back.Handle } : new[] { front.Handle, blur.Handle, back.Handle }; } }
+        public IntPtr[] Handles { get { return blur == null ? new[] { front.Handle } : new[] { front.Handle, blur.Handle, back.Handle }; } }
         public bool Owns(IntPtr h) { return h == front.Handle || h == back.Handle || (blur != null && h == blur.Handle); }
 
         public PadStage(RECT r, Func<int, IntPtr, IntPtr, bool> message)
@@ -425,12 +280,20 @@ namespace MacShell
         // ---------------------------------------------------------------- content
         public void Use(MonitorInfo m, PadLayout l)
         {
-            bool same = L != null && L.Grid.Equals(l.Grid) && L.Width == l.Width && L.Height == l.Height && L.K == l.K && L.Icon == l.Icon && L.PerPage == l.PerPage;
+            bool same = L != null && L.Grid.Equals(l.Grid) && L.Search.Equals(l.Search) && L.DotsY == l.DotsY &&
+                L.Width == l.Width && L.Height == l.Height && L.K == l.K && L.Icon == l.Icon && L.PerPage == l.PerPage &&
+                L.Compact == l.Compact && L.Light == l.Light;
             if (gpu != null && gpu.Lost) { Log.Write("launchpad: the graphics device was restarted"); Cool(); gpu.Dispose(); gpu = null; }
             if (gpu == null) gpu = new PadGpu(); if (L == null) same = false;
-            L = l; if (same) return; key = null; foreach (var p in pages) Drop(p); pages.Clear();
+            L = l; if (same) return; StopPainter(); key = null; foreach (var p in pages) Drop(p); pages.Clear(); resident = 0;
+            root.Clip = l.Compact ? PadComp.Round(l.Width, l.Height, Theme.PanelRadius * l.K) : null;
+            var tint = l.Compact ? ((SolidColorBrush)Theme.Glass).Color : Colors.Black;
+            dim.Brush = PadComp.Colour(255, tint.R, tint.G, tint.B);
+            sel.Brush = l.Light ? PadComp.Colour(50, 10, 110, 244) : PadComp.Colour(55, 255, 255, 255);
             root.Size = PadComp.V2(l.Width, l.Height); dim.Size = PadComp.V2(l.Width, l.Height); body.Size = PadComp.V2(l.Width, l.Height); body.CenterPoint = PadComp.V3(l.Width / 2.0, l.Grid.Y + l.Grid.Height / 2.0);
             if (searchPic != null) searchPic.Dispose(); if (dotsPic != null) dotsPic.Dispose(); if (pressPic != null) pressPic.Dispose();
+            drawnSearch = null; dotCount = 0; dotPage = -1;
+            search.IsVisible = l.Tabs.Width == 0; caretBox.IsVisible = false;
             searchPic = gpu.Surface(l.Search.Width, l.Search.Height); Put(search, searchPic, l.Search.X, l.Search.Y);
             dotsPic = gpu.Surface(DotsW, DotsH); Put(dots, dotsPic, (l.Width - DotsW) / 2, (int)l.DotsY - DotsH / 2);
             pressPic = gpu.Surface(l.Icon, l.Icon); Put(press, pressPic, 0, 0); pressed = -1;
@@ -439,32 +302,137 @@ namespace MacShell
         }
         int DotsW { get { return Math.Min(L.Width, (int)(420 * L.K)) & ~1; } } int DotsH { get { return (int)(20 * L.K) & ~1; } }
         static void Put(dynamic v, PadSurface s, double x, double y) { v.Brush = s.Brush; v.Size = PadComp.V2(s.W, s.H); v.Offset = PadComp.V3(x, y); }
-        public void SetItems(List<AppEntry> l, string query, bool ready, int version)
+        public void SetItems(List<AppEntry> l, string query, bool ready, int version, string emptyMessage = null)
         {
-            string k = version + "|" + ready + "|" + query; if (k == key) return; key = k; items = l; note = ready ? "Программы не найдены" : "Загрузка программ…"; pressed = -1;
+            string k = version + "|" + ready + "|" + query; if (k == key) return; key = k; items = l; note = ready ? (emptyMessage ?? "Программы не найдены") : "Загрузка программ…"; pressed = -1;
             int n = Math.Max(1, (l.Count + L.PerPage - 1) / L.PerPage);
-            while (pages.Count < n) { var p = new Page { Box = PadComp.C.CreateContainerVisual(), Sprite = PadComp.C.CreateSpriteVisual() }; p.Box.Offset = PadComp.V3((double)pages.Count * L.Width, 0); p.Box.Children.InsertAtTop(p.Sprite); strip.Children.InsertAtTop(p.Box); pages.Add(p); }
-            for (int i = 0; i < pages.Count; i++) { pages[i].Drawn = false; pages[i].Box.IsVisible = false; }
+            while (pages.Count < n) { var p = new Page { Box = PadComp.C.CreateContainerVisual(), Sprite = PadComp.C.CreateSpriteVisual() }; p.Box.IsVisible = false; p.Box.Offset = PadComp.V3((double)pages.Count * L.Width, 0); p.Box.Children.InsertAtTop(p.Sprite); strip.Children.InsertAtTop(p.Box); pages.Add(p); }
+            for (int i = 0; i < pages.Count; i++)
+            {
+                var p = pages[i];
+                bool reuse = i < n && p.Pic != null && p.Contents.Matches(items, i, L.PerPage, note);
+                if (p.Drawn != reuse) p.Box.IsVisible = reuse;
+                p.Drawn = reuse;
+            }
         }
-        // Puts the picture of a page together, 10-20 ms. Pages are drawn when they are needed or one by one while nothing happens.
+        PadSurface Acquire(int near)
+        {
+            if (resident < SurfaceLimit)
+            {
+                var s = gpu.Surface(L.Grid.Width, L.Grid.Height); resident++; return s;
+            }
+            // During a reversal both halves of the old viewport must survive until the new frame.
+            double visible = Position / L.Width;
+            int left = (int)Math.Floor(visible), right = (int)Math.Ceiling(visible);
+            Page victim = null; int best = -1;
+            for (int i = 0; i < pages.Count; i++)
+            {
+                var p = pages[i]; if (p.Pic == null || i == left || i == right) continue;
+                int score = Math.Abs(i - near) + (p.Drawn ? 0 : pages.Count);
+                if (score > best) { best = score; victim = p; }
+            }
+            var picture = victim.Pic;
+            victim.Box.IsVisible = false; victim.Sprite.Brush = null;
+            victim.Pic = null; victim.Contents.Clear(); victim.Drawn = false;
+            return picture;
+        }
+        // A direct request always wins, even if a different page is being prepared.
         public void Draw(int i)
         {
-            if (i < 0 || i >= pages.Count || pages[i].Drawn || i > 0 && i * L.PerPage >= items.Count) return; var p = pages[i];
-            if (p.Pic == null) { p.Pic = gpu.Surface(L.Grid.Width, L.Grid.Height); Put(p.Sprite, p.Pic, L.Grid.X, L.Grid.Y); }
-            gpu.Paint(p.Pic, delegate (DrawingContext dc) { PadArt.Page(dc, L, items, i, note); }); p.Drawn = true; p.Box.IsVisible = true;
+            if (i < 0 || i >= pages.Count || pages[i].Drawn || i > 0 && i * L.PerPage >= items.Count) return;
+            Paint(i, i, null);
         }
-        public void DrawNext(int near) { for (int d = 0; d < pages.Count; d++) foreach (int i in new[] { near + d, near - d }) if (i >= 0 && i < pages.Count && !pages[i].Drawn && i * L.PerPage < items.Count) { Draw(i); return; } }
+        void Paint(int i, int near, PadPainter prepared)
+        {
+            var p = pages[i];
+            if (p.Pic == null) { p.Pic = Acquire(near); Put(p.Sprite, p.Pic, L.Grid.X, L.Grid.Y); }
+            try
+            {
+                if (prepared == null)
+                {
+                    p.Contents.Capture(items, i, L.PerPage, note);
+                    gpu.Paint(p.Pic, delegate (DrawingContext dc) { PadArt.Page(dc, L, items, i, note); });
+                }
+                else gpu.Upload(p.Pic, prepared.CopyTo);
+                p.Box.IsVisible = true; p.Drawn = true;
+            }
+            catch { p.Contents.Clear(); throw; }
+        }
+        int NextToDraw(int near)
+        {
+            int count = (items.Count + L.PerPage - 1) / L.PerPage;
+            int radius = (SurfaceLimit - 1) / 2;
+            for (int d = 0; d <= radius; d++)
+            {
+                if (near + d < count && !pages[near + d].Drawn) return near + d;
+                if (near - d >= 0 && near - d < count && !pages[near - d].Drawn) return near - d;
+            }
+            return -1;
+        }
+        public bool CanPreload(int near) { return !Warming && !warmFailed && NextToDraw(near) >= 0; }
+        void StopPainter()
+        {
+            if (painter != null) painter.Stop();
+            painter = null; Warming = warmFailed = false;
+        }
+        public void DrawNext(int near, Func<bool> idle)
+        {
+            if (Warming || warmFailed) return;
+            int i = NextToDraw(near); if (i < 0) return;
+            var layout = L;
+            // AppIndex mutates Big on its own thread. Paint an immutable snapshot on a
+            // separate STA. Only the UI thread touches the D3D device and compositor.
+            int first = i * layout.PerPage, count = Math.Min(layout.PerPage, items.Count - first);
+            var snapshot = new List<AppEntry>(count);
+            for (int j = first; j < first + count; ++j)
+            {
+                var app = items[j];
+                snapshot.Add(new AppEntry { Name = app.Name, Note = app.Note, Big = app.Big ?? app.Small });
+            }
+            var ui = Dispatcher.CurrentDispatcher;
+            if (painter == null) painter = new PadPainter(layout);
+            var worker = painter; Warming = true;
+            worker.Post(delegate
+            {
+                bool ready = false;
+                try { worker.Raster(snapshot); ready = true; }
+                catch (Exception e) { Log.Error("launchpad preload", e); }
+                if (ui.HasShutdownStarted) return;
+                ui.BeginInvoke(DispatcherPriority.Background, new Action(delegate
+                {
+                    if (worker != painter) return;
+                    try
+                    {
+                        if (!ready) { warmFailed = true; return; }
+                        if (L != layout || !idle() || NextToDraw(near) != i) return;
+                        var stamp = new PadContents(); stamp.Capture(snapshot, 0, layout.PerPage, "");
+                        if (!stamp.Matches(items, i, layout.PerPage, note)) return;
+                        Paint(i, near, worker);
+                        pages[i].Contents = stamp;
+                    }
+                    catch (Exception e) { warmFailed = true; Log.Error("launchpad upload", e); }
+                    finally { if (worker == painter) Warming = false; }
+                }));
+            });
+        }
         public void Search(string q, bool caret)
         {
+            if (drawnSearch == q) { Caret(caret); return; }
             double x = -1; gpu.Paint(searchPic, delegate (DrawingContext dc) { x = PadArt.Search(dc, L, q); });
+            drawnSearch = q;
             caretShown = x >= 0; caretBox.Offset = PadComp.V3(L.Search.X + Math.Round(x), L.Search.Y + Math.Round((L.Search.Height - 18 * L.K) / 2)); Caret(caret);
         }
         public void Caret(bool on) { caretBox.IsVisible = on && caretShown; }
-        public void Dots(int count, int page) { gpu.Paint(dotsPic, delegate (DrawingContext dc) { if (count > 1) PadArt.Dots(dc, L, DotsW, DotsH, count, page); }); }
+        public void Dots(int count, int page)
+        {
+            if (dotCount == count && dotPage == page) return;
+            gpu.Paint(dotsPic, delegate (DrawingContext dc) { if (count > 1) PadArt.Dots(dc, L, DotsW, DotsH, count, page); });
+            dotCount = count; dotPage = page;
+        }
         public void Select(int chosen, int hot)
         {
             Attach(sel, chosen, chosen < 0 ? new Rect() : L.CellAt(chosen % L.PerPage), false);
-            if (hot >= 0 && hot != pressed && hot < items.Count) { gpu.Paint(pressPic, delegate (DrawingContext dc) { PadArt.Press(dc, items[hot].Big, L.Icon); }); pressed = hot; }
+            if (hot >= 0 && hot != pressed && hot < items.Count) { gpu.Paint(pressPic, delegate (DrawingContext dc) { PadArt.Press(dc, items[hot].Big ?? items[hot].Small, L.Icon); }); pressed = hot; }
             Attach(press, hot, hot < 0 ? new Rect() : L.IconAt(hot % L.PerPage), true);
         }
         void Attach(dynamic v, int i, Rect r, bool above)
@@ -474,25 +442,78 @@ namespace MacShell
         }
 
         // ---------------------------------------------------------------- turning pages. Position grows to the right.
-        static double Ease(double k) { return 1 - Math.Pow(1 - k, 4); }
-        public double Position { get { double k = turning.IsRunning ? Math.Min(1, turning.Elapsed.TotalMilliseconds / TurnMs) : 1; return from + (to - from) * Ease(k); } }
-        public void MoveTo(double x) { turning.Reset(); from = to = x; strip.StopAnimation("Offset.X"); strip.Offset = PadComp.V3(-x, 0); }
+        public double Position { get { return Turning ? from + (to - from) * Theme.EaseOut(Math.Min(1, turning.Elapsed.TotalMilliseconds / turnMs)) : to; } }
+        public void MoveTo(double x)
+        {
+            if (turning.IsRunning) { turning.Reset(); strip.StopAnimation("Offset.X"); }
+            from = to = x; strip.Offset = PadComp.V3(-x, 0);
+        }
+        // Keep the icon under the pointer until release. A drag can take over from this exact frame.
+        public bool Hold()
+        {
+            if (!Turning) return false;
+            MoveTo(Position); return true;
+        }
+        public void DragTo(double x)
+        {
+            MoveTo(x);
+            double page = x / L.Width;
+            Draw((int)Math.Floor(page)); Draw((int)Math.Ceiling(page));
+        }
         public void Turn(int page, bool glide)
         {
-            double x = (double)page * L.Width; if (!glide) { MoveTo(x); return; } if (x == to && turning.IsRunning) return;
-            from = Position; to = x; turning.Restart(); var a = PadComp.C.CreateScalarKeyFrameAnimation(); a.Duration = TimeSpan.FromMilliseconds(TurnMs);
-            // The same curve as Ease, in short straight pieces, so that a drag can take over in the middle without a jump.
-            var line = PadComp.C.CreateLinearEasingFunction(); for (int i = 0; i <= 24; i++) a.InsertKeyFrame(i / 24f, (float)-(from + (to - from) * Ease(i / 24.0)), line);
-            strip.StartAnimation("Offset.X", a);
+            double x = (double)page * L.Width;
+            if (!glide || !Motion.Enabled) { MoveTo(x); return; }
+            if (x == to && turning.IsRunning) return;
+            double start = Position, distance = Math.Abs(x - start) / L.Width;
+            if (distance < 0.001) { MoveTo(x); return; }
+            // A distant jump (Home, End, fast wheel) may cross pages which have no surface yet.
+            // Land directly and soften the change rather than sweeping through blank screens.
+            var c = PadComp.C;
+            var ease = c.CreateCubicBezierEasingFunction(PadComp.V2(1.0 / 3, 1), PadComp.V2(2.0 / 3, 1));
+            var a = c.CreateScalarKeyFrameAnimation();
+            int middle = page + Math.Sign(start - x);
+            if (distance > 1.65 || (distance > 1 && (middle < 0 || middle >= pages.Count || !pages[middle].Drawn)))
+            {
+                MoveTo(x);
+                a.Duration = TimeSpan.FromMilliseconds(110); a.InsertKeyFrame(0f, 0.7f); a.InsertKeyFrame(1f, 1f, ease);
+                strip.StartAnimation("Opacity", a); return;
+            }
+            from = start; to = x;
+            turnMs = 120 + 118 * Math.Min(1, distance);
+            // With Bezier x(t) = t and y(t) = 1 - (1 - t)^3, hit testing and dragging
+            // follow the compositor curve without a 25-keyframe approximation.
+            a.Duration = TimeSpan.FromMilliseconds(turnMs);
+            a.InsertKeyFrame(0f, (float)-from); a.InsertKeyFrame(1f, (float)-to, ease);
+            strip.StartAnimation("Offset.X", a); turning.Restart();
         }
 
         // ---------------------------------------------------------------- appearing
+        public void Crossfade()
+        {
+            if (!Motion.Enabled) return;
+            var a = PadComp.C.CreateScalarKeyFrameAnimation(); a.Duration = TimeSpan.FromMilliseconds(105);
+            a.InsertKeyFrame(0f, .55f); a.InsertKeyFrame(1f, 1f); strip.StartAnimation("Opacity", a);
+        }
+        public void Catalogue(bool visible)
+        {
+            body.IsVisible = top.IsVisible = visible;
+            if (!visible) StopPainter();
+        }
         public void Appear(bool show, double ms)
         {
-            var c = PadComp.C; var e = c.CreateCubicBezierEasingFunction(PadComp.V2(0.2, 0.8), PadComp.V2(0.3, 1)); var time = TimeSpan.FromMilliseconds(ms);
+            float shade = !show ? 0f : L.Compact ? ((SolidColorBrush)Theme.Glass).Color.A / 255f :
+                (blur != null && blur.Blurred ? Theme.DesktopShade : Theme.DesktopShadePlain);
+            if (ms <= 0)
+            {
+                body.StopAnimation("Opacity"); top.StopAnimation("Opacity"); body.StopAnimation("Scale"); dim.StopAnimation("Opacity");
+                body.Opacity = show ? 1f : 0f; top.Opacity = show ? 1f : 0f;
+                body.Scale = PadComp.V3(1, 1, 1); dim.Opacity = shade; return;
+            }
+            var c = PadComp.C; var e = c.CreateCubicBezierEasingFunction(PadComp.V2(1.0 / 3, 1), PadComp.V2(2.0 / 3, 1)); var time = TimeSpan.FromMilliseconds(ms);
             var o = c.CreateScalarKeyFrameAnimation(); o.InsertKeyFrame(1f, show ? 1f : 0f, e); o.Duration = time;
             var z = c.CreateVector3KeyFrameAnimation(); z.InsertKeyFrame(1f, PadComp.V3(show ? 1 : 1.1, show ? 1 : 1.1, 1), e); z.Duration = time;
-            var d = c.CreateScalarKeyFrameAnimation(); d.InsertKeyFrame(1f, show ? (blur != null && blur.Blurred ? Theme.DesktopShade : Theme.DesktopShadePlain) : 0f, e); d.Duration = time;
+            var d = c.CreateScalarKeyFrameAnimation(); d.InsertKeyFrame(1f, shade, e); d.Duration = time;
             body.StartAnimation("Opacity", o); top.StartAnimation("Opacity", o); body.StartAnimation("Scale", z); dim.StartAnimation("Opacity", d);
         }
         public void SetFade(double t)
@@ -503,7 +524,18 @@ namespace MacShell
         // Shows the windows, still empty, right below "after".
         public void Show(IntPtr after)
         {
-            var b = L.Monitor.Bounds; blur = MissionGlass.Get(b); Desktop(b); foreach (var v in new[] { body, top, dim }) { v.StopAnimation("Opacity"); v.Opacity = 0f; }
+            var b = L.Monitor.Bounds;
+            if (!L.Compact) { blur = MissionGlass.Get(b); Desktop(b); }
+            foreach (var v in new[] { body, top, dim }) { v.StopAnimation("Opacity"); v.Opacity = 0f; }
+            if (L.Compact)
+            {
+                body.StopAnimation("Scale"); body.Scale = PadComp.V3(1.025, 1.025, 1);
+                MissionStage.Cloak(front.Handle, false);
+                placing = true;
+                try { Native.SetWindowPos(front.Handle, after, b.Left, b.Top, b.Width, b.Height, Native.SWP_NOACTIVATE | Native.SWP_SHOWWINDOW); }
+                finally { placing = false; }
+                shown = true; return;
+            }
             body.StopAnimation("Scale"); body.Scale = PadComp.V3(1.1, 1.1, 1); foreach (var h in Handles) MissionStage.Cloak(h, false);
             int square = 1, on = 1; Native.DwmSetWindowAttribute(blur.Handle, 33, ref square, 4); Native.DwmSetWindowAttribute(blur.Handle, 3, ref on, 4); MissionNative.SetProp(blur.Handle, "NonRudeHWND", new IntPtr(1));
             placing = true; foreach (var h in Handles) { Native.SetWindowPos(h, after, b.Left, b.Top, b.Width, b.Height, Native.SWP_NOACTIVATE | Native.SWP_SHOWWINDOW); after = h; } placing = false; shown = true;
@@ -519,6 +551,7 @@ namespace MacShell
         // Without the Dock the Windows taskbar is there, and it lifts itself now and then: stay above it.
         public void Above()
         {
+            if (L.Compact) return;
             IntPtr bar = Native.TrayWindow(); if (bar == IntPtr.Zero || !Native.IsWindowVisible(bar) || Taskbar.Peeking) return;
             for (IntPtr h = back.Handle; h != IntPtr.Zero; h = Native.GetWindow(h, 3)) // GW_HWNDPREV: what lies above our lowest window
             {
@@ -529,43 +562,48 @@ namespace MacShell
         }
         public void Hide()
         {
-            if (!shown) return; shown = false; Native.ShowWindow(front.Handle, Native.SW_HIDE); Native.ShowWindow(back.Handle, Native.SW_HIDE);
+            StopPainter();
+            if (!shown && blur == null && desktop == IntPtr.Zero) return;
+            shown = false; Native.ShowWindow(front.Handle, Native.SW_HIDE); Native.ShowWindow(back.Handle, Native.SW_HIDE);
             if (desktop != IntPtr.Zero) MissionNative.DwmUnregisterThumbnail(desktop); desktop = IntPtr.Zero;
             if (blur != null) { MissionNative.RemoveProp(blur.Handle, "NonRudeHWND"); blur.Free(); } blur = null;
         }
 
         // ---------------------------------------------------------------- where the mouse is
-        public int Hit(Point p, int page, int count)
-        {
-            for (int s = 0; s < L.PerPage && page * L.PerPage + s < count; s++) { var r = L.CellAt(s); r.Offset(L.Grid.X, L.Grid.Y); if (r.Contains(p)) return page * L.PerPage + s; }
-            return -1;
-        }
+        public int Hit(Point p, int count) { return L.Hit(p, Position, count); }
         public bool InSearch(Point p) { return new Rect(L.Search.X, L.Search.Y, L.Search.Width, L.Search.Height).Contains(p); }
         public int DotAt(Point p, int count)
         {
             if (count < 2 || Math.Abs(p.Y - L.DotsY) > 11 * L.K) return -1; double x = p.X - (L.Width - DotsW) / 2;
-            for (int i = 0; i < count; i++) if (Math.Abs(PadArt.DotX(L, DotsW, count, i) - x) <= 9 * L.K) return i; return -1;
+            double best = 9 * L.K; int hit = -1;
+            for (int i = 0; i < count; i++)
+            {
+                double d = Math.Abs(PadArt.DotX(L, DotsW, count, i) - x);
+                if (d <= best) { hit = i; best = d; }
+            }
+            return hit;
         }
 
         void Drop(Page p) { strip.Children.Remove(p.Box); if (p.Pic != null) p.Pic.Dispose(); p.Sprite.Dispose(); p.Box.Dispose(); }
         // Frees the pictures; the next Use makes them again.
         public void Cool()
         {
+            StopPainter();
             foreach (var v in new[] { sel, press }) { if (v.Parent != null) v.Parent.Children.Remove(v); v.IsVisible = false; }
-            foreach (var p in pages) Drop(p); pages.Clear(); key = null; items = new List<AppEntry>();
+            foreach (var p in pages) Drop(p); pages.Clear(); resident = 0; key = null; items = new List<AppEntry>();
             foreach (var s in new[] { searchPic, dotsPic, pressPic }) if (s != null) s.Dispose(); searchPic = dotsPic = pressPic = null;
             if (gpu != null) gpu.Rest(); L = null;
         }
         public void Dispose() { Hide(); try { Cool(); ((dynamic)target).Root = null; ((IDisposable)target).Dispose(); } finally { front.DestroyHandle(); back.DestroyHandle(); } }
     }
 
-    // Takes the mouse and the keyboard. Drawn by the compositor only.
+    // Non-activating compositor surface. The shared WPF window above it owns input.
     class PadWindow : System.Windows.Forms.NativeWindow
     {
         readonly Func<int, IntPtr, IntPtr, bool> message;
         public PadWindow(RECT r, Func<int, IntPtr, IntPtr, bool> message)
         {
-            this.message = message; CreateHandle(new System.Windows.Forms.CreateParams { Caption = "MacShellPad", X = r.Left, Y = r.Top, Width = r.Width, Height = r.Height, Style = unchecked((int)0x80000000), ExStyle = 0x00200000 | 0x80 | 8 }); // no redirection bitmap, tool window, topmost
+            this.message = message; CreateHandle(new System.Windows.Forms.CreateParams { Caption = "MacShellPad", X = r.Left, Y = r.Top, Width = r.Width, Height = r.Height, Style = unchecked((int)0x80000000), ExStyle = 0x08000000 | 0x00200000 | 0x80 | 8 }); // no redirection bitmap, tool window, topmost
         }
         protected override void WndProc(ref System.Windows.Forms.Message m)
         {
@@ -626,13 +664,23 @@ namespace MacShell
             object s = ((dynamic)graphics).CreateDrawingSurface(new global::Windows.Foundation.Size(w, h), global::Windows.Graphics.DirectX.DirectXPixelFormat.B8G8R8A8UIntNormalized, global::Windows.Graphics.DirectX.DirectXAlphaMode.Premultiplied);
             return new PadSurface { W = w, H = h, Pic = s, Brush = PadComp.C.CreateSurfaceBrush((dynamic)s) };
         }
-        public void Paint(PadSurface s, Action<DrawingContext> draw)
+        internal static void Render(RenderTargetBitmap image, Action<DrawingContext> draw)
         {
             var v = new DrawingVisual(); RenderOptions.SetBitmapScalingMode(v, BitmapScalingMode.HighQuality); using (var dc = v.RenderOpen()) draw(dc);
+            image.Render(v);
+        }
+        public void Paint(PadSurface s, Action<DrawingContext> draw)
+        {
             // The big picture is kept while the grid is in use: a new one for every page and opening adds up faster than it is collected.
             var t = canvas != null && canvas.PixelWidth == s.W && canvas.PixelHeight == s.H ? canvas : new RenderTargetBitmap(s.W, s.H, 96, 96, PixelFormats.Pbgra32); if (t == canvas) t.Clear(); else if (s.W > 800) canvas = t;
-            t.Render(v); if (s.W > bridgeW || s.H > bridgeH) Bridge(Math.Max(s.W, bridgeW), Math.Max(s.H, bridgeH));
-            PadNative.MAPPED p; Marshal.ThrowExceptionForHR(map(context, bridge, 0, 2, 0, out p)); try { t.CopyPixels(new Int32Rect(0, 0, s.W, s.H), p.Data, (int)p.Row * s.H, (int)p.Row); } finally { unmap(context, bridge, 0); }
+            Render(t, draw);
+            Upload(s, (address, pitch) => t.CopyPixels(new Int32Rect(0, 0, s.W, s.H), address, pitch * s.H, pitch));
+        }
+        public void Upload(PadSurface s, Action<IntPtr, int> transfer)
+        {
+            if (s.W > bridgeW || s.H > bridgeH) Bridge(Math.Max(s.W, bridgeW), Math.Max(s.H, bridgeH));
+            PadNative.MAPPED p; Marshal.ThrowExceptionForHR(map(context, bridge, 0, 2, 0, out p));
+            try { transfer(p.Data, (int)p.Row); } finally { unmap(context, bridge, 0); }
             var i = (PadNative.ICompositionDrawingSurfaceInterop)s.Pic; Guid iid = new Guid("6f15aaf2-d208-4e89-9ab4-489535d34f9c"); IntPtr tex; POINT at; Marshal.ThrowExceptionForHR(i.BeginDraw(IntPtr.Zero, ref iid, out tex, out at));
             try { var box = new PadNative.BOX { Right = s.W, Bottom = s.H, Back = 1 }; copy(context, tex, 0, (uint)at.X, (uint)at.Y, 0, bridge, 0, ref box); }
             finally { Marshal.Release(tex); Marshal.ThrowExceptionForHR(i.EndDraw()); }

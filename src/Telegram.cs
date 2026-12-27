@@ -19,6 +19,8 @@ using System.Windows.Threading;
 
 namespace MacShell
 {
+    enum TelegramMode { Checking, Closed, Desktop, Starting, SignIn, Web, Failed }
+
     class TelegramModule : Island
     {
         protected override string Id { get { return "telegram"; } }
@@ -28,12 +30,29 @@ namespace MacShell
         protected override double Wide(bool small) { return small ? 72 : 206; }
 
         TelegramWindow window; DispatcherTimer look; BannerWindow card; int since, tries; int unread = -1, web = -1; bool wanted; // unread: -1 when nobody says
+        bool? there;
+        bool visible, reading;
+        int desktop = -1, epoch;
+        TelegramMode mode;
         protected override void Begin()
         {
-            AppIndex.Acquire(); look = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(3) }; look.Tick += delegate { Look(); }; look.Start(); since = Environment.TickCount; Look();
+            AppIndex.Acquire(); look = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(3) }; look.Tick += delegate { Look(); }; since = Environment.TickCount;
+            // Web notifications can be enabled while the Dock is hidden. Desktop()
+            // remains gated by visibility, and Wake() never opens a signed-out session.
+            look.Start();
         }
-        protected override void End() { look.Stop(); NoCard(); AppIndex.Release(); var w = window; window = null; if (w != null) w.Dispose(); }
-        protected override void Changed() { Look(); if (card != null && card.Light != Theme.Light && !card.IsOpen) NoCard(); if (window != null) window.Keep = Features.Config.TelegramNotes; if (window != null && window.Light != Theme.Light) { bool open = window.IsOpen; Drop(); if (open) Toggle(false); } }
+        protected override void End() { WidgetClients.Changed -= Clients; look.Stop(); NoCard(); AppIndex.Release(); var w = window; window = null; if (w != null) w.Dispose(); }
+        protected override void Changed()
+        {
+            if (card != null && card.Light != Theme.Light && !card.IsOpen) NoCard();
+            if (window != null && window.Light != Theme.Light)
+            {
+                bool open = window.IsOpen; Drop();
+                if (open) Toggle(false);
+            }
+            if (window != null) window.Keep = Features.Config.TelegramNotes;
+            Look();
+        }
         int[] kinds; bool told;                                     // unread ones of every kind, once the page has said so
         // Those the user wants to see; -1: he wants none.
         static int Wanted(int[] all)
@@ -41,17 +60,33 @@ namespace MacShell
             var c = Features.Config.TelegramCount; if (!Config.Counted.Take(4).Any(c.Contains)) return -1; int n = 0;
             for (int i = 0; i < 16; i++) if (c.Contains(Config.Counted[i & 3]) && ((i & 4) == 0 || c.Contains("muted")) && ((i & 8) == 0 || c.Contains("archive"))) n += all[i]; return n;
         }
-        void Kinds(int[] all) { if (all == null && !told) { told = true; Log.Write("telegram: the page keeps its chats in another way, all unread ones are counted"); } if (all != null && kinds == null) Log.Write("telegram: unread ones are counted by kind"); kinds = all; Look(); }
-        void Drop() { var w = window; window = null; web = -1; kinds = null; if (w != null) w.Dispose(); }
+        void Kinds(int[] all) { if (all == null && !told) { told = true; Log.Write("telegram: the page keeps its chats in another way, all unread ones are counted"); } if (all != null && kinds == null) Log.Write("telegram: unread ones are counted by kind"); kinds = all; Refresh(); }
+        void Drop() { var w = window; window = null; web = -1; kinds = null; if (w != null) w.Dispose(); Refresh(); }
         protected override void OpenApp() { Bring("Telegram", delegate { StartApp("Telegram", "tg:"); }); }
         protected override void More(List<DockMenu.Entry> l) { l.Add(new DockMenu.Entry(window != null && window.IsOpen ? "Скрыть чаты" : "Показать чаты", Toggle)); if (TelegramWindow.Signed) l.Add(new DockMenu.Entry(Features.Config.TelegramNotes ? "Выключить уведомления" : "Включить уведомления", delegate { Features.Change(c => c.TelegramNotes = !c.TelegramNotes); if (window != null) window.Keep = Features.Config.TelegramNotes; })); l.Add(new DockMenu.Entry("Настройка счётчика…", delegate { Program.Open("--settings"); })); }
         // The island goes and comes with the Dock, over a full-screen program for example; the window with it.
         protected override void Seen(bool on)
         {
+            visible = on;
+            if (on) { WidgetClients.Changed += Clients; Look(); }
+            else WidgetClients.Changed -= Clients;
             if (!on) { if (window != null) { wanted = window.IsOpen && !(Spot.Monitor != null && Shell.IsFullscreen(Spot.Monitor)); window.Close(); } } /* not again by itself after a game has covered it */ else if (wanted) { wanted = false; Toggle(false); }
         }
         protected override bool Using { get { return window != null && window.Using; } }
-        void Make() { if (window != null) return; window = new TelegramWindow(OpenApp) { Keep = Features.Config.TelegramNotes }; window.Unread += delegate (int n) { web = n; Look(); }; window.Kinds += Kinds; window.Note += Card; window.Well += delegate { tries = 0; }; }
+        void Make()
+        {
+            if (window != null) return;
+            var w = window = new TelegramWindow(OpenApp) { Keep = Features.Config.TelegramNotes };
+            w.Unread += delegate (int n) { if (w != window) return; web = n; Refresh(); };
+            w.Kinds += Kinds; w.Note += Card;
+            w.Well += delegate
+            {
+                if (w != window) return;
+                if (w.Account == true) tries = 0;
+                else { web = -1; kinds = null; }
+                Refresh();
+            };
+        }
         void NoCard() { var c = card; card = null; if (c != null) try { c.Dispose(); } catch (Exception e) { Log.Error("telegram card", e); } }
         // In the background only once the user has signed in, and some time after the start. Without a connection it is tried again, less and less often.
         void Wake()
@@ -87,15 +122,62 @@ namespace MacShell
 
         // Only the number at the end of the title is read; the rest of it may be the name of a chat.
         static readonly Regex Number = new Regex(@"\(([0-9]{1,6})\)\s*$");
+        void Clients(ClientPresence apps)
+        {
+            if (stopped || there == apps.Telegram) return;
+            there = apps.Telegram; epoch++; desktop = -1;
+            Look();
+        }
+        internal static TelegramMode State(bool? running, bool? account, bool loading, bool failed)
+        {
+            if (account == true) return running == true ? TelegramMode.Desktop : TelegramMode.Web;
+            if (running == true) return TelegramMode.Desktop;
+            if (failed) return TelegramMode.Failed;
+            if (account == false) return TelegramMode.SignIn;
+            if (loading) return TelegramMode.Starting;
+            return running == false ? TelegramMode.Closed : TelegramMode.Checking;
+        }
+        void Refresh()
+        {
+            if (stopped) return;
+            bool? account = window == null ? null : window.Account;
+            var next = State(there, account, window != null && window.Busy, window != null && window.Error);
+            bool changed = mode != next;
+            int n = account == true && kinds != null ? Wanted(kinds) : there == true && desktop >= 0 ? desktop :
+                account == true ? web : -1;
+            if (!changed && n == unread) return;
+            mode = next; unread = n;
+            if (changed) ClientChanged(); else Fill();
+        }
         void Look()
         {
-            if (stopped) return; Wake(); bool own = kinds != null && window != null && window.Alive; int n = own ? Wanted(kinds) : Desktop(); if (!own && n < 0 && window != null && window.Alive) n = web; if (n == unread) return; unread = n; Fill();
+            if (stopped) return;
+            Wake();
+            if (!visible) return;
+            Refresh();
+            if (reading || there != true || (kinds != null && window != null && window.Account == true)) return;
+            int ticket = epoch; reading = true;
+            System.Threading.Tasks.Task.Run(delegate
+            {
+                int count = -1;
+                try { lock (known) count = Desktop(); } catch (Exception e) { Log.Error("telegram desktop", e); }
+                ui.BeginInvoke(DispatcherPriority.Background, new Action(delegate
+                {
+                    reading = false; if (ticket != epoch || stopped || !visible) return;
+                    desktop = count; Refresh();
+                }));
+            });
         }
         static readonly Dictionary<uint, bool> known = new Dictionary<uint, bool>(); static readonly Native.EnumWindowsProc each = Each; static int most;
+        // Read the Qt class prefix on the worker, never on the dispatcher that draws the Dock.
+        [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "GetClassNameW")]
+        static extern int ClassPrefix(IntPtr h, [Out] char[] name, int size);
+        static readonly char[] prefix = new char[3]; // Qt and a terminating null
         static int Desktop() { most = -1; known.Clear(); Native.EnumWindows(each, IntPtr.Zero); return most; }
         static bool Each(IntPtr h, IntPtr l)
         {
-            if (!Native.Class(h).StartsWith("Qt", StringComparison.Ordinal)) return true; uint pid; Native.GetWindowThreadProcessId(h, out pid); bool ours;
+            if (ClassPrefix(h, prefix, prefix.Length) < 2 || prefix[0] != 'Q' || prefix[1] != 't') return true;
+            uint pid; Native.GetWindowThreadProcessId(h, out pid); bool ours;
             if (!known.TryGetValue(pid, out ours)) known[pid] = ours = string.Equals(Path.GetFileName(Native.ProcessPath(pid) ?? ""), "Telegram.exe", StringComparison.OrdinalIgnoreCase); if (!ours) return true;
             string t = Native.Text(h); if (t.Length == 0) return true; var m = Number.Match(t); most = Math.Max(most, m.Success ? int.Parse(m.Groups[1].Value) : 0); return true;
         }
@@ -103,12 +185,17 @@ namespace MacShell
 
         protected override FrameworkElement Build()
         {
-            string second = unread < 0 ? "Открыть чаты" : unread == 0 ? "Нет новых" : Words(unread);
-            var face = new Grid { Width = Pic, Height = Pic }; var blue = new LinearGradientBrush(Color.FromRgb(0x37, 0xBB, 0xFE), Color.FromRgb(0x00, 0x7D, 0xBB), 90); blue.Freeze();
-            face.Children.Add(new Border { CornerRadius = new CornerRadius(Theme.CardRadius), Background = blue, Child = Sign("\uE724", 23, Brushes.White) });
+            if (mode == TelegramMode.Closed) return ClosedClient(WidgetArt.Telegram(Pic));
+            string title = mode == TelegramMode.Web ? "Telegram Web" : "Telegram";
+            string second = mode == TelegramMode.Checking ? "Проверка…" : mode == TelegramMode.Starting ? "Подключение…" :
+                mode == TelegramMode.SignIn ? "Войти в Telegram" : mode == TelegramMode.Failed ? "Обновить чаты" :
+                unread < 0 ? "Открыть чаты" : unread == 0 ? "Нет новых" : Words(unread);
+            var face = new Grid { Width = Pic, Height = Pic };
+            face.Children.Add(WidgetArt.Telegram(Pic));
             if (unread > 0) face.Children.Add(new Border { MinWidth = 20, Height = 20, CornerRadius = new CornerRadius(10), Background = Theme.Badge, Padding = new Thickness(5, 0, 5, 0), Margin = new Thickness(0, -5, -5, 0), HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top, Child = Count(unread > 99 ? "99+" : unread.ToString()) });
-            var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(9, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center }; row.Children.Add(Plain("Чаты Telegram, " + second, face, Pic, Toggle));
-            if (!small) { var b = Plain("Telegram, " + second, Lines("Telegram", second), 124, Toggle); b.Margin = new Thickness(12, 0, 0, 0); row.Children.Add(b); } return row;
+            var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(9, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center }; var button = Plain(title + ", " + second, face, Pic, Toggle);
+            button.ToolTip = title + " · " + second; row.Children.Add(button);
+            if (!small) { var b = Plain(title + ", " + second, Lines(title, second), 124, Toggle); b.Margin = new Thickness(12, 0, 0, 0); row.Children.Add(b); } return row;
         }
         static MacText Count(string s) { var t = MenuBarModule.Label(s, 11, FontWeights.SemiBold); t.Foreground = Brushes.White; t.HorizontalAlignment = HorizontalAlignment.Center; t.VerticalAlignment = VerticalAlignment.Center; return t; }
     }
@@ -116,14 +203,18 @@ namespace MacShell
     class TelegramWindow : IslandWindow
     {
         const string Home = "https://web.telegram.org/a/"; readonly DispatcherTimer rest; WebView web; bool ready;
+        public bool? Account { get; private set; }
+        public bool Error { get; private set; }
         public event Action<int> Unread; /* all, as in the title */ public event Action<int[]> Kinds; /* see TelegramNote.People; null: not known */ public event Action<TelegramNote> Note; public event Action Well; public bool Alive { get { return ready; } }
         static string Own { get { return Place("Telegram"); } } protected override string Folder { get { return Own; } }
 
         // The user has signed in here before. Only this is remembered, by an empty file.
         static string Mark { get { return Path.Combine(Own, "signed-in"); } } static bool? signed;
+        // The settings window runs in another process and cannot use the shell's in-memory flag.
+        internal static bool SignedOnDisk { get { return File.Exists(Mark); } }
         public static bool Signed
         {
-            get { if (signed == null) signed = File.Exists(Mark); return signed.Value; }
+            get { if (signed == null) signed = SignedOnDisk; return signed.Value; }
             private set { if (Signed == value) return; signed = value; try { if (value) File.WriteAllText(Mark, ""); else File.Delete(Mark); } catch (Exception e) { Log.Error("telegram", e); } }
         }
         bool keep; public bool Keep { get { return keep; } set { keep = value; if (!keep && !IsOpen && web != null) { rest.Stop(); rest.Start(); } } }
@@ -133,7 +224,7 @@ namespace MacShell
         void Hear(string s)
         {
             var d = new System.Web.Script.Serialization.JavaScriptSerializer { MaxJsonLength = 400000 }.DeserializeObject(s) as Dictionary<string, object>; if (d == null) return; object k, v; d.TryGetValue("kind", out k);
-            if (k as string == "account") { Signed = d.TryGetValue("in", out v) && v is bool && (bool)v; if (Well != null) Well(); return; }
+            if (k as string == "account") { Account = Signed = d.TryGetValue("in", out v) && v is bool && (bool)v; if (Well != null) Well(); return; }
             if (k as string == "people") { int x; var l = Get(d, "counts", 400).Split(',').Select(a => int.TryParse(a, out x) && x >= 0 ? x : -1).ToArray(); if (Kinds != null) Kinds(l.Length == 16 && l.All(a => a >= 0) ? l : null); return; } if (!keep || Note == null) return;
             if (k as string == "sound") Note(new TelegramNote { Sound = true }); else if (k as string == "note") Note(new TelegramNote { Id = Get(d, "id", 20), Title = Get(d, "title", 200), Body = Get(d, "body", 600), Icon = Get(d, "icon", 300000) });
         }
@@ -154,22 +245,23 @@ namespace MacShell
         protected override void Fit() { if (web == null) return; RECT r; MissionNative.GetClientRect(hwnd, out r); r.Top = (int)Math.Round(Head * scale); web.Place(r); }
         void Begin()
         {
+            Account = null; Error = false;
             room.Child = Notice("Загрузка чатов…"); WebView w = null;
             w = web = new WebView(hwnd, Folder, u => u.Scheme == "https" && u.Host == "web.telegram.org" && u.IsDefaultPort && u.UserInfo.Length == 0 || u.AbsoluteUri == "about:blank", Outside, delegate (string error)
             {
                 if (w != web) return; if (error != null) { Failed(w, error); return; }
                 ready = true; w.Colours(Light, Light ? 0xF4F4F6u : 0x212121u); Fit(); w.Show(IsOpen); w.Navigate(Home); if (IsOpen && InFront) w.Focus();
             });
-            w.Title += delegate (string t) { var m = Regex.Match(t, @"\(([0-9]{1,6})\)|^([0-9]{1,6}) "); if (Unread != null) Unread(m.Success ? int.Parse(m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Value) : 0); };
-            w.Failed += delegate { Failed(w, "Не удалось загрузить чаты Telegram"); }; w.Script = TelegramNote.Script; w.Message += Hear; w.Begin();
+            w.Title += delegate (string t) { if (web != w) return; var m = Regex.Match(t, @"\(([0-9]{1,6})\)|^([0-9]{1,6}) "); if (Unread != null) Unread(m.Success ? int.Parse(m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Value) : 0); };
+            w.Failed += delegate { Failed(w, "Не удалось загрузить чаты Telegram"); }; w.Script = TelegramNote.Script; w.Message += delegate (string s) { if (web == w) Hear(s); }; w.Begin(); if (Well != null) Well();
         }
         // Close the failed controller after its callback returns, so the Retry button is not behind it.
         void Failed(WebView w, string error)
         {
-            win.Dispatcher.BeginInvoke(new Action(delegate { if (w != web) return; End(); room.Child = Notice(error, "Повторить", delegate { End(); Begin(); }); }));
+            win.Dispatcher.BeginInvoke(new Action(delegate { if (w != web) return; Error = true; End(); room.Child = Notice(error, "Повторить", delegate { End(); Begin(); }); }));
         }
         internal static void Outside(Uri u) { if (u.Scheme == "https" || u.Scheme == "http") MenuBarModule.Launch(u.AbsoluteUri); }
-        void End() { ready = false; var w = web; web = null; if (w != null) w.Dispose(); }
+        void End() { ready = false; Account = null; var w = web; web = null; if (w != null) w.Dispose(); if (Well != null) Well(); }
         protected override void Ended() { rest.Stop(); End(); }
     }
 
@@ -278,7 +370,7 @@ namespace MacShell
             {
                 var c = new Point(S / 2, S / 2); if (p != null) d.DrawEllipse(new ImageBrush(p) { Stretch = Stretch.UniformToFill }, null, c, S / 2, S / 2);
                 else { d.DrawEllipse(blue, null, c, S / 2, S / 2); string first = Title.Length == 0 ? "T" : System.Globalization.StringInfo.GetNextTextElement(Title).ToUpper(); Put(d, first, Theme.Font, 17, c); }
-                var at = new Point(S - 7.5, S - 7.5); d.DrawEllipse(Brushes.White, null, at, 7.5, 7.5); d.DrawEllipse(blue, null, at, 6.5, 6.5); Put(d, "\uE724", new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"), 7.5, at);
+                var at = new Point(S - 7.5, S - 7.5); d.DrawEllipse(Brushes.White, null, at, 7.5, 7.5); d.DrawImage(WidgetArt.Telegram(13).Source, new Rect(at.X - 6.5, at.Y - 6.5, 13, 13));
             }
             var r = new System.Windows.Media.Imaging.RenderTargetBitmap((int)S * 3, (int)S * 3, 288, 288, PixelFormats.Pbgra32); r.Render(v); r.Freeze(); return r;
         }

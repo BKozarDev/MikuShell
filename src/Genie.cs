@@ -32,6 +32,7 @@ namespace MacShell
         enum Phase { Idle, Down, Up, Landing }
         static Phase now; static IntPtr window, front; static bool passed; static GenieScene scene; static bool ready, failed, answered; static int broken; static double from, length; static int retryAt;
         static DispatcherTimer timer, prewarm, load; static readonly System.Diagnostics.Stopwatch clock = new System.Diagnostics.Stopwatch();
+        static int landing;
         static readonly Dictionary<IntPtr, Place> places = new Dictionary<IntPtr, Place>(); // where the windows are, or were before they were minimised
         internal class Place { public RECT Outer, Frame; } // with the invisible borders; what is really seen
         static Native.WinEventProc moved; static IntPtr hook, start, watched, leaving; static uint left; static readonly HashSet<IntPtr> gone = new HashSet<IntPtr>(); static int goneAt;
@@ -68,7 +69,7 @@ namespace MacShell
         static void Kill()
         {
             if (now == Phase.Idle) return; bool up = now == Phase.Up; IntPtr h = window;
-            now = Phase.Idle; window = IntPtr.Zero; timer.Stop();
+            now = Phase.Idle; window = IntPtr.Zero; timer.Stop(); landing++;
             if (scene != null) try { scene.Hide(); } catch (Exception e) { Log.Error("genie", e); Drop(); }
             Soon(1);
             if (up && Native.IsWindow(h)) Behind(h, Native.GetForegroundWindow());
@@ -152,9 +153,26 @@ namespace MacShell
                 // (its reasons are its own), it is there soon after. The picture itself ends after HoldMs in any case.
                 double ms = clock.Elapsed.TotalMilliseconds;
                 if (ms > HoldMs + 50) Kill();
-                else if (!Native.IsIconic(window) && (answered || ms > 60)) { GenieNative.DwmFlush(); GenieNative.DwmFlush(); Kill(); broken = 0; }
+                else if (!Native.IsIconic(window) && (answered || ms > 60)) WaitForDesktop(ms);
                 else Wait(4);
             }
+        }
+        // Don't hold up input or Dock rendering for two monitor refreshes. The timer still removes
+        // the overlay if DWM stalls, and a late callback cannot finish a subsequent restoration.
+        static void WaitForDesktop(double elapsed)
+        {
+            int token = ++landing; var ui = timer.Dispatcher;
+            Wait(HoldMs + 51 - elapsed);
+            System.Threading.ThreadPool.QueueUserWorkItem(delegate
+            {
+                try { GenieNative.DwmFlush(); GenieNative.DwmFlush(); }
+                catch (Exception e) { Log.Error("genie frames", e); }
+                if (ui.HasShutdownStarted) return;
+                ui.BeginInvoke(new Action(delegate
+                {
+                    if (token == landing && now == Phase.Landing) { Kill(); broken = 0; }
+                }));
+            });
         }
 
         // ---------------------------------------------------------------- when it can be used

@@ -11,6 +11,7 @@ $refs += 'WindowsBase','PresentationCore','PresentationFramework','WindowsFormsI
 # Windows.Data.Pdf, for the PDF preview in QuickLook.cs. Windows.winmd (Windows SDK) is needed only to compile.
 $refs += "/r:$fw\System.Runtime.dll", "/r:$fw\System.Runtime.WindowsRuntime.dll", "/r:$fw\System.Runtime.InteropServices.WindowsRuntime.dll"
 $refs += "/r:C:\Program Files (x86)\Windows Kits\10\UnionMetadata\10.0.22621.0\Windows.winmd"
+$refs += "/resource:$PSScriptRoot\LICENSE,MacShell.LICENSE"
 $refs += Get-ChildItem "$PSScriptRoot\cursors\*" -Include *.cur, *.ani | ForEach-Object { "/resource:$($_.FullName),cursors.$($_.Name)" }
 & $csc /nologo /noconfig /nostdlib+ /codepage:65001 /langversion:7.3 $Target "/pathmap:$PSScriptRoot=MacShell" /platform:x64 /optimize+ /debug:pdbonly "/win32manifest:$PSScriptRoot\src\app.manifest" "/win32icon:$PSScriptRoot\src\app.ico" "/out:$Out\MacShell.exe" $refs $Sources
 if ($LASTEXITCODE -ne 0) { throw "csc failed: $LASTEXITCODE" }

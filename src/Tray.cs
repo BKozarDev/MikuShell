@@ -40,21 +40,37 @@ namespace MacShell
 
     public class TrayModule : IModule
     {
-        static TrayHost host; internal static event Action Changed; static string written, chosen;
+        static TrayHost host; internal static event Action<List<TrayIcon>> Changed; static string written, chosen;
+        static List<TrayIcon> previous;
         // The user has moved an icon: beside the clock or behind the arrow.
         internal static void Move(TrayIcon i, bool shown) { if (i.Name == "" || i.Shown == shown) return; Features.Change(c => c.Tray[i.Name] = shown); }
         void OnFeatures() { string now = string.Join(";", Features.Config.Tray.Select(p => p.Key + p.Value)); if (now == chosen) return; chosen = now; Sort(); }
         // For the settings window, which is a process of its own: the programs that have an icon now, and where it is.
-        static string ListFile { get { return System.IO.Path.Combine(Log.Dir, "tray.txt"); } }
+        internal static string ListFile { get { return System.IO.Path.Combine(Log.Dir, "tray.txt"); } }
         internal class Known { public string Name, Exe; public bool Shown; }
-        internal static List<Known> List()
+        internal static IEnumerable<Known> List(string text)
         {
-            try { return (Exchange.Read(ListFile) ?? "").Split('\n').Select(l => l.TrimEnd('\r').Split('\t')).Where(a => a.Length == 3).Select(a => new Known { Name = a[0], Exe = a[1], Shown = a[2] == "1" }).ToList(); } catch (Exception e) { Log.Error("tray, list", e); return new List<Known>(); }
+            return (text ?? "").Split('\n').Select(l => l.TrimEnd('\r').Split('\t')).Where(a => a.Length == 3 && a[1].Length != 0).Select(a => new Known { Name = a[0], Exe = a[1], Shown = a[2] == "1" });
         }
-        static void Tell()
+        // The host publishes immutable copies. Animation and tooltip updates don't affect tray.txt.
+        static bool SameList(List<TrayIcon> a, List<TrayIcon> b)
         {
-            string s = string.Join("\r\n", Icons.Where(i => i.Name != "").GroupBy(i => i.Name, StringComparer.OrdinalIgnoreCase).Select(g => g.Key + "\t" + g.First().Exe + "\t" + (g.Any(i => i.Shown) ? "1" : "0")));
-            if (s == written) return; written = s; try { Exchange.Write(ListFile, s, false); } catch (Exception e) { Log.Error("tray, list", e); }
+            if (a == null || a.Count != b.Count) return false;
+            for (int i = 0; i < a.Count; i++)
+            {
+                var x = a[i]; var y = b[i];
+                if (x != y && (x.Key != y.Key || x.Exe != y.Exe || x.Shown != y.Shown || x.Name != y.Name)) return false;
+            }
+            return true;
+        }
+        static void Tell(List<TrayIcon> all)
+        {
+            bool same = SameList(previous, all); previous = all;
+            if (same) return;
+            string s = string.Join("\r\n", all.Where(i => i.Name != "").GroupBy(i => i.Name, StringComparer.OrdinalIgnoreCase).Select(g => g.Key + "\t" + g.First().Exe + "\t" + (g.Any(i => i.Shown) ? "1" : "0")));
+            if (s == written) return;
+            WidgetClients.ProgramsChanged();
+            try { Exchange.Write(ListFile, s, false, durable: false); written = s; } catch (Exception e) { previous = null; Log.Error("tray, list", e); }
         }
         internal static List<TrayIcon> Icons { get { var h = host; return h == null ? new List<TrayIcon>() : h.All(); } }
         internal static void Place(string key, RECT r) { var h = host; if (h != null) h.Place(key, r); }
@@ -62,23 +78,40 @@ namespace MacShell
         public void Start()
         {
             var ui = Dispatcher.CurrentDispatcher; int waiting = 0;
-            host = new TrayHost(delegate { if (Interlocked.Exchange(ref waiting, 1) == 0) ui.BeginInvoke(DispatcherPriority.Background, new Action(delegate { waiting = 0; if (host == null) return; Tell(); if (Changed != null) Changed(); })); });
+            host = new TrayHost(delegate
+            {
+                if (Interlocked.Exchange(ref waiting, 1) != 0) return;
+                ui.BeginInvoke(DispatcherPriority.Background, new Action(delegate
+                {
+                    Interlocked.Exchange(ref waiting, 0);
+                    if (host == null) return;
+                    var all = host.All(); Tell(all); if (Changed != null) Changed(all);
+                }));
+            });
             host.Wait(); chosen = null; written = null; Features.Changed += OnFeatures; OnFeatures();
         }
-        public void Stop() { Features.Changed -= OnFeatures; var h = host; host = null; if (h != null) h.Stop(); if (Changed != null) Changed(); }
+        public void Stop() { Features.Changed -= OnFeatures; var h = host; host = null; previous = null; if (h != null) h.Stop(); if (Changed != null) Changed(Icons); }
     }
 
     class TrayHost
     {
         const string Class = "Shell_TrayWnd"; public const string Title = "MacShell tray"; // the title tells it from Explorer's, see Native.TrayWindow
-        readonly Action changed; readonly Thread thread; Dispatcher own; IntPtr me; TrayNative.Proc proc; uint created; volatile bool stopped; int sweep, lost, asked;
+        readonly Action changed; readonly Thread thread; Dispatcher own; IntPtr me; TrayNative.Proc proc; uint created; volatile bool stopped; int lost, asked;
         readonly Dictionary<string, TrayIcon> icons = new Dictionary<string, TrayIcon>(); readonly List<string> order = new List<string>(); readonly Dictionary<string, RECT> places = new Dictionary<string, RECT>(); // all under lock (icons)
         readonly ManualResetEvent ready = new ManualResetEvent(false); Exception failure;
 
         public TrayHost(Action changed) { this.changed = changed; thread = new Thread(Run) { IsBackground = true, Name = "Tray" }; thread.SetApartmentState(ApartmentState.STA); thread.Start(); }
         public void Wait() { if (!ready.WaitOne(3000)) { stopped = true; throw new System.ComponentModel.Win32Exception(1460); } if (failure != null) throw failure; }
         public void Stop() { stopped = true; if (!ready.WaitOne(0)) return; if (failure == null) own.BeginInvokeShutdown(DispatcherPriority.Send); if (!thread.Join(3000)) Log.Write("tray: the window did not close in time"); }
-        public List<TrayIcon> All() { lock (icons) return order.Select(k => icons[k]).Where(i => !i.Hidden && i.Image != null).ToList(); }
+        public List<TrayIcon> All()
+        {
+            lock (icons)
+            {
+                var all = new List<TrayIcon>(order.Count);
+                foreach (var key in order) { var i = icons[key]; if (!i.Hidden && i.Image != null) all.Add(i); }
+                return all;
+            }
+        }
         public void Place(string key, RECT r) { lock (icons) places[key] = r; }
         public void Sort() { lock (icons) foreach (var k in order) { var i = icons[k].Copy(); i.Shown = Promoted(i); icons[k] = i; } changed(); }
 
@@ -93,13 +126,21 @@ namespace MacShell
                 me = TrayNative.CreateWindowEx(0x08000088, Class, Title, 0x80000000, r.Left, r.Top, r.Width, r.Height, IntPtr.Zero, IntPtr.Zero, mod, IntPtr.Zero); if (me == IntPtr.Zero) throw new System.ComponentModel.Win32Exception(); // topmost, tool window, no-activate; never shown
                 TrayNative.ChangeWindowMessageFilterEx(me, 0x4A, 1, IntPtr.Zero); // as Explorer's window: also from sandboxed programs
                 // Explorer lifts its window while the taskbar is being hidden. The programs are asked when ours has stood first for a while, and again if it did not stay first while they answered.
-                First(); int calm = 0, calls = 0, since = 0; var t = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) };
+                First(); int calm = 0, calls = 0, since = 0, sweep = 0, warmup = 200;
+                var t = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) };
                 lifted = delegate { if (!First()) { lost++; calm = 0; } }; Listen();
                 t.Tick += delegate
                 {
                     bool was = First(); calm = was ? calm + 1 : 0; since++; if (!was && calls > 0 && calls < 3 && since < 20) since = -1000; if (calm >= 15 && calls < 3 && (calls == 0 || since < 0)) { calls++; since = 0; Call(); }
-                    if (!was) lost++; if (++sweep % 20 == 0) { Sweep(); Listen(); }
-                    if (sweep == 200) lock (icons) Log.Write("tray: " + icons.Count + " icons, asked " + calls + " times, " + asked + " windows, not first " + lost + " times");
+                    if (!was) lost++;
+                    if (warmup > 0 && --warmup == 0)
+                        lock (icons) Log.Write("tray: " + icons.Count + " icons, asked " + calls + " times, " + asked + " windows, not first " + lost + " times");
+                    // Explorer's events still call First immediately. Back off only the safety check
+                    // once those events are hooked and the initial responses have arrived.
+                    sweep += (int)t.Interval.TotalMilliseconds;
+                    if (sweep >= 2000) { sweep = 0; Sweep(); Listen(); }
+                    int interval = warmup == 0 && hook != IntPtr.Zero && calm >= 15 && since >= 20 ? 500 : 100;
+                    if (interval != t.Interval.TotalMilliseconds) t.Interval = TimeSpan.FromMilliseconds(interval);
                 };
                 t.Start();
             }

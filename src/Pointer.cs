@@ -4,27 +4,34 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Runtime.InteropServices;
-using System.Windows.Threading;
+using System.Windows.Forms;
 
 namespace MacShell
 {
     // UI thread only.
     static class Pointer
     {
-        static Action<POINT> moved; static DispatcherTimer timer;
+        static Action<POINT> moved; static Delegate[] listeners; static Timer timer;
         public static event Action<POINT> Moved
         {
             add
             {
-                moved += value; if (timer == null) { timer = new DispatcherTimer(DispatcherPriority.Input) { Interval = TimeSpan.FromMilliseconds(50) }; timer.Tick += delegate { Tick(); }; }
-                timer.Start();
+                if (value == null) return;
+                moved += value; listeners = moved.GetInvocationList();
+                if (timer != null) return;
+                // WM_TIMER uses the same UI thread without queuing a new WPF operation on each tick.
+                timer = new Timer { Interval = 50 }; timer.Tick += Tick; timer.Start();
             }
-            remove { moved -= value; if (moved == null && timer != null) timer.Stop(); }
+            remove
+            {
+                moved -= value; listeners = moved == null ? null : moved.GetInvocationList();
+                if (listeners == null && timer != null) { timer.Dispose(); timer = null; }
+            }
         }
-        static void Tick()
+        static void Tick(object sender, EventArgs args)
         {
-            POINT p; if (moved == null || !Native.GetCursorPos(out p)) return; // refused on the lock screen
-            foreach (Action<POINT> a in moved.GetInvocationList()) try { a(p); } catch (Exception e) { Log.Error("pointer", e); }
+            POINT p; if (listeners == null || !Native.GetCursorPos(out p)) return; // refused on the lock screen
+            foreach (Action<POINT> a in listeners) try { a(p); } catch (Exception e) { Log.Error("pointer", e); }
         }
     }
 
@@ -81,7 +88,7 @@ namespace MacShell
                     MissionModule.Toggle(new HashSet<IntPtr>(all.Where(w => f.Aumid != null || w.Aumid != null ? f.Aumid == w.Aumid : f.ExePath != null ? f.ExePath == w.ExePath : f.Pid == w.Pid).Select(w => w.Handle))); break;
                 case "desktop": MenuBarModule.WinKey(0x44); break;
                 case "notes": if (Features.Active("notes")) NotesModule.Toggle(m); else MenuBarModule.WinKey(0x4E); break;
-                case "pad": if (Features.Active("pad")) LaunchpadModule.Toggle(); else StartModule.Windows_(); break;
+                case "pad": if (Features.Active("start")) StartModule.Toggle(); else StartModule.Windows_(); break;
                 case "spot": if (Features.Active("spot")) SpotlightModule.Toggle(); else MenuBarModule.WinKey(0x53); break;
                 case "lock": LockWorkStation(); break;
             }

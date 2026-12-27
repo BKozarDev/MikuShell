@@ -317,24 +317,31 @@ namespace MacShell
         // Another program can silently set the work area back to the full screen, and Explorer then ignores a repeated
         // Reserve. Trims the area to our bars again, for this session only, more slowly if it keeps happening.
         // Called about once a second; does nothing while the reservations hold.
-        internal static void Guard()
+        internal static void Guard(List<MonitorInfo> monitors)
         {
             var lost = new List<RECT>();
-            foreach (var m in MonitorInfo.All())
+            foreach (var m in monitors)
             {
                 // Only Explorer can undo the reservation on release, so retry registration before correcting the work area.
                 bool added = false;
                 foreach (var b in pending.ToArray()) if (b.monitor == m.Handle) { b.Reserve(m, b.wanted); added |= b.registered; }
                 if (added) continue; // the work area has just changed
-                RECT w = m.Work; bool bad = false;
+                RECT w = m.Work; bool bad = false; int bottom = 0;
                 foreach (var b in live)
                 {
                     if (b.monitor != m.Handle) continue;
                     if (b.edge == Top && w.Top < b.granted.Bottom) { w.Top = b.granted.Bottom; bad = true; }
                     if (b.edge == Left && w.Left < b.granted.Right) { w.Left = b.granted.Right; bad = true; }
                     if (b.edge == Right && w.Right > b.granted.Left) { w.Right = b.granted.Left; bad = true; }
-                    if (b.edge == Bottom && w.Bottom > b.granted.Top) { w.Bottom = b.granted.Top; bad = true; }
+                    if (b.edge == Bottom)
+                    {
+                        bottom += b.granted.Height;
+                        if (w.Bottom > b.granted.Top) { w.Bottom = b.granted.Top; bad = true; }
+                    }
                 }
+                // The granted rectangle can itself be shifted up by Explorer. Compare heights,
+                // not the position of the Dock's transparent window (which also holds tooltips).
+                if (m.Primary) Taskbar.CheckSpace(m, bottom);
                 if (bad && w.Height > 200 && w.Width > 200) lost.Add(w);
             }
             if (lost.Count == 0) { due = DateTime.MaxValue; return; }
@@ -357,6 +364,7 @@ namespace MacShell
     {
         public static event Action ForegroundChanged;
         public static event Action WindowsChanged;      // windows opened/closed/renamed; coalesced
+        internal static event Action WindowLayoutChanged; // excludes changes to the title alone
         public static event Action DisplaysChanged;     // monitors changed; coalesced, rebuild your windows
         public static event Action ExplorerRestarted;
         public static event Action FullscreenChanged;   // re-check IsFullscreen(monitor)
@@ -365,7 +373,10 @@ namespace MacShell
         public static IntPtr Foreground { get; private set; }   // last foreground window that is not ours
         public static IntPtr Behind { get; private set; }       // the last one that is not a panel of Windows either (Start, search)
         static Native.WinEventProc proc; static readonly List<IntPtr> hooks = new List<IntPtr>();
-        static DispatcherTimer coalesce, slow, display; static HwndSource sink; static uint taskbarCreated;
+        static DispatcherTimer coalesce, slow, display; static HwndSource sink; static uint taskbarCreated; static bool layoutChanged;
+        // Many background programs create and immediately destroy hidden helper windows.
+        // Only suppress a destruction if we observed the matching hidden creation.
+        static readonly HashSet<IntPtr> unseen = new HashSet<IntPtr>();
         static HashSet<string> full = new HashSet<string>();
         static readonly uint myPid = (uint)System.Diagnostics.Process.GetCurrentProcess().Id;
 
@@ -377,8 +388,18 @@ namespace MacShell
             Hook(0x8000, 0x8003);  // OBJECT_CREATE..HIDE
             Hook(0x800C, 0x800C);  // NAMECHANGE
             Hook(0x8017, 0x8018);  // CLOAKED..UNCLOAKED
-            coalesce = Timer(150, delegate { coalesce.Stop(); Recheck(); Raise(WindowsChanged); CheckFullscreen(); });
-            slow = Timer(1000, delegate { Recheck(); CheckFullscreen(); if (display == null || !display.IsEnabled) AppBar.Guard(); }); slow.Start();
+            coalesce = Timer(150, delegate
+            {
+                coalesce.Stop(); bool layout = layoutChanged; layoutChanged = false;
+                Recheck(); Raise(WindowsChanged);
+                if (layout) { Raise(WindowLayoutChanged); CheckFullscreen(); }
+            });
+            slow = Timer(1000, delegate
+            {
+                Recheck(); var monitors = MonitorInfo.All();
+                if (display == null || !display.IsEnabled) AppBar.Guard(monitors);
+                CheckFullscreen(monitors);
+            }); slow.Start();
             display = Timer(700, delegate { display.Stop(); Raise(DisplaysChanged); CheckFullscreen(); });
             taskbarCreated = Native.RegisterWindowMessage("TaskbarCreated");
             // A hidden top-level window: message-only windows do not get broadcasts.
@@ -390,7 +411,7 @@ namespace MacShell
         {
             foreach (IntPtr h in hooks) Native.UnhookWinEvent(h); hooks.Clear();
             if (coalesce != null) { coalesce.Stop(); slow.Stop(); display.Stop(); sink.Dispose(); coalesce = null; }
-            full.Clear(); Foreground = IntPtr.Zero;
+            full.Clear(); unseen.Clear(); layoutChanged = false; Foreground = IntPtr.Zero;
         }
         static DispatcherTimer Timer(int ms, EventHandler h) { var t = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(ms) }; t.Tick += h; return t; }
         // WINEVENT_OUTOFCONTEXT | SKIPOWNPROCESS: events are delivered to us, nothing is loaded elsewhere.
@@ -409,8 +430,16 @@ namespace MacShell
         }
         static void OnEvent(IntPtr hook, uint ev, IntPtr hwnd, int obj, int child, uint thread, uint time)
         {
-            if (ev == 3) { Update(hwnd); CheckFullscreen(); return; }
+            if (ev == 3) { unseen.Remove(hwnd); Update(hwnd); CheckFullscreen(); return; }
             if (ev >= 0x8000 && (obj != 0 || child != 0 || hwnd == IntPtr.Zero)) return;
+            if (ev == 0x8000 && !Native.IsWindowVisible(hwnd))
+            {
+                if (unseen.Count >= 1024) unseen.Clear(); // missed events can only cost an extra refresh
+                unseen.Add(hwnd); return;
+            }
+            if (ev == 0x800C && !Native.IsWindowVisible(hwnd)) return;
+            if (unseen.Remove(hwnd) && ev == 0x8001) return;
+            if (ev != 0x800C) layoutChanged = true;
             if (coalesce != null && !coalesce.IsEnabled) coalesce.Start();
         }
         // The foreground event can arrive early or not at all (restoring a minimised window).
@@ -421,11 +450,11 @@ namespace MacShell
             if (h == IntPtr.Zero || pid == myPid) return;
             Foreground = h; if (Native.Class(h) != "Windows.UI.Core.CoreWindow") Behind = h; Raise(ForegroundChanged);
         }
-        static void CheckFullscreen()
+        static void CheckFullscreen(List<MonitorInfo> monitors = null)
         {
             var now = new HashSet<string>();
             IntPtr f = Native.GetForegroundWindow(); uint pid; Native.GetWindowThreadProcessId(f, out pid);
-            var mons = MonitorInfo.All();
+            var mons = monitors ?? MonitorInfo.All();
             mons.RemoveAll(m => { if (!Covers(f, pid, m)) return false; now.Add(m.Device); return true; });
             // Check the first app on each remaining monitor in one pass, without opening processes or asking for shell properties.
             if (mons.Count != 0) Native.EnumWindows(delegate (IntPtr h, IntPtr l)
@@ -567,6 +596,53 @@ namespace MacShell
         }
         // Zero is a valid preference, but also what we get when Explorer is missing.
         static bool Ready(APPBARDATA d) { return d.hWnd != IntPtr.Zero && Native.SHAppBarMessage(5, ref d) != IntPtr.Zero && d.hWnd == Native.TrayWindow(); }
+
+        // Explorer can turn auto-hide off while its windows remain invisible. The usual
+        // visibility check then succeeds, but a second taskbar still takes up screen space.
+        internal sealed class SpaceWatch
+        {
+            internal int Extra { get; private set; }
+            int? last;
+            internal bool Due(MonitorInfo monitor, int reserved, int tick)
+            {
+                int extra = monitor.Bounds.Bottom - monitor.Work.Bottom - reserved;
+                // Wait for two matching work areas after a resize. Don't poll Explorer
+                // continuously if the extra space belongs to another program.
+                if (extra != Extra) { Extra = extra; return false; }
+                if (extra <= 0 || (last.HasValue && unchecked((uint)(tick - last.Value)) < 30000)) return false;
+                last = tick; return true;
+            }
+            internal bool NeedsAutoHide(int extra, uint edge, int height, long state)
+            {
+                return Extra == extra && edge == AppBar.Bottom && height > 0 && extra >= height && (state == 0 || state == 2);
+            }
+        }
+        static SpaceWatch space;
+        internal static void CheckSpace(MonitorInfo monitor, int reserved)
+        {
+            var watch = space;
+            if (watch != null && watch.Due(monitor, reserved, Environment.TickCount)) CheckHidden(watch, watch.Extra);
+        }
+        static async void CheckHidden(SpaceWatch watch, int extra)
+        {
+            try
+            {
+                var d = Data(); IntPtr h = d.hWnd; RECT rect;
+                if (h == IntPtr.Zero || Native.IsWindowVisible(h) || !Native.GetWindowRect(h, out rect) || extra < rect.Height) return;
+                // Shell messages can wait on Explorer. Only change the state on the UI
+                // thread, after confirming that the same Dock still manages this taskbar.
+                long state = await System.Threading.Tasks.Task.Run(delegate
+                {
+                    if (Native.SHAppBarMessage(5, ref d) == IntPtr.Zero) return -1L;
+                    var query = d;
+                    return Native.SHAppBarMessage(4, ref query).ToInt64();
+                });
+                if (space != watch || !watch.NeedsAutoHide(extra, d.uEdge, d.rc.Height, state) ||
+                    h != Native.TrayWindow() || Native.IsWindowVisible(h) || !Lost) return;
+                SetState(1); // keep the original preference saved by Hide for Restore
+            }
+            catch (Exception e) { Log.Error("taskbar space", e); }
+        }
         public static void Hide()
         {
             var d = Data(); if (!Ready(d)) throw new TimeoutException();
@@ -576,10 +652,19 @@ namespace MacShell
                 if (s < 0 || s > 3 || !Ready(d)) throw new TimeoutException();
                 Exchange.Write(StateFile, s.ToString(), false);
             }
-            shown = null; active = true; SetState(1); // auto-hide, so it stops reserving space
-            Apply();
-            if (timer == null) { timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) }; timer.Tick += delegate { if (!peek) Apply(); }; Shell.ExplorerRestarted += delegate { if (active) { SetState(1); if (!peek) Apply(); } }; }
+            shown = null; active = true; Conceal();
+            if (timer == null)
+            {
+                timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
+                timer.Tick += delegate { if (!peek) Apply(); };
+                Shell.ExplorerRestarted += delegate { if (active && !peek) Conceal(); };
+            }
             timer.Start();
+        }
+        static void Conceal()
+        {
+            space = new SpaceWatch(); // invalidate any pending reply from the previous session
+            SetState(1); Apply();
         }
         public static event Action PeekChanged;
         public static bool Managed { get { return active; } }       // hidden by us at the moment
@@ -597,8 +682,8 @@ namespace MacShell
         {
             if (!active) return; // the taskbar is not ours to hide
             peek = !peek;
-            if (peek) { SetState(0); foreach (IntPtr h in Bars()) Native.ShowWindowAsync(h, Native.SW_SHOWNA); }
-            else { SetState(1); Apply(); }
+            if (peek) { space = null; SetState(0); foreach (IntPtr h in Bars()) Native.ShowWindowAsync(h, Native.SW_SHOWNA); }
+            else Conceal();
             if (PeekChanged != null) PeekChanged();
         }
         public static bool Lost { get { return File.Exists(StateFile); } }
@@ -606,7 +691,7 @@ namespace MacShell
         // The saved state is deleted only after Explorer confirms it, so a later try can finish the job.
         public static bool Restore(int wait, Func<bool> stop = null)
         {
-            active = peek = false; if (timer != null) timer.Stop();
+            active = peek = false; space = null; if (timer != null) timer.Stop();
             for (int t = 0; ; t += 250)
             {
                 if (stop != null && stop()) return false;

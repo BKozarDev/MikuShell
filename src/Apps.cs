@@ -175,7 +175,34 @@ namespace MacShell
         }
 
         // ---------------------------------------------------------------- finding and starting
-        public static List<AppEntry> Find(string query, int max) { var q = new AppText.Query(query); return All.Select(a => new { a, s = q.Score(a) }).Where(x => x.s < 100).OrderBy(x => x.s).ThenBy(x => x.a.Name.Length).Take(max).Select(x => x.a).ToList(); }
+        struct Match : IComparable<Match>
+        {
+            public double Score;
+            public int Order;
+            public AppEntry App;
+            public int CompareTo(Match other)
+            {
+                int c = Score.CompareTo(other.Score);
+                if (c == 0) c = App.Name.Length.CompareTo(other.App.Name.Length);
+                return c != 0 ? c : Order.CompareTo(other.Order);
+            }
+        }
+        public static List<AppEntry> Find(string query, int max) { return Results(new AppText.Query(query), max); }
+        internal static List<AppEntry> Results(AppText.Query query, int max)
+        {
+            // Only matches need a rank. Preserve the original name order even when scores tie.
+            var found = new List<Match>();
+            for (int i = 0; i < All.Count; ++i)
+            {
+                var app = All[i]; double score = query.Score(app);
+                if (score < 100) found.Add(new Match { Score = score, Order = i, App = app });
+            }
+            found.Sort();
+            int count = Math.Max(0, Math.Min(found.Count, max));
+            var results = new List<AppEntry>(count);
+            for (int i = 0; i < count; i++) results.Add(found[i].App);
+            return results;
+        }
 
         // Starts it on its own thread, because Windows can take seconds. Call while we still have the focus: it is passed on.
         public static void Launch(AppEntry a) { Do(a.Name, delegate { Native.Open(a.Shell, null, null); }); }
@@ -231,14 +258,27 @@ namespace MacShell
 
         public class Query
         {
-            readonly string q, swapped; readonly string[] words, swappedWords; readonly string sound; readonly List<string> alias, swappedAlias;
+            readonly string q, swapped; readonly string[] words, swappedWords; readonly string sound, soundWord; readonly List<string> alias, swappedAlias;
             public Query(string s)
             {
                 q = Norm(s); words = Split(q); swapped = Norm(Swap((s ?? "").Trim())); swappedWords = Split(swapped); sound = q.Length >= 2 ? Sound(q) : "";
+                soundWord = sound.Length >= 3 ? " " + sound : null;
                 alias = Means(q); swappedAlias = swapped == q ? new List<string>() : Means(swapped);
             }
             static List<string> Means(string s) { var l = new List<string>(); if (s.Length >= 3) for (int i = 0; i < Same.GetLength(0); i++) for (int j = 0; j < 2; j++) if (Same[i, j].StartsWith(s, StringComparison.Ordinal)) l.Add(Same[i, 1 - j]); return l; }
-            static bool Begins(List<string> l, string norm, string[] list, string[] extra) { return l.Any(w => norm.StartsWith(w, StringComparison.Ordinal) || list.Any(x => x.StartsWith(w, StringComparison.Ordinal)) || (extra != null && extra.Contains(w)) || (w.IndexOf(' ') > 0 && norm.Contains(w))); }
+            // These loops run for every entry and often twice (the alternate keyboard layout).
+            static bool Prefix(string[] list, string word)
+            {
+                foreach (string value in list) if (value.StartsWith(word, StringComparison.Ordinal)) return true;
+                return false;
+            }
+            static bool Begins(List<string> aliases, string norm, string[] list, string[] extra)
+            {
+                foreach (string w in aliases)
+                    if (norm.StartsWith(w, StringComparison.Ordinal) || Prefix(list, w) ||
+                        (extra != null && Array.IndexOf(extra, w) >= 0) || (w.IndexOf(' ') > 0 && norm.Contains(w))) return true;
+                return false;
+            }
             // The lower the better; 100 and more: no match.
             public double Score(AppEntry a) { return Score(a.Norm, a.Words, a.Sound, a.Initials, a.Extra); }
             public double Score(string norm, string[] list, string heard, string initials, string[] extra)
@@ -246,7 +286,7 @@ namespace MacShell
                 if (q.Length == 0) return 100;
                 double s = Direct(q, words, norm, list, initials, extra); if (s < 100) return s;
                 if (Begins(alias, norm, list, extra)) return 5;
-                if (sound.Length >= 2 && heard != null && (heard.StartsWith(sound, StringComparison.Ordinal) || (sound.Length >= 3 && heard.Contains(" " + sound)))) return 6;
+                if (sound.Length >= 2 && heard != null && (heard.StartsWith(sound, StringComparison.Ordinal) || (soundWord != null && heard.Contains(soundWord)))) return 6;
                 // Typed in the wrong keyboard layout. Only beginnings of words: short pieces would match by chance.
                 if (swapped.Length >= 2 && swapped != q) { s = Direct(swapped, swappedWords, norm, list, null, extra); if (s <= 3.4) return 10 + s; if (Begins(swappedAlias, norm, list, extra)) return 15; }
                 return 100;
@@ -254,9 +294,11 @@ namespace MacShell
             static double Direct(string q, string[] words, string norm, string[] list, string initials, string[] extra)
             {
                 if (norm == q) return 0; if (norm.StartsWith(q, StringComparison.Ordinal)) return 1; if (words.Length == 0) return norm.Contains(q) ? 4 : 100;
-                if (words.All(w => list.Any(x => x.StartsWith(w, StringComparison.Ordinal)))) return 2;
+                bool all = true;
+                foreach (var word in words) if (!Prefix(list, word)) { all = false; break; }
+                if (all) return 2;
                 if (initials != null && q.Length >= 2 && initials.StartsWith(q, StringComparison.Ordinal)) return 3;
-                if (q.Length >= 2 && extra != null && extra.Any(x => x.StartsWith(q, StringComparison.Ordinal))) return 3.4;
+                if (q.Length >= 2 && extra != null && Prefix(extra, q)) return 3.4;
                 return q.Length >= 2 && norm.Contains(q) ? 4 : 100;
             }
         }

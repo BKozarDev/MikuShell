@@ -24,19 +24,19 @@ namespace MacShell
                 catch (FileNotFoundException) { if (i >= 8 || !(File.Exists(f + ".bak") || File.Exists(f + ".tmp"))) return null; System.Threading.Thread.Sleep(20); } // it is being replaced
                 catch (IOException) { if (i >= 12) throw; System.Threading.Thread.Sleep(20); }
         }
-        public static void Write(string f, string text, bool backup)
+        public static void Write(string f, string text, bool backup, bool durable = true)
         {
             string t = f + ".tmp";
             for (int i = 0; ; i++)
-                try { using (var s = new FileStream(t, FileMode.Create, FileAccess.Write)) { var b = new UTF8Encoding(false).GetBytes(text); s.Write(b, 0, b.Length); s.Flush(true); } if (File.Exists(f)) File.Replace(t, f, backup ? f + ".bak" : null); else File.Move(t, f); return; }
+                try { using (var s = new FileStream(t, FileMode.Create, FileAccess.Write)) { var b = new UTF8Encoding(false).GetBytes(text); s.Write(b, 0, b.Length); if (durable) s.Flush(true); } if (File.Exists(f)) File.Replace(t, f, backup ? f + ".bak" : null); else File.Move(t, f); return; }
                 catch (IOException) { if (i >= 12) throw; System.Threading.Thread.Sleep(20); }
         }
     }
 
     public class Config
     {
-        public static readonly string[] Ids = { "bar", "dock", "tray", "mini", "wins", "gaps", "notes", "icons", "cc", "spot", "pad", "start", "mission", "switch", "spaces", "stage", "hide", "hot", "spotify", "discord", "telegram", "look", "cursors" }; // in the order of starting
-        static readonly HashSet<string> Quiet = new HashSet<string> { "hide", "stage", "spotify", "discord", "telegram" }; // off until the user chooses them, as on a Mac
+        public static readonly string[] Ids = { "bar", "dock", "tray", "batteries", "mini", "wins", "gaps", "notes", "icons", "cc", "spot", "start", "startFull", "barOnWin", "shot", "record", "captureWindow", "mission", "switch", "spaces", "stage", "hide", "hot", "spotify", "discord", "telegram", "look", "cursors" }; // in the order of starting
+        static readonly HashSet<string> Quiet = new HashSet<string> { "hide", "stage", "spotify", "discord", "telegram", "captureWindow" }; // off until the user chooses them, as on a Mac
         public static readonly string[] Acts = { "none", "mission", "app", "desktop", "notes", "pad", "spot", "lock" }; // what a hot corner can do
         public static string Only;                                  // --only: tests, settings.json is not used
         readonly Dictionary<string, bool> on = new Dictionary<string, bool>();
@@ -45,7 +45,9 @@ namespace MacShell
         public string Colours = "dark";                             // dark, light or auto: as Windows
         public string[] Corners = { "mission", "none", "pad", "desktop" }; // top left, top right, bottom left, bottom right
         public string DiscordId = "";                               // the user's own application at Discord; not a secret
-        internal string Values { get { return DiscordId + " " + DiscordIcon + " " + DockSize + " " + Colours + " " + string.Join(",", Corners) + " " + TrayText + " " + string.Join(",", TelegramCount); } }
+        internal string Values { get { return Engine + " " + DiscordId + " " + DiscordIcon + " " + DockSize + " " + Colours + " " + string.Join(",", Corners) + " " + TrayText + " " + PowerKey + " " + TelegramNotes + " " + string.Join(",", TelegramCount); } }
+        public readonly HashSet<string> HiddenPower = new HashSet<string>();
+        internal string PowerKey { get { return string.Join(",", HiddenPower.OrderBy(id => id, StringComparer.Ordinal)); } }
         // Icons of programs in the bar that the user has moved himself, by TrayIcon.Name: beside the clock or behind the arrow. The rest are where Windows has them.
         public readonly Dictionary<string, bool> Tray = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
         string TrayText { get { return string.Join(";", Tray.OrderBy(p => p.Key, StringComparer.OrdinalIgnoreCase).Select(p => Uri.EscapeDataString(p.Key).Replace("'", "%27") + "=" + (p.Value ? "1" : "0"))); } }
@@ -59,16 +61,23 @@ namespace MacShell
         public bool On(string id) { bool v; return on.TryGetValue(id, out v) ? v : !Quiet.Contains(id); }
         public void Set(string id, bool v) { on[id] = v; }
 
-        // One function can need another. Any of the listed ones will do.
+        // One function can need another. Most need any one of the listed functions.
         public static string[] Needs(string id)
         {
             if (Only != null) return new string[0]; // a test starts exactly what it names
-            return id == "mini" || id == "hide" || id == "spotify" || id == "discord" || id == "telegram" ? new[] { "dock" } : id == "spaces" ? new[] { "mission" } : id == "cc" || id == "spot" || id == "tray" ? new[] { "bar" } : id == "pad" || id == "mission" ? new[] { "dock", "bar" }
-                : id == "icons" ? new[] { "dock", "pad", "spot", "start", "switch" } : new string[0];
+            if (id == "barOnWin") return new[] { "bar", "start" };
+            if (id == "captureWindow") return new[] { "shot", "record" };
+            return id == "mini" || id == "hide" || id == "spotify" || id == "discord" || id == "telegram" ? new[] { "dock" } : id == "spaces" ? new[] { "mission" } : id == "cc" || id == "spot" || id == "tray" || id == "batteries" ? new[] { "bar" } : id == "startFull" ? new[] { "start" } : id == "mission" ? new[] { "dock", "bar" }
+                : id == "icons" ? new[] { "dock", "spot", "start", "switch" } : new string[0];
         }
         // On, and what it needs is on too.
         public bool Wanted(string id) { return On(id) && Allowed(id); }
-        public bool Allowed(string id) { var n = Needs(id); return n.Length == 0 || n.Any(Wanted); }
+        public bool Allowed(string id) { return RequirementsMet(id, Wanted); }
+        internal static bool RequirementsMet(string id, Func<string, bool> active)
+        {
+            var n = Needs(id);
+            return n.Length == 0 || (id == "barOnWin" ? n.All(active) : n.Any(active));
+        }
 
         public static Config Load()
         {
@@ -76,7 +85,9 @@ namespace MacShell
             {
                 var c = new Config();
                 try { string s = Exchange.Read(FileName); if (s != null && !c.Parse(s)) c = new Config(); } catch (Exception e) { Log.Error("settings", e); } // sizes and colours only
-                var l = Only.Split(','); foreach (string i in Ids) c.on[i] = Array.IndexOf(l, i) >= 0; return c;
+                var l = Only.Split(','); foreach (string i in Ids) c.on[i] = Array.IndexOf(l, i) >= 0;
+                if (l.Contains("pad")) c.on["start"] = c.on["startFull"] = true;
+                return c;
             }
             foreach (string f in new[] { FileName, FileName + ".bak" })
             {
@@ -92,25 +103,41 @@ namespace MacShell
             catch (ArgumentException) { return false; } catch (InvalidOperationException) { return false; }
             // Our settings are one flat object. The serializer also accepts unquoted or repeated keys.
             if (data == null || s.IndexOf('\'') >= 0 || Regex.Matches(s, @"""[a-zA-Z0-9]+""\s*:").Count != data.Count) return false;
+            bool? legacyPad = null;
             foreach (var p in data)
             {
                 string k = p.Key, v = p.Value as string;
                 if (Ids.Contains(k)) { if (!(p.Value is bool)) return false; on[k] = (bool)p.Value; }
+                else if (k == "pad" && p.Value is bool) legacyPad = (bool)p.Value;
                 else if (k == "menu" && p.Value is bool) Menu = (bool)p.Value;
                 else if (k == "engine" && (v == "google" || v == "yandex")) Engine = v;
                 else if (k == "theme" && (v == "dark" || v == "light" || v == "auto")) Colours = v;
                 else if (k == "dockSize" && p.Value is int n && n >= 50 && n <= 150) DockSize = n;
                 else if (k == "discordId" && v != null && (v == "" || Regex.IsMatch(v, @"\A[0-9]{15,22}\z"))) DiscordId = v;
                 else if (k == "corners" && v != null) { var a = v.Split(','); if (a.Length != 4 || !a.All(x => Acts.Contains(x))) return false; Corners = a; }
+                else if (k == "hiddenPower" && v != null) HiddenPower.UnionWith(v.Split(',').Where(id => Regex.IsMatch(id, @"\A[a-zA-Z0-9_-]{1,40}\z")));
                 else if (k == "trayIcons" && v != null) foreach (var a in v.Split(';').Select(x => x.Split('=')).Where(x => x.Length == 2 && x[0] != "" && (x[1] == "0" || x[1] == "1"))) Tray[Uri.UnescapeDataString(a[0])] = a[1] == "1";
                 else if (k == "discordIcon" && p.Value is bool) DiscordIcon = (bool)p.Value;
                 else if (k == "telegramCount" && v != null) TelegramCount = Counted.Where(x => v.Split(',').Contains(x)).ToArray();
                 else if (k == "telegramNotes" && p.Value is bool) TelegramNotes = (bool)p.Value;
                 // Anything else is from a newer version, which may have been put back: no reason to lose all the rest.
             }
-            if (on.Count > 0 && !on.ContainsKey("hot") && !Ids.Any(i => on.ContainsKey(i) && on[i])) on["hot"] = on["spaces"] = false; // from an earlier version with everything off: so it stays
-            if (on.Count > 0 && !on.ContainsKey("start") && !Ids.Any(i => on.ContainsKey(i) && on[i])) on["start"] = false;
-            if (on.Count > 0 && !on.ContainsKey("switch") && !Ids.Any(i => on.ContainsKey(i) && on[i])) on["switch"] = false;
+            // Before 1.3, pad and start owned different windows. Keep either entry point
+            // enabled as one menu. A Win-only installation keeps the compact view.
+            if (!on.ContainsKey("startFull") && legacyPad.HasValue)
+            {
+                on["startFull"] = legacyPad.Value;
+                if (legacyPad.Value) on["start"] = true;
+            }
+            // Upgrading a disabled shell must not claim any new shortcuts.
+            if (on.Count > 0 && !on.Keys.Any(i => i != "batteries" && i != "startFull" && i != "barOnWin" && i != "captureWindow" && Wanted(i)))
+            {
+                if (!on.ContainsKey("hot")) on["hot"] = on["spaces"] = false;
+                if (!on.ContainsKey("start")) on["start"] = false;
+                if (!on.ContainsKey("switch")) on["switch"] = false;
+                if (!on.ContainsKey("shot")) on["shot"] = false;
+                if (!on.ContainsKey("record")) on["record"] = false;
+            }
             return on.Count > 0;
         }
         // The settings window and the shell are two processes; one waits for the other.
@@ -127,6 +154,9 @@ namespace MacShell
         {
             if (Only != null) return; if (!Menu) Menu = Load().Menu; // the main process may have set it meanwhile
             var s = new StringBuilder("{\r\n"); foreach (string i in Ids) s.Append("  \"" + i + "\": " + (On(i) ? "true" : "false") + ",\r\n");
+            // Preserve a sensible Dock choice when an earlier build reads a 1.3 settings file.
+            s.Append("  \"pad\": " + (Wanted("startFull") ? "true" : "false") + ",\r\n");
+            if (HiddenPower.Count > 0) s.Append("  \"hiddenPower\": \"" + PowerKey + "\",\r\n");
             if (Menu) s.Append("  \"menu\": true,\r\n"); if (!TelegramNotes) s.Append("  \"telegramNotes\": false,\r\n"); if (!TelegramCount.SequenceEqual(new[] { "private", "groups" })) s.Append("  \"telegramCount\": \"" + string.Join(",", TelegramCount) + "\",\r\n"); if (!DiscordIcon) s.Append("  \"discordIcon\": false,\r\n"); if (Tray.Count > 0) s.Append("  \"trayIcons\": \"" + TrayText + "\",\r\n"); if (DiscordId != "") s.Append("  \"discordId\": \"" + DiscordId + "\",\r\n"); s.Append("  \"dockSize\": " + DockSize + ",\r\n  \"theme\": \"" + Colours + "\",\r\n  \"corners\": \"" + string.Join(",", Corners) + "\",\r\n"); s.Append("  \"engine\": \"" + Engine + "\"\r\n}\r\n");
             Exchange.Write(FileName, s.ToString(), true);
         }
@@ -165,8 +195,9 @@ namespace MacShell
                 case "gaps": return new GapsModule();
                 case "notes": return new NotesModule();
                 case "spot": return new SpotlightModule();
-                case "pad": return new LaunchpadModule();
                 case "start": return new StartModule();
+                case "shot": return new MonitorCapture(false);
+                case "record": return new MonitorCapture(true);
                 case "mission": return new MissionModule();
                 case "switch": return new SwitchModule();
                 case "look": return new QuickLookModule();
@@ -175,7 +206,7 @@ namespace MacShell
                 case "spotify": return new SpotifyModule();
                 case "discord": return new DiscordModule();
                 case "telegram": return new TelegramModule();
-                default: return null;                               // icons, cc, hide, spaces, cursors: no module of their own
+                default: return null;                               // display preferences and dependent switches have no module of their own
             }
         }
 
@@ -204,11 +235,11 @@ namespace MacShell
             finally { applying = false; busy = null; if (!stopped) Publish(); }
         }
         // Wanted, and nothing it depends on has failed.
-        static bool Good(string id) { var n = Config.Needs(id); return Config.On(id) && !errors.ContainsKey(id) && (n.Length == 0 || n.Any(Good)); }
+        static bool Good(string id) { return Config.On(id) && !errors.ContainsKey(id) && Config.RequirementsMet(id, Good); }
         static HashSet<string> told = new HashSet<string>(); static string toldValues; // what Changed was last raised for
         static void Refresh()
         {
-            var now = new HashSet<string>(modules.Keys); foreach (string i in new[] { "icons", "cc", "hide", "spaces" }) if (Good(i)) now.Add(i);
+            var now = new HashSet<string>(modules.Keys); foreach (string i in new[] { "icons", "cc", "batteries", "hide", "spaces", "startFull", "barOnWin", "captureWindow" }) if (Good(i)) now.Add(i);
             string v = Config.Values + Theme.Light; bool changed = !now.SetEquals(told) || v != toldValues; toldValues = v; active = now; told = now; // not compared with active: Off has taken the function out of it already
             Publish(); if (!changed || Changed == null) return;
             foreach (Action a in Changed.GetInvocationList()) try { a(); } catch (Exception e) { Log.Error("features", e); }
@@ -272,6 +303,7 @@ namespace MacShell
         }
 
         // For the settings window: "id on", "id off", "id busy" or "id error text", one per line.
+        static string published;
         static void Publish()
         {
             if (Config.Only != null) return;
@@ -281,7 +313,10 @@ namespace MacShell
                 string e; bool on = id == "cursors" ? Config.On(id) : active.Contains(id);
                 s.AppendLine(id + " " + (errors.TryGetValue(id, out e) ? "error " + e.Replace('\r', ' ').Replace('\n', ' ') : busy == id ? "busy" : on ? "on" : "off"));
             }
-            try { Exchange.Write(StateFile, s.ToString(), false); }
+            // Ephemeral UI state: replace atomically, but don't force dozens of disk flushes during startup.
+            string text = s.ToString();
+            if (text == published && File.Exists(StateFile)) return;
+            try { Exchange.Write(StateFile, text, false, durable: false); published = text; }
             catch (Exception e) { Log.Error("state", e); }
         }
 

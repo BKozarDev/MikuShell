@@ -28,8 +28,12 @@ namespace MacShell
 
         // ---------------------------------------------------------------- for the other modules, UI thread only
         public static bool IsOpen { get { return current != null && current.window != null && current.window.IsOpen; } }
-        public static void Toggle() { var m = current; if (m != null) m.Guard(m.ToggleNow); }
-        public static void Dismiss() { var m = current; if (m != null && m.window != null) m.Guard(delegate { m.window.Close(false); }); }
+        internal static bool Hosted { get { return IsOpen && current.window.Hosted; } }
+        internal static bool HostedOn(MonitorInfo m) { return Hosted && current.window.Monitor.Device == m.Device; }
+        internal static bool OwnsInput(IntPtr h) { return Hosted && (current.window.Handle == h || current.window.Plate == h); }
+        public static void Toggle() { Toggle(null); }
+        internal static void Toggle(MonitorInfo bar) { var m = current; if (m != null) m.Guard(delegate { m.ToggleNow(bar); }); }
+        public static void Dismiss() { var m = current; if (m != null && m.window != null) m.Guard(delegate { m.window.Close(m.window.Hosted); }); }
 
         public void Start()
         {
@@ -47,14 +51,16 @@ namespace MacShell
         void Guard(Action a) { try { a(); } catch (Exception e) { Log.Error("search", e); try { if (window != null) window.Dispose(); } catch { } window = null; } }
         void Make() { if (window == null) window = new SpotWindow(); }
         void OnFeatures() { if (window == null || window.Light == Theme.Light) return; Guard(delegate { var w = window; window = null; w.Dispose(); }); if (!prewarm.IsEnabled) prewarm.Start(); }
-        void ToggleNow()
+        void ToggleNow(MonitorInfo bar)
         {
             Make(); if (window.IsOpen) { window.Close(true); return; } if (window.JustClosed) return; // this very click has closed it
-            if (MissionModule.IsOpen) MissionModule.Toggle(); LaunchpadModule.Dismiss(); NotesModule.Dismiss(); window.Open(); AppIndex.Refresh();
+            if (MissionModule.IsOpen) MissionModule.Toggle();
+            if (!StartModule.BarOn(bar)) StartModule.Dismiss();
+            NotesModule.Dismiss(); window.Open(bar); AppIndex.Refresh();
         }
         void OnApps() { if (IsOpen) Guard(window.Again); }
         void Hide() { if (IsOpen) Guard(delegate { window.Close(false); }); }
-        void OnFullscreen() { if (IsOpen && Shell.IsFullscreen(window.Monitor)) Hide(); }
+        void OnFullscreen() { if (IsOpen && !window.Hosted && Shell.IsFullscreen(window.Monitor)) Hide(); }
     }
 
     // One line of the results.
@@ -68,9 +74,10 @@ namespace MacShell
     {
         const double Wide = 680, Field = 58, Radius = Theme.PanelRadius, Pad = 44, ListMax = 470; // Pad: room for the shadow
         readonly Window win; readonly IntPtr hwnd; readonly SpotPlate plate; readonly DockGlass glass; readonly ScaleTransform zoom = new ScaleTransform(1, 1);
-        readonly TextBox box; readonly MacText hint; readonly StackPanel list = new StackPanel { Margin = new Thickness(8, 2, 8, 8) }; readonly ScrollViewer scroll; readonly Border panel, line; readonly SpotShadow shadow;
+        readonly TextBox box; readonly MacText hint; readonly SpotRows list; readonly ScrollViewer scroll; readonly Border panel, line; readonly SpotShadow shadow;
         readonly DispatcherTimer watch; readonly SpotFiles files = new SpotFiles();
         List<SpotHit> hits = new List<SpotHit>(), found = new List<SpotHit>(); int selected = -1, serial, shownAt, away, frames; bool moved, focused, hidden = true, disposed, searching, noIndex; IntPtr before; bool held, suppress; int released; double height;
+        internal bool Hosted { get; private set; }
         public bool IsOpen { get; private set; } public MonitorInfo Monitor { get; private set; }
         public bool JustClosed { get { return suppress && (held || unchecked(Environment.TickCount - released) < 250); } }
         internal static double LastOpen; readonly Stopwatch opening = new Stopwatch(); // for the tests
@@ -78,6 +85,7 @@ namespace MacShell
 
         public SpotWindow()
         {
+            list = new SpotRows(Run, i => { moved = true; Select(i, false); }) { Margin = new Thickness(8, 2, 8, 8) };
             plate = new SpotPlate(); glass = DockGlass.Create(plate.Handle);
             box = new TextBox { Background = Brushes.Transparent, BorderThickness = new Thickness(0), Foreground = Theme.Text, CaretBrush = Theme.Accent, SelectionBrush = Theme.Accent, FontFamily = Theme.Font, FontSize = 23, VerticalContentAlignment = VerticalAlignment.Center, MaxLength = 200, ContextMenu = null, Padding = new Thickness(0), FocusVisualStyle = null, IsUndoEnabled = true };
             System.Windows.Automation.AutomationProperties.SetName(box, "Поиск");
@@ -106,13 +114,15 @@ namespace MacShell
         IntPtr Proc(IntPtr h, int msg, IntPtr w, IntPtr l, ref bool handled) { if (msg == 0x10 && !disposed) { handled = true; Close(true); } return IntPtr.Zero; } // WM_CLOSE, also Alt+F4: the window is used again
 
         // ---------------------------------------------------------------- open and close
-        public void Open()
+        public void Open(MonitorInfo bar = null)
         {
-            opening.Restart(); var all = MonitorInfo.All().Where(m => !Shell.IsFullscreen(m)).ToList(); POINT p; Native.GetCursorPos(out p);
-            var mon = all.FirstOrDefault(m => p.X >= m.Bounds.Left && p.X < m.Bounds.Right && p.Y >= m.Bounds.Top && p.Y < m.Bounds.Bottom) ?? all.FirstOrDefault(m => m.Primary) ?? all.FirstOrDefault(); if (mon == null) return;
+            opening.Restart();
+            Hosted = StartModule.BarOn(bar);
+            var mon = MenuBarModule.PanelMonitor(bar, Hosted); if (mon == null) return;
             Monitor = mon; before = Native.GetForegroundWindow(); IsOpen = true; focused = moved = false; away = 0; shownAt = Environment.TickCount; suppress = false;
             MissionStage.Cloak(hwnd, true); MissionStage.Cloak(plate.Handle, true); // it would show the picture from the last time
             box.Text = ""; found.Clear(); noIndex = false; Show(new List<SpotHit>());
+            Motion.Search.Prepare(panel.Child);
             var b = mon.Bounds; double k = mon.Scale; int w = (int)Math.Ceiling((Wide + 2 * Pad) * k), h = (int)Math.Ceiling((Field + ListMax + 14 + 2 * Pad) * k), x = b.Left + (int)Math.Round((b.Width - Wide * k) / 2), y = b.Top + (int)Math.Round(b.Height * 0.2);
             if (y + h - Pad * k > b.Bottom) y = Math.Max(b.Top, b.Bottom - h + (int)(Pad * k)); origin = new POINT { X = x, Y = y };
             Native.SetWindowPos(hwnd, Native.HWND_TOPMOST, x - (int)Math.Round(Pad * k), y - (int)Math.Round(Pad * k), w, h, Native.SWP_NOACTIVATE);
@@ -122,17 +132,22 @@ namespace MacShell
             Native.SetForegroundWindow(hwnd); box.Focus(); foreach (int key in Buttons) DockNative.GetAsyncKeyState(key); // forget earlier presses
             hidden = true; frames = 0; CompositionTarget.Rendering -= Drawn; CompositionTarget.Rendering += Drawn; watch.Start(); files.Warm();
         }
-        POINT origin, rest; static readonly int[] Buttons = { 1, 2, 4 };
+        POINT origin; static readonly int[] Buttons = { 1, 2, 4 };
         void Drawn(object s, EventArgs e) { if (++frames >= 2) Reveal(); }
         void Reveal()
         {
             CompositionTarget.Rendering -= Drawn; if (!hidden || !IsOpen) return; hidden = false;
+            Motion.Search.Play(panel.Child);
             MissionStage.Cloak(plate.Handle, false); MissionStage.Cloak(hwnd, false); LastOpen = opening.Elapsed.TotalMilliseconds; Keyboard.Focus(box);
         }
         public void Close(bool giveBack)
         {
             if (!IsOpen) return; IsOpen = false; serial++; CompositionTarget.Rendering -= Drawn;
-            if (giveBack && Native.GetForegroundWindow() == hwnd && Native.IsWindow(before) && Native.IsWindowVisible(before) && !Native.IsIconic(before)) Native.SetForegroundWindow(before);
+            if (giveBack && Native.GetForegroundWindow() == hwnd)
+            {
+                if (Hosted) StartModule.ReturnFromSearch();
+                else if (Native.IsWindow(before) && Native.IsWindowVisible(before) && !Native.IsIconic(before)) Native.SetForegroundWindow(before);
+            }
             win.Hide(); Native.ShowWindow(plate.Handle, Native.SW_HIDE); box.Text = ""; found.Clear(); Show(new List<SpotHit>()); files.Rest(); if (!held) watch.Stop();
         }
         void Watch()
@@ -144,9 +159,9 @@ namespace MacShell
             if (now && !held)
             {
                 held = true; POINT p; Native.GetCursorPos(out p); double k = Monitor.Scale;
-                if (p.X < origin.X || p.Y < origin.Y || p.X >= origin.X + Wide * k || p.Y >= origin.Y + height) { suppress = true; Close(false); return; } // the bar and the Dock never take the focus, so this is the only sign
+                if (p.X < origin.X || p.Y < origin.Y || p.X >= origin.X + Wide * k || p.Y >= origin.Y + height) { suppress = true; Close(Hosted); return; } // the bar and the Dock never take the focus, so this is the only sign
             }
-            if (MissionModule.IsOpen || LaunchpadModule.IsOpen) { Close(false); return; }
+            if (MissionModule.IsOpen || (Hosted ? !StartModule.BarOn(Monitor) : StartModule.IsOpen)) { Close(false); return; }
             IntPtr f = Native.GetForegroundWindow(); if (f == hwnd) { focused = true; away = 0; return; }
             if (!focused && (f == before || f == IntPtr.Zero)) { if (unchecked(Environment.TickCount - shownAt) >= 1500) Close(false); away = 0; return; }
             if (++away >= (f == IntPtr.Zero ? 24 : 4)) Close(false);
@@ -172,7 +187,7 @@ namespace MacShell
             if (searching) files.Find(q, delegate (List<SpotHit> l, bool failed)
             {
                 if (n != serial || !IsOpen) return; searching = false; noIndex = failed; found = l; Collect(q);
-                files.Icons(l, (int)Math.Round(28 * Monitor.Scale), delegate { if (n == serial && IsOpen) foreach (var h in l) if (h.Place != null && h.Icon != null) h.Place.Child = Picture(h); });
+                files.Icons(l, (int)Math.Round(28 * Monitor.Scale), delegate { if (n == serial && IsOpen) SpotRows.Thumbnails(l); });
             });
         }
         // Programs first, unless a setting or a file is clearly nearer: the order of the groups stays the same, so nothing jumps.
@@ -186,8 +201,9 @@ namespace MacShell
                 string s = SpotCalc.Show(value);
                 l.Add(new SpotHit { Group = "Калькулятор", Key = "=", Title = s, Detail = "Enter — скопировать результат", Glyph = "\uE8EF", Colour = Color.FromRgb(0xFF, 0x9F, 0x0A), Run = delegate { try { System.Windows.Forms.Clipboard.SetDataObject(s.Replace("\u00A0", ""), true, 5, 40); } catch (ExternalException e) { Log.Write("search: the clipboard is busy " + e.ErrorCode); } } });
             }
-            foreach (var a in AppIndex.Find(q, 6)) { var x = a; l.Add(new SpotHit { Group = "Программы", Key = "a:" + a.Id, Title = a.Name, Detail = a.Note, Icon = a.Small, Glyph = "\uE71D", Colour = Color.FromRgb(0x63, 0x63, 0x66), File = a.IsFile ? a.Target : null, Run = delegate { AppIndex.Launch(x); } }); }
-            l.AddRange(SpotSettings.Find(q, 4)); if (q.Length >= 2) { foreach (var h in found) h.Auto = !searching; l.AddRange(found); } // until the answer comes these are the files of the previous text: Enter must not open them
+            var query = new AppText.Query(q);
+            foreach (var a in AppIndex.Results(query, 6)) { var x = a; l.Add(new SpotHit { Group = "Программы", Key = "a:" + a.Id, Title = a.Name, Detail = a.Note, Icon = a.Small, Glyph = "\uE71D", Colour = Color.FromRgb(0x63, 0x63, 0x66), File = a.IsFile ? a.Target : null, Run = delegate { AppIndex.Launch(x); } }); }
+            l.AddRange(SpotSettings.Find(q, 4, query)); if (q.Length >= 2) { foreach (var h in found) h.Auto = !searching; l.AddRange(found); } // until the answer comes these are the files of the previous text: Enter must not open them
             // Files that are not in the index cannot be found here; say where to change that.
             if (q.Length >= 2 && !searching && found.Count == 0 && l.All(h => h.Key != "=")) l.Add(new SpotHit { Group = "Файлы и папки", Key = "index", Title = noIndex ? "Индекс Windows не отвечает" : "В индексе Windows ничего не найдено", Detail = "Настроить индекс", Glyph = "\uE8B7", Colour = Color.FromRgb(0x63, 0x63, 0x66), Auto = false, Run = delegate { AppIndex.Do("Параметры индексирования", delegate { Native.Open("control.exe", "/name Microsoft.IndexingOptions", null); }); } });
             bool ya = Features.Config.Engine == "yandex"; string url = (ya ? "https://yandex.ru/search/?text=" : "https://www.google.com/search?q=") + Uri.EscapeDataString(q);
@@ -198,32 +214,14 @@ namespace MacShell
         internal static bool AsksFiles(string q) { double sum; return q.Length >= 2 && (!SpotCalc.Try(q, out sum) || Regex.IsMatch(q, @"^\d{1,4}([-.:/]\d{1,2}){1,2}$")); }
         void Show(List<SpotHit> l)
         {
-            string was = moved && selected >= 0 && selected < hits.Count ? hits[selected].Key : null; hits = l; list.Children.Clear(); string group = null; Native.GetCursorPos(out rest);
-            for (int i = 0; i < l.Count; i++)
-            {
-                var h = l[i]; int n = i; if (h.Group != group) { list.Children.Add(Head(h.Group, group == null)); group = h.Group; }
-                list.Children.Add(Line(h, Run));
-                h.Row.MouseMove += delegate { POINT p; Native.GetCursorPos(out p); if (p.X == rest.X && p.Y == rest.Y) return; rest = p; moved = true; Select(n, false); }; // a row can also appear under a resting mouse
-            }
-            line.Visibility = scroll.Visibility = l.Count > 0 ? Visibility.Visible : Visibility.Collapsed; int at = was == null ? -1 : l.FindIndex(h => h.Key == was); if (at < 0) moved = false;
-            selected = -1; Select(at >= 0 ? at : l.FindIndex(h => h.Auto), at >= 0); if (at < 0) scroll.ScrollToTop();
+            string was = moved && selected >= 0 && selected < hits.Count ? hits[selected].Key : null; hits = l;
+            line.Visibility = scroll.Visibility = l.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+            int at = was == null ? -1 : l.FindIndex(h => h.Key == was); if (at < 0) moved = false;
+            int next = at >= 0 ? at : l.FindIndex(h => h.Auto);
+            list.Update(l, next);
+            selected = -1; Select(next, at >= 0); if (at < 0) scroll.ScrollToTop();
         }
         internal static MacText Head(string text, bool first) { return new MacText { Text = text, FontFamily = Theme.Font, FontSize = Theme.CaptionSize, FontWeight = FontWeights.SemiBold, Foreground = Theme.SubText, Margin = new Thickness(10, first ? 6 : 10, 0, 4) }; }
-        internal static Border Line(SpotHit h, Action<SpotHit, bool> run)
-        {
-                var g = new Grid(); g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(38) }); g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto, MaxWidth = 470 }); g.ColumnDefinitions.Add(new ColumnDefinition());
-                h.Place = new Border { Width = 28, Height = 28, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center, Child = Picture(h) }; g.Children.Add(h.Place);
-                h.Name = new MacText { Text = h.Title, FontFamily = Theme.Font, FontSize = h.Key == "=" ? 19 : 14, FontWeight = h.Key == "=" ? FontWeights.SemiBold : FontWeights.Normal, Foreground = Theme.Text, VerticalAlignment = VerticalAlignment.Center, TipWhenTrimmed = true, TextTrimming = TextTrimming.CharacterEllipsis }; Grid.SetColumn(h.Name, 1); g.Children.Add(h.Name);
-                h.More = new MacText { Text = h.Detail ?? "", FontFamily = Theme.Font, FontSize = Theme.CaptionSize, Foreground = Theme.SubText, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Right, TipWhenTrimmed = true, TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(16, 1, 0, 0) }; Grid.SetColumn(h.More, 2); g.Children.Add(h.More);
-                // The breadcrumb can already be shortened before WPF measures it.
-                if (h.File != null && h.More.Text.Contains(" › … › ")) { h.More.TipWhenTrimmed = false; h.More.ToolTip = h.File; }
-                h.Row = new Border { Child = g, Height = h.Key == "=" ? 46 : 38, CornerRadius = new CornerRadius(Theme.ControlRadius), Padding = new Thickness(9, 0, 12, 0), Background = Brushes.Transparent };
-                // Each refresh makes new rows. Only the row pressed for this query may accept the release.
-                var row = h.Row; var icon = h.Place; row.MouseLeftButtonDown += delegate { if (row.CaptureMouse()) icon.Opacity = Theme.PressOpacity; }; row.LostMouseCapture += delegate { icon.Opacity = 1; };
-                row.MouseLeftButtonUp += delegate { if (!row.IsMouseCaptured) return; row.ReleaseMouseCapture(); if (row.IsVisible && row.Parent != null && new Rect(row.RenderSize).Contains(Mouse.GetPosition(row)) && row == h.Row) run(h, (Keyboard.Modifiers & ModifierKeys.Control) != 0); };
-                return row;
-        }
-        internal static void Paint(SpotHit h, bool on) { h.Row.Background = on ? (Brush)Theme.Selection : Brushes.Transparent; h.Name.Foreground = on ? Theme.OnAccent : (SolidColorBrush)Theme.Text; h.More.Foreground = on ? Theme.OnAccent : (SolidColorBrush)Theme.SubText; }
         internal static FrameworkElement Picture(SpotHit h)
         {
             if (h.Icon != null) { var i = new Image { Source = h.Icon, Width = 28, Height = 28 }; RenderOptions.SetBitmapScalingMode(i, BitmapScalingMode.HighQuality); return i; }
@@ -232,8 +230,8 @@ namespace MacShell
         }
         void Select(int i, bool show)
         {
-            if (i == selected) return; if (selected >= 0 && selected < hits.Count) Paint(hits[selected], false);
-            selected = i; if (i < 0) return; var h = hits[i]; Paint(h, true); if (show) { if (i == 0) scroll.ScrollToTop(); else h.Row.BringIntoView(); }
+            if (i == selected) return; if (selected >= 0 && selected < hits.Count) SpotRows.Paint(hits[selected], false);
+            selected = i; if (i < 0) return; var h = hits[i]; SpotRows.Paint(h, true); if (show) { if (i == 0) scroll.ScrollToTop(); else h.Row.BringIntoView(); }
         }
         void OnKey(object s, KeyEventArgs e)
         {
@@ -245,8 +243,8 @@ namespace MacShell
         }
         void Run(SpotHit h, bool reveal)
         {
-            if (reveal) { if (h.File == null) { System.Media.SystemSounds.Beep.Play(); return; } AppIndex.Reveal(h.File); Close(false); return; }
-            h.Run(); Close(h.Key == "="); // after the calculator the user goes on where he was
+            if (reveal) { if (h.File == null) { System.Media.SystemSounds.Beep.Play(); return; } AppIndex.Reveal(h.File); Close(false); if (Hosted) StartModule.Dismiss(); return; }
+            h.Run(); Close(h.Key == "="); if (Hosted && h.Key != "=") StartModule.Dismiss(); // after the calculator the user goes on where he was
         }
 
         // ---------------------------------------------------------------- for the tests
@@ -414,9 +412,10 @@ namespace MacShell
         internal static IEnumerable<string> Addresses { get { return pages.Select(p => p.Address); } }
         internal static int Count { get { return pages.Count; } }
 
-        public static List<SpotHit> Find(string query, int max)
+        public static List<SpotHit> Find(string query, int max, AppText.Query prepared = null)
         {
-            var q = new AppText.Query(query); if (query.Trim().Length < 2) return new List<SpotHit>();
+            if (query.Trim().Length < 2) return new List<SpotHit>();
+            var q = prepared ?? new AppText.Query(query);
             return pages.Select(p => new { p, s = q.Score(p.Norm, p.Words, p.Sound, null, p.Extra) }).Where(x => x.s < 100).OrderBy(x => x.s).ThenBy(x => x.p.Title.Length).Take(max).Select(x =>
                 new SpotHit { Group = "Параметры Windows", Key = "s:" + x.p.Address, Title = x.p.Title, Glyph = x.p.Glyph, Colour = x.p.Colour, Run = delegate { AppIndex.Do(x.p.Title, delegate { Native.Open(x.p.Address.Contains(":") ? x.p.Address : x.p.Address.Split(' ')[0], x.p.Address.Contains(":") ? null : string.Join(" ", x.p.Address.Split(' ').Skip(1)), null); }); } }).ToList();
         }

@@ -84,7 +84,7 @@ namespace MacShell
         // ---------------------------------------------------------------- open
         void ToggleNow()
         {
-            if (Now == Phase.Closed) { if (LaunchpadModule.IsOpen) LaunchpadModule.Toggle(); if (SpotlightModule.IsOpen) SpotlightModule.Toggle(); Open(); }
+            if (Now == Phase.Closed) { StartModule.Dismiss(); if (SpotlightModule.IsOpen) SpotlightModule.Toggle(); Open(); }
             else if (Now == Phase.Closing) { if (!activated) { Run(Phase.Opening); Focus(); } } // changed their mind half way
             else if (unchecked(Environment.TickCount - opened) > MissionNative.GetDoubleClickTime()) Close(null, true); // the second half of a double click must not close it
         }
