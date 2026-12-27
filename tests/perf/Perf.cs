@@ -107,7 +107,7 @@ namespace MacShell
         {
             var apps = new ClientPresence();
             Measure("Client presence", 30, i => Check(WidgetClients.TryRead(out apps), "invalid snapshot"));
-            Console.WriteLine("Spotify {0}, Discord {1}, Telegram {2}", apps.Spotify, apps.Discord, apps.Telegram);
+            Console.WriteLine("Spotify {0}, Yandex Music {1}, Discord {2}, Telegram {3}", apps.Spotify, apps.Yandex, apps.Discord, apps.Telegram);
             uint session; using (var self = Process.GetCurrentProcess()) session = (uint)self.SessionId;
             ClientPresence a, b;
             Check(WidgetClients.Toolhelp(session, out b), "Toolhelp failed");
@@ -382,6 +382,9 @@ namespace MacShell
         static void Widgets()
         {
             ClientChanges();
+#if CURRENT
+            YandexChecks();
+#endif
             var observer = typeof(Perf).Assembly.GetType("MacShell.WidgetClients");
 #if CURRENT
             using (var self = Process.GetCurrentProcess())

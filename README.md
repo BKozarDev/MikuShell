@@ -1,6 +1,6 @@
 # MacShell
 
-Оболочка для Windows 11 x64 в стиле macOS. В ней есть Dock, Launchpad по клавише Win, верхняя полоса с зарядом устройств, поиск Spotlight и виджеты Spotify, Telegram и Discord. Каждую функцию можно отключить в настройках.
+Оболочка для Windows 11 x64 в стиле macOS. В ней есть Dock, Launchpad по клавише Win, верхняя полоса с зарядом устройств, поиск Spotlight и виджеты Spotify, Яндекс Музыки, Telegram и Discord. Каждую функцию можно отключить в настройках.
 
 **[Скачать последнюю версию](https://github.com/fallenqwe/MacShell/releases/latest)** · [Как пользоваться](docs/friend.txt) · [Что нового](CHANGELOG.md) · [Лицензия MIT](LICENSE)
 

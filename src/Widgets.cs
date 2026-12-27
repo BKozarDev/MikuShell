@@ -1,6 +1,6 @@
-// Islands beside the Dock, each switched on by itself: Spotify on the right, Discord on the left.
+// Islands beside the Dock, each switched on by itself: the music players on the right, Discord on the left.
 //   Island         the plate: same glass, height and corners as the Dock; goes where the Dock goes (DockModule.Moved). Never takes the focus.
-//   SpotifyModule  what Spotify plays, from the media sessions of Windows.
+//   PlayerModule   what one player plays, from the media sessions of Windows: SpotifyModule with its library, YandexModule without.
 //   DiscordModule  the voice channel, microphone and sound, through DiscordLink.cs.
 using System;
 using System.Collections.Generic;
@@ -35,6 +35,8 @@ namespace MacShell
 
         protected abstract string Id { get; }
         protected abstract string Title { get; }
+        protected virtual string Whom { get { return Title; } }     // "Открыть …", "Запустить …"
+        protected virtual string Closed { get { return "Не запущен"; } }
         protected abstract bool OnLeft { get; }
         protected abstract double Wide(bool small);
         protected abstract FrameworkElement Build();                // the content for the present state
@@ -104,7 +106,7 @@ namespace MacShell
 
         void Menu()
         {
-            if (menu != null) { menu.Dismiss(); return; } var l = new List<DockMenu.Entry> { new DockMenu.Entry("Открыть " + Title, OpenApp) }; More(l); l.Add(null);
+            if (menu != null) { menu.Dismiss(); return; } var l = new List<DockMenu.Entry> { new DockMenu.Entry("Открыть " + Whom, OpenApp) }; More(l); l.Add(null);
             l.Add(new DockMenu.Entry("Убрать виджет", delegate { ui.BeginInvoke(new Action(delegate { Features.Change(c => c.Set(Id, false)); })); }));
             menu = new DockMenu(l, hwnd, (at.Left + at.Right) / 2, at.Top - (int)(8 * DockModule.Now.Unit), DockModule.Now.Monitor, delegate { menu = null; });
         }
@@ -127,9 +129,9 @@ namespace MacShell
         // Keep the same footprint so the other islands don't move when a program opens or closes.
         protected FrameworkElement ClosedClient(FrameworkElement icon)
         {
-            var b = ClientStatus(icon, "Не запущен", "Запустить", delegate { OpenApp(); WidgetClients.ProgramsChanged(); });
-            AutomationProperties.SetName(b, Title + " не запущен. Запустить " + Title);
-            b.ToolTip = "Запустить " + Title;
+            var b = ClientStatus(icon, Closed, "Запустить", delegate { OpenApp(); WidgetClients.ProgramsChanged(); });
+            AutomationProperties.SetName(b, Title + " " + Closed.ToLowerInvariant() + ". Запустить " + Whom);
+            b.ToolTip = "Запустить " + Whom;
             return b;
         }
         protected MenuBarModule.FlatButton ClientStatus(FrameworkElement icon, string state, string action, Action click)
@@ -177,15 +179,24 @@ namespace MacShell
 
     struct IslandSpot { public RECT At; public MonitorInfo Monitor; }
 
-    // ==================================================================== Spotify
-    class SpotifyModule : Island
+    // ==================================================================== music players
+    // One desktop player: its media session, the volume of its program and the buttons. What the cover opens is up to the player.
+    abstract class PlayerModule : Island
     {
-        protected override string Id { get { return "spotify"; } }
-        protected override string Title { get { return "Spotify"; } }
         protected override bool OnLeft { get { return false; } }
         protected override double Wide(bool small) { return small ? 196 : 336; }
+        protected abstract string Program { get; }                  // its EXE, for the mixer and the window
+        protected abstract string Address { get; }                  // starts it when it is not among the programs
+        protected abstract string Cover { get; }                    // what a click on the cover does, for screen readers
+        protected virtual string Whose { get { return Title; } }    // "Громкость …", "Включить звук …"
+        protected abstract bool Owns(string app);                   // a media session, by its app id
+        protected abstract bool Runs(ClientPresence apps);
+        protected abstract FrameworkElement Logo(double size);
+        protected abstract void Choose();                           // a click on the cover or the title, or on play when there is no song
+        protected virtual void Song(CcMusic m) { }                  // another song, or none
+        protected virtual void Gone() { }                           // the program was closed
 
-        readonly DockWorker worker = new DockWorker(); GlobalSystemMediaTransportControlsSessionManager manager; GlobalSystemMediaTransportControlsSession session; DispatcherTimer again; CcMusic music; volatile bool asked; bool? there; int tries;
+        protected readonly DockWorker worker = new DockWorker(); GlobalSystemMediaTransportControlsSessionManager manager; GlobalSystemMediaTransportControlsSession session; DispatcherTimer again; protected CcMusic music; volatile bool asked; protected bool? there; int tries;
         internal static Func<CcMusic> Fake;                         // for the tests
 
         protected override void Begin()
@@ -195,16 +206,128 @@ namespace MacShell
         }
         protected override void End()
         {
-            CloseBrowser(); WidgetClients.Changed -= Clients; again.Stop(); hear.Stop(); AppIndex.Release();
+            WidgetClients.Changed -= Clients; again.Stop(); hear.Stop(); AppIndex.Release();
             worker.Post(delegate { if (manager != null) manager.SessionsChanged -= OnSessions; Drop(); manager = null; }); worker.Stop();
         }
+        protected override void Seen(bool on) { if (on) WidgetClients.Changed += Clients; else WidgetClients.Changed -= Clients; }
+        protected void Clients(ClientPresence apps)
+        {
+            bool runs = Runs(apps);
+            if (stopped || there == runs || Fake != null) return;
+            bool restart = there == false && runs;
+            there = runs;
+            if (!runs)
+            {
+                Gone(); music = null; heard = late = false; turn++; hear.Stop();
+            }
+            ClientChanged();
+            if (restart) worker.Post(delegate { try { Find(); } catch (Exception e) { Lost(e); } });
+        }
+        // On the worker from here on.
+        void Connect()
+        {
+            try { manager = CcSystem.Wait(GlobalSystemMediaTransportControlsSessionManager.RequestAsync()); manager.SessionsChanged += OnSessions; Find(); }
+            catch (Exception e) { if (tries++ == 0) Log.Error(Id, e); Post(delegate { if (tries < 20) { again.Interval = TimeSpan.FromSeconds(5); again.Start(); } }); }
+        }
+        void Post(Action a) { ui.BeginInvoke(new Action(delegate { if (!stopped) a(); })); }
+        void OnSessions(GlobalSystemMediaTransportControlsSessionManager m, SessionsChangedEventArgs e) { worker.Post(delegate { try { Find(); } catch (Exception x) { Lost(x); } }); }
+        void OnPlayback(GlobalSystemMediaTransportControlsSession s, PlaybackInfoChangedEventArgs e) { Ask(); }
+        void OnSong(GlobalSystemMediaTransportControlsSession s, MediaPropertiesChangedEventArgs e) { Ask(); }
+        void Drop() { if (session != null) try { session.PlaybackInfoChanged -= OnPlayback; session.MediaPropertiesChanged -= OnSong; } catch (Exception) { } session = null; }
+        void Find()
+        {
+            if (manager == null) return; Drop(); session = manager.GetSessions().FirstOrDefault(s => Owns(s.SourceAppUserModelId ?? ""));
+            if (session != null) { session.PlaybackInfoChanged += OnPlayback; session.MediaPropertiesChanged += OnSong; } Read();
+        }
+        // Several notices come for one song: one reading is enough.
+        void Ask() { if (asked) return; asked = true; worker.Post(delegate { asked = false; if (manager == null) { Connect(); return; } try { Read(); } catch (Exception e) { Lost(e); } }); }
+        CcMusic last;
+        void Read()
+        {
+            CcMusic m = Fake != null ? Fake() : session == null ? null : CcSystem.Of(session, last); last = m;
+            Post(delegate
+            {
+                if (m != null && m.Pixels != null) { var b = BitmapSource.Create(m.Width, m.Height, 96, 96, PixelFormats.Bgr32, null, m.Pixels, m.Width * 4); b.Freeze(); var i = new ImageBrush(b) { Stretch = Stretch.UniformToFill }; RenderOptions.SetBitmapScalingMode(i, BitmapScalingMode.HighQuality); i.Freeze(); m.Image = i; m.Pixels = null; }
+                if ((music != null && m == null) || (there == false && m != null)) WidgetClients.ProgramsChanged();
+                music = m; Song(m); if (slider != null && slider.IsMouseCaptured) late = true; else Fill();
+                if (there == false) return;
+                lates = 0; Hear(); if (m != null && m.Image == null && m.Reads < 3) { again.Interval = TimeSpan.FromMilliseconds(600); again.Start(); }
+            });
+        }
+        void Lost(Exception e) { Log.Write(Id + ": " + e.GetBaseException().GetType().Name); last = null; Drop(); try { if (manager != null) manager.SessionsChanged -= OnSessions; } catch (Exception) { } manager = null; Post(delegate { music = null; Song(null); Fill(); again.Interval = TimeSpan.FromSeconds(2); again.Start(); }); }
+
+        // UI thread. The volume of this program alone, as in the mixer of Windows. Another program may change it too: it is read again with every song, and when the mouse comes.
+        MenuBarModule.VolumeSlider slider; MacText loud; MenuBarModule.FlatButton mute; protected DispatcherTimer hear; protected double level = 1; protected bool heard; bool late; volatile bool muted, setting; int lates, turn;
+        void Hear()
+        {
+            int t = turn; worker.Post(delegate
+            {
+                double l = 1; bool m = false, any = false; try { any = AppVolume.Get(Program, out l, out m); } catch (Exception e) { Log.Write(Id + " volume: " + e.GetType().Name); }
+                Post(delegate { if (t != turn) return; heard = any; if (any) { level = l; muted = m; } Paint(); if (!any && music != null && music.Playing && lates++ < 4) { hear.Stop(); hear.Start(); } }); // the session comes a moment after the song
+            });
+        }
+        void Paint()
+        {
+            if (slider == null) return; slider.IsEnabled = mute.IsEnabled = heard; slider.Show(heard ? level : 0, muted); loud.Text = muted || level < 0.005 ? "\uE74F" : level < 0.34 ? "\uE993" : level < 0.67 ? "\uE994" : "\uE995";
+            AutomationProperties.SetName(mute, (muted ? "Включить звук " : "Выключить звук ") + Whose); mute.ToolTip = heard ? muted ? "Включить звук" : "Выключить звук" : null; slider.ToolTip = heard ? "Громкость " + Whose + ": " + Math.Round(level * 100) + " %" : "Громкость появится, когда заиграет музыка";
+        }
+        void Loud(double to, bool quiet)
+        {
+            if (!heard) return; level = Math.Max(0, Math.Min(1, to)); muted = quiet; turn++; Paint(); if (setting) return; setting = true; // only the newest value counts
+            worker.Post(delegate { double l = 0; bool m = false; try { setting = false; l = level; m = muted; AppVolume.Set(Program, l, m); } catch (Exception e) { Log.Write(Id + " volume: " + e.GetType().Name); } });
+        }
+        protected override void Wheel(double notches) { if (there != false) Loud(level + notches * 0.05, false); }
+        protected override void Entered() { if (slider != null && !slider.IsMouseCaptured) { lates = 4; Hear(); } }
+        FrameworkElement Sound()
+        {
+            loud = Sign("\uE995", 12); mute = Round("Выключить звук " + Whose, loud, 20, delegate { Loud(level, !muted); });
+            slider = new MenuBarModule.VolumeSlider { Width = 92, Height = 12, Margin = new Thickness(3, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center, Colour = Theme.Duo(0xFFE8E8ED, 0xFF55555B) }; AutomationProperties.SetName(slider, "Громкость " + Whose); slider.Changed += l => Loud(l, false);
+            slider.LostMouseCapture += delegate { if (late) { late = false; ui.BeginInvoke(new Action(Fill)); } };
+            var p = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center, Children = { mute, slider } }; Paint(); return p;
+        }
+        protected void Step(int n)
+        {
+            var m = music; if (m == null) { Choose(); return; }
+            worker.Post(delegate { try { var s = m.Session as GlobalSystemMediaTransportControlsSession; if (s != null) CcSystem.Wait(n < 0 ? s.TrySkipPreviousAsync() : n > 0 ? s.TrySkipNextAsync() : s.TryTogglePlayPauseAsync()); } catch (Exception e) { Lost(e); } });
+        }
+        protected override void OpenApp() { Bring(Program, delegate { StartApp(Title, Address); }); }
+        protected override FrameworkElement Build()
+        {
+            if (there == false)
+            {
+                slider = null; mute = null; loud = null;
+                return ClosedClient(Logo(Pic));
+            }
+            var m = music; var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(9, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
+            FrameworkElement cover = m != null && m.Image != null ? (FrameworkElement)new Border { Width = Pic, Height = Pic, CornerRadius = new CornerRadius(Theme.CardRadius), Background = m.Image } : Logo(Pic);
+            var art = Plain(Cover, cover, Pic, Choose); if (small && m != null) art.ToolTip = string.IsNullOrEmpty(m.Artist) ? m.Title : m.Title + ", " + m.Artist; row.Children.Add(art); // no room for the title there
+            if (!small) { var t = Lines(m == null ? there == true ? "Выбрать музыку" : Title : m.Title, m != null ? m.Artist : there == true ? "Ничего не играет" : "Проверка…"); var b = Plain(m == null ? "Выбрать музыку" : m.Title + ", " + m.Artist, t, 128, Choose); b.Margin = new Thickness(11, 0, 6, 0); row.Children.Add(b); } else row.Children.Add(new Border { Width = 8 });
+            var keys = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 1) }; var right = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Children = { keys, Sound() } }; row.Children.Add(right);
+            var back = Round("Назад", Sign("\uE892", 15), 36, delegate { Step(-1); }); back.IsEnabled = m != null && m.CanPrevious; keys.Children.Add(back);
+            var play = Round(m == null ? "Выбрать музыку" : m.Playing ? "Пауза" : "Воспроизвести", Sign(m != null && m.Playing ? "\uE769" : "\uE768", 20), 36, delegate { Step(0); }); play.Margin = new Thickness(4, 0, 4, 0); play.IsEnabled = m == null || m.CanPlay; keys.Children.Add(play);
+            var next = Round("Вперёд", Sign("\uE893", 15), 36, delegate { Step(1); }); next.IsEnabled = m != null && m.CanNext; keys.Children.Add(next); return row;
+        }
+    }
+
+    // ==================================================================== Spotify
+    class SpotifyModule : PlayerModule
+    {
+        protected override string Id { get { return "spotify"; } }
+        protected override string Title { get { return "Spotify"; } }
+        protected override string Program { get { return "Spotify"; } }
+        protected override string Address { get { return "spotify:"; } }
+        protected override string Cover { get { return "Медиатека Spotify"; } }
+        protected override bool Owns(string app) { return app.IndexOf("spotify", StringComparison.OrdinalIgnoreCase) >= 0; }
+        protected override bool Runs(ClientPresence apps) { return apps.Spotify; }
+        protected override FrameworkElement Logo(double size) { return WidgetArt.Spotify(size); }
+        protected override void Choose() { ToggleLibrary(); }
+
         SpotifyWindow browser;
         protected override bool Using { get { return browser != null && browser.Using; } }
-        protected override void Seen(bool on)
-        {
-            if (on) WidgetClients.Changed += Clients;
-            else { WidgetClients.Changed -= Clients; browser?.Close(); }
-        }
+        protected override void End() { CloseBrowser(); base.End(); }
+        protected override void Seen(bool on) { base.Seen(on); if (!on) browser?.Close(); }
+        protected override void Song(CcMusic m) { if (browser != null && browser.IsOpen) browser.Music(m); }
+        protected override void Gone() { CloseBrowser(); }
         void CloseBrowser() { var w = browser; browser = null; w?.Dispose(); }
         protected override void Changed()
         {
@@ -225,103 +348,26 @@ namespace MacShell
         {
             if (there != false) entries.Add(new DockMenu.Entry(browser != null && browser.IsOpen ? "Скрыть медиатеку" : "Показать медиатеку", ToggleLibrary));
         }
-        void Clients(ClientPresence apps)
-        {
-            bool spotify = apps.Spotify;
-            if (stopped || there == spotify || Fake != null) return;
-            bool restart = there == false && spotify;
-            there = spotify;
-            if (!spotify)
-            {
-                CloseBrowser(); music = null; heard = late = false; turn++; hear.Stop();
-            }
-            ClientChanged();
-            if (restart) worker.Post(delegate { try { Find(); } catch (Exception e) { Lost(e); } });
-        }
-        // On the worker from here on.
-        void Connect()
-        {
-            try { manager = CcSystem.Wait(GlobalSystemMediaTransportControlsSessionManager.RequestAsync()); manager.SessionsChanged += OnSessions; Find(); }
-            catch (Exception e) { if (tries++ == 0) Log.Error("spotify", e); Post(delegate { if (tries < 20) { again.Interval = TimeSpan.FromSeconds(5); again.Start(); } }); }
-        }
-        void Post(Action a) { ui.BeginInvoke(new Action(delegate { if (!stopped) a(); })); }
-        void OnSessions(GlobalSystemMediaTransportControlsSessionManager m, SessionsChangedEventArgs e) { worker.Post(delegate { try { Find(); } catch (Exception x) { Lost(x); } }); }
-        void OnPlayback(GlobalSystemMediaTransportControlsSession s, PlaybackInfoChangedEventArgs e) { Ask(); }
-        void OnSong(GlobalSystemMediaTransportControlsSession s, MediaPropertiesChangedEventArgs e) { Ask(); }
-        void Drop() { if (session != null) try { session.PlaybackInfoChanged -= OnPlayback; session.MediaPropertiesChanged -= OnSong; } catch (Exception) { } session = null; }
-        void Find()
-        {
-            if (manager == null) return; Drop(); session = manager.GetSessions().FirstOrDefault(s => (s.SourceAppUserModelId ?? "").IndexOf("spotify", StringComparison.OrdinalIgnoreCase) >= 0);
-            if (session != null) { session.PlaybackInfoChanged += OnPlayback; session.MediaPropertiesChanged += OnSong; } Read();
-        }
-        // Several notices come for one song: one reading is enough.
-        void Ask() { if (asked) return; asked = true; worker.Post(delegate { asked = false; if (manager == null) { Connect(); return; } try { Read(); } catch (Exception e) { Lost(e); } }); }
-        CcMusic last;
-        void Read()
-        {
-            CcMusic m = Fake != null ? Fake() : session == null ? null : CcSystem.Of(session, last); last = m;
-            Post(delegate
-            {
-                if (m != null && m.Pixels != null) { var b = BitmapSource.Create(m.Width, m.Height, 96, 96, PixelFormats.Bgr32, null, m.Pixels, m.Width * 4); b.Freeze(); var i = new ImageBrush(b) { Stretch = Stretch.UniformToFill }; RenderOptions.SetBitmapScalingMode(i, BitmapScalingMode.HighQuality); i.Freeze(); m.Image = i; m.Pixels = null; }
-                if ((music != null && m == null) || (there == false && m != null)) WidgetClients.ProgramsChanged();
-                music = m; if (browser != null && browser.IsOpen) browser.Music(m); if (slider != null && slider.IsMouseCaptured) late = true; else Fill();
-                if (there == false) return;
-                lates = 0; Hear(); if (m != null && m.Image == null && m.Reads < 3) { again.Interval = TimeSpan.FromMilliseconds(600); again.Start(); }
-            });
-        }
-        void Lost(Exception e) { Log.Write("spotify: " + e.GetBaseException().GetType().Name); last = null; Drop(); try { if (manager != null) manager.SessionsChanged -= OnSessions; } catch (Exception) { } manager = null; Post(delegate { music = null; browser?.Music(null); Fill(); again.Interval = TimeSpan.FromSeconds(2); again.Start(); }); }
+    }
 
-        // UI thread. The volume of Spotify alone, as in the mixer of Windows. Another program may change it too: it is read again with every song, and when the mouse comes.
-        const string Program = "Spotify"; MenuBarModule.VolumeSlider slider; MacText loud; MenuBarModule.FlatButton mute; DispatcherTimer hear; double level = 1; bool heard, late; volatile bool muted, setting; int lates, turn;
-        void Hear()
-        {
-            int t = turn; worker.Post(delegate
-            {
-                double l = 1; bool m = false, any = false; try { any = AppVolume.Get(Program, out l, out m); } catch (Exception e) { Log.Write("spotify volume: " + e.GetType().Name); }
-                Post(delegate { if (t != turn) return; heard = any; if (any) { level = l; muted = m; } Paint(); if (!any && music != null && music.Playing && lates++ < 4) { hear.Stop(); hear.Start(); } }); // the session comes a moment after the song
-            });
-        }
-        void Paint()
-        {
-            if (slider == null) return; slider.IsEnabled = mute.IsEnabled = heard; slider.Show(heard ? level : 0, muted); loud.Text = muted || level < 0.005 ? "\uE74F" : level < 0.34 ? "\uE993" : level < 0.67 ? "\uE994" : "\uE995";
-            AutomationProperties.SetName(mute, muted ? "Включить звук Spotify" : "Выключить звук Spotify"); mute.ToolTip = heard ? muted ? "Включить звук" : "Выключить звук" : null; slider.ToolTip = heard ? "Громкость Spotify: " + Math.Round(level * 100) + " %" : "Громкость появится, когда заиграет музыка";
-        }
-        void Loud(double to, bool quiet)
-        {
-            if (!heard) return; level = Math.Max(0, Math.Min(1, to)); muted = quiet; turn++; Paint(); if (setting) return; setting = true; // only the newest value counts
-            worker.Post(delegate { double l = 0; bool m = false; try { setting = false; l = level; m = muted; AppVolume.Set(Program, l, m); } catch (Exception e) { Log.Write("spotify volume: " + e.GetType().Name); } });
-        }
-        protected override void Wheel(double notches) { if (there != false) Loud(level + notches * 0.05, false); }
-        protected override void Entered() { if (slider != null && !slider.IsMouseCaptured) { lates = 4; Hear(); } }
-        FrameworkElement Sound()
-        {
-            loud = Sign("\uE995", 12); mute = Round("Выключить звук Spotify", loud, 20, delegate { Loud(level, !muted); });
-            slider = new MenuBarModule.VolumeSlider { Width = 92, Height = 12, Margin = new Thickness(3, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center, Colour = Theme.Duo(0xFFE8E8ED, 0xFF55555B) }; AutomationProperties.SetName(slider, "Громкость Spotify"); slider.Changed += l => Loud(l, false);
-            slider.LostMouseCapture += delegate { if (late) { late = false; ui.BeginInvoke(new Action(Fill)); } };
-            var p = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center, Children = { mute, slider } }; Paint(); return p;
-        }
-        void Step(int n)
-        {
-            var m = music; if (m == null) { ToggleLibrary(); return; }
-            worker.Post(delegate { try { var s = m.Session as GlobalSystemMediaTransportControlsSession; if (s != null) CcSystem.Wait(n < 0 ? s.TrySkipPreviousAsync() : n > 0 ? s.TrySkipNextAsync() : s.TryTogglePlayPauseAsync()); } catch (Exception e) { Lost(e); } });
-        }
-        protected override void OpenApp() { Bring("Spotify", delegate { StartApp("Spotify", "spotify:"); }); }
-        protected override FrameworkElement Build()
-        {
-            if (there == false)
-            {
-                slider = null; mute = null; loud = null;
-                return ClosedClient(WidgetArt.Spotify(Pic));
-            }
-            var m = music; var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(9, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
-            FrameworkElement cover = m != null && m.Image != null ? (FrameworkElement)new Border { Width = Pic, Height = Pic, CornerRadius = new CornerRadius(Theme.CardRadius), Background = m.Image } : WidgetArt.Spotify(Pic);
-            row.Children.Add(Plain("Медиатека Spotify", cover, Pic, ToggleLibrary));
-            if (!small) { var t = Lines(m == null ? there == true ? "Выбрать музыку" : "Spotify" : m.Title, m != null ? m.Artist : there == true ? "Ничего не играет" : "Проверка…"); var b = Plain(m == null ? "Выбрать музыку" : m.Title + ", " + m.Artist, t, 128, ToggleLibrary); b.Margin = new Thickness(11, 0, 6, 0); row.Children.Add(b); } else row.Children.Add(new Border { Width = 8 });
-            var keys = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 1) }; var right = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Children = { keys, Sound() } }; row.Children.Add(right);
-            var back = Round("Назад", Sign("\uE892", 15), 36, delegate { Step(-1); }); back.IsEnabled = m != null && m.CanPrevious; keys.Children.Add(back);
-            var play = Round(m == null ? "Выбрать музыку" : m.Playing ? "Пауза" : "Воспроизвести", Sign(m != null && m.Playing ? "\uE769" : "\uE768", 20), 36, delegate { Step(0); }); play.Margin = new Thickness(4, 0, 4, 0); play.IsEnabled = m == null || m.CanPlay; keys.Children.Add(play);
-            var next = Round("Вперёд", Sign("\uE893", 15), 36, delegate { Step(1); }); next.IsEnabled = m != null && m.CanNext; keys.Children.Add(next); return row;
-        }
+    // ==================================================================== Yandex Music
+    // Its window tells UI Automation nothing about playlists and songs, so there is no library here: the cover opens the program.
+    class YandexModule : PlayerModule
+    {
+        internal const string Exe = "Яндекс Музыка";
+        protected override string Id { get { return "yandex"; } }
+        protected override string Title { get { return "Яндекс Музыка"; } }
+        protected override string Whom { get { return "Яндекс Музыку"; } }
+        protected override string Whose { get { return "Яндекс Музыки"; } }
+        protected override string Closed { get { return "Не запущена"; } }
+        protected override int Rank { get { return 1; } }           // outside of Spotify
+        protected override string Program { get { return Exe; } }
+        protected override string Address { get { return "yandexmusic:"; } }
+        protected override string Cover { get { return "Открыть Яндекс Музыку"; } }
+        protected override bool Owns(string app) { return app.IndexOf("yandex.desktop.music", StringComparison.OrdinalIgnoreCase) >= 0; }
+        protected override bool Runs(ClientPresence apps) { return apps.Yandex; }
+        protected override FrameworkElement Logo(double size) { return WidgetArt.Yandex(size); }
+        protected override void Choose() { OpenApp(); }
     }
 
     // ==================================================================== Discord
