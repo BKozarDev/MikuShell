@@ -1,0 +1,4 @@
+Add-Type 'using System;using System.Text;using System.Runtime.InteropServices;public class Q{[DllImport("user32.dll")]public static extern IntPtr GetForegroundWindow();[DllImport("user32.dll")]public static extern uint GetWindowThreadProcessId(IntPtr h,out uint p);[DllImport("user32.dll")]public static extern bool GetWindowRect(IntPtr h,out R r);[DllImport("user32.dll")]public static extern int GetWindowLong(IntPtr h,int i);public struct R{public int l,t,r,b;}}'
+function Show-Win($n,$h){$r=New-Object Q+R;[void][Q]::GetWindowRect($h,[ref]$r);"$n $($r.l),$($r.t),$($r.r),$($r.b) style $('{0:X8}' -f [Q]::GetWindowLong($h,-16)) ex $('{0:X}' -f [Q]::GetWindowLong($h,-20))"}
+$f=[Q]::GetForegroundWindow();$p=0;[void][Q]::GetWindowThreadProcessId($f,[ref]$p);Show-Win "front $((Get-Process -Id $p).Name)" $f
+Get-Process dota2 -EA SilentlyContinue | %{Show-Win "dota" $_.MainWindowHandle; "started $($_.StartTime)"}

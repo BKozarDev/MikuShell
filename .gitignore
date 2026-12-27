@@ -1,0 +1,24 @@
+# made by build.ps1 and the tests
+/build/
+# earlier versions, what this PC was like before, old notes: private
+/backup/
+# never: settings, pins, sign-ins, logs, screenshots
+settings.json*
+start.txt*
+dock.json
+discord.dat
+tray.txt
+windows.json
+previous.json
+state.txt
+*.log
+*.pid
+*.pdb
+*.exe
+*.zip
+*.lnk
+*.reg
+/pins/
+/tests/**/*.png
+/tests/**/*.txt
+!/tests/p/

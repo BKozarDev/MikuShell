@@ -1,0 +1,2 @@
+# waits until nobody has touched the PC for 40 s and no full-screen program is in front
+cd /e/MacShell/Project; for i in $(seq 1 2500); do t=$(powershell -NoProfile -ExecutionPolicy Bypass -File tests/idle.ps1 | tr -d '\r'); if [ "$t" -gt 40 ]; then f=$(powershell -NoProfile -ExecutionPolicy Bypass -File tests/toast/w.ps1 | grep '^front'); case "$f" in *dota2*|*Wow*|*" 0,0,2560,1440 "*|*" 2560,0,4480,1080 "*) ;; *) echo "idle $t, no game"; exit;; esac; fi; sleep 5; done; echo "user is active"

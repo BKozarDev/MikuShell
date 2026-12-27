@@ -1,0 +1,1213 @@
+// macOS-like menu bar on every monitor. No hooks: while a menu is open the mouse buttons are
+// polled and Esc is taken with RegisterHotKey; nothing of that runs when no menu is open.
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Net.NetworkInformation;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Interop;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using System.Windows.Shapes;
+using System.Windows.Threading;
+using Microsoft.Win32;
+
+namespace MacShell
+{
+    public class MenuBarModule : IModule
+    {
+        const double BarHeight = 28;
+        const int AppBarMessage = 0x8000 + 77; // the callback message Core registers
+
+        readonly List<Bar> bars = new List<Bar>();
+        readonly Dispatcher ui = Dispatcher.CurrentDispatcher;
+        IntPtr front;                                               // the monitor of the active window
+        bool more;                                                  // the icons behind the arrow are shown
+        Under under;
+        readonly Audio audio = new Audio(), mic = new Audio(true);
+        DispatcherTimer clock, layoutPoll, replace;
+        Flyout flyout; Button flyoutOwner;
+        static Window dialog;
+        bool running;
+        string layoutText = "", netGlyph = "", netTip = "";
+        int netSeq;
+
+        static MenuBarModule live;
+        public static void Replace() { if (live != null && live.running) foreach (var b in live.bars) b.Place(); }
+        public void Start()
+        {
+            live = this;
+            running = true;
+            TrayModule.Changed += UpdateTray;
+            audio.Changed += UpdateVolume;
+            audio.Start(ui); mic.Start(ui);
+
+            clock = new DispatcherTimer(); clock.Tick += delegate { Minute(); };
+            layoutPoll = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(300) }; layoutPoll.Tick += delegate { UpdateLayout(); };
+            replace = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(400) }; replace.Tick += delegate { replace.Stop(); foreach (var b in bars) b.Place(); };
+
+
+            Shell.ForegroundChanged += OnForeground;
+            Shell.WindowsChanged += OnWindows;
+            Shell.DisplaysChanged += Rebuild;
+            Shell.ExplorerRestarted += OnExplorer;
+            Shell.FullscreenChanged += OnFullscreen;
+            Features.Changed += OnFeatures; Taskbar.PeekChanged += OnFeatures; current = this;
+            NetworkChange.NetworkAddressChanged += OnNetwork;
+            NetworkChange.NetworkAvailabilityChanged += OnNetworkAvailable;
+
+            Rebuild();
+            under = new Under(delegate (string d) { var b = bars.FirstOrDefault(x => x.Monitor.Device == d); return b != null && b.Visible ? b.Lower : 0; });
+            UpdateLayout(); layoutPoll.Start();
+            RefreshNetwork();
+            Minute();
+        }
+
+        public void Stop()
+        {
+            running = false; if (current == this) current = null;
+            Shell.ForegroundChanged -= OnForeground;
+            Shell.WindowsChanged -= OnWindows;
+            Shell.DisplaysChanged -= Rebuild;
+            Shell.ExplorerRestarted -= OnExplorer;
+            Shell.FullscreenChanged -= OnFullscreen;
+            Features.Changed -= OnFeatures; Taskbar.PeekChanged -= OnFeatures;
+            NetworkChange.NetworkAddressChanged -= OnNetwork;
+            NetworkChange.NetworkAvailabilityChanged -= OnNetworkAvailable;
+            TrayModule.Changed -= UpdateTray; if (under != null) under.Stop();
+            audio.Changed -= UpdateVolume;
+            foreach (var t in new[] { clock, layoutPoll, replace }) if (t != null) t.Stop();
+            CloseFlyout();
+            if (dialog != null) dialog.Close();
+            foreach (var b in bars) Try("bar close", b.Close);
+            bars.Clear();
+            Try("audio stop", audio.Stop); Try("microphone stop", mic.Stop);
+        }
+
+        static void Try(string where, Action a) { try { a(); } catch (Exception e) { Log.Error("bar " + where, e); } }
+
+        // ---------------------------------------------------------------- events
+
+        void Rebuild()
+        {
+            CloseFlyout();
+            foreach (var b in bars) Try("bar close", b.Close);
+            bars.Clear();
+            foreach (var m in MonitorInfo.All())
+            {
+                Bar b = null;
+                try { b = new Bar(this, m); bars.Add(b); b.Place(); b.ApplyVisibility(); }
+                catch (Exception e) { Log.Error("bar create " + m.Device, e); if (b != null && !bars.Contains(b)) b.Close(); }
+            }
+            Front(); UpdateTray(); UpdateVolume(); UpdateClock(); UpdateBattery();
+            foreach (var b in bars) { b.LayoutLabel.Text = layoutText; SetNetwork(b); }
+        }
+
+        void OnForeground() { CloseFlyout(); Front(); UpdateLayout(); }
+        void OnWindows() { foreach (var b in bars) if (b.Visible) b.Active.Refresh(b.Monitor.Handle == front); }
+        // As on a Mac with several screens: every bar names the program used last on its own screen, and only the bar of the active one is bright.
+        void Front()
+        {
+            IntPtr h = Shell.Foreground; string c = h == IntPtr.Zero ? "" : Native.Class(h);
+            if (c == "Progman" || c == "WorkerW") { POINT p; Native.GetCursorPos(out p); var at = bars.FirstOrDefault(b => p.X >= b.Monitor.Bounds.Left && p.X < b.Monitor.Bounds.Right && p.Y >= b.Monitor.Bounds.Top && p.Y < b.Monitor.Bounds.Bottom); if (at != null) front = at.Monitor.Handle; } // one desktop window for all screens
+            else if (c != "" && !ActiveApp.Passing(h, c) && !Native.IsIconic(h)) front = Native.MonitorFromWindow(h, 2);
+            if (!bars.Any(b => b.Monitor.Handle == front)) front = bars.Where(b => b.Monitor.Primary).Select(b => b.Monitor.Handle).FirstOrDefault();
+            foreach (var b in bars) { bool on = b.Monitor.Handle == front; b.Content.Opacity = on ? 1 : 0.72; b.Active.Refresh(on); }
+        }
+        // The active window was carried to another screen.
+        void CheckFront() { IntPtr h = Shell.Foreground; if (bars.Count < 2 || h == IntPtr.Zero || Native.MonitorFromWindow(h, 2) == front || Native.IsIconic(h)) return; string c = Native.Class(h); if (c != "Progman" && c != "WorkerW" && !ActiveApp.Passing(h, c)) Front(); }
+        void UpdateTray() { var all = TrayModule.Icons; if (!all.Any(i => !i.Shown)) more = false; foreach (var b in bars) Try("tray", delegate { b.Icons(all, more); }); }
+        void OnExplorer() { foreach (var b in bars) b.Reregister(); }
+        void OnFullscreen()
+        {
+            Front(); foreach (var b in bars) { b.ApplyVisibility(); if (flyout != null && !b.Visible && flyout.Monitor.Device == b.Monitor.Device) CloseFlyout(); }
+        }
+        void OnNetwork(object s, EventArgs e) { ui.BeginInvoke(new Action(RefreshNetwork)); }
+        void OnNetworkAvailable(object s, NetworkAvailabilityEventArgs e) { ui.BeginInvoke(new Action(RefreshNetwork)); }
+
+        // Messages of the bar windows.
+        IntPtr BarProc(Bar bar, int msg, IntPtr w, IntPtr l, ref bool handled)
+        {
+            switch (msg)
+            {
+                case 0x21: handled = true; return new IntPtr(3);                 // WM_MOUSEACTIVATE: MA_NOACTIVATE
+                case AppBarMessage: if ((int)w.ToInt64() == 1) { replace.Stop(); replace.Start(); } break; // ABN_POSCHANGED
+                case 0x1E: CultureInfo.CurrentCulture.ClearCachedData(); TimeZoneInfo.ClearCachedData(); Minute(); break; // WM_TIMECHANGE
+                case 0x218: ui.BeginInvoke(new Action(Minute)); break;             // WM_POWERBROADCAST
+                case 0x2E0: handled = true; ui.BeginInvoke(new Action(delegate { if (running) Rebuild(); })); break; // WM_DPICHANGED
+                case 0x20A:                                                        // WM_MOUSEWHEEL
+                    if (bar.Volume.IsVisible && Contains(bar.Volume, l)) { handled = true; audio.Step((short)(w.ToInt64() >> 16) / 120.0 * 0.02); }
+                    break;
+            }
+            return IntPtr.Zero;
+        }
+        static bool Contains(FrameworkElement e, IntPtr l)
+        {
+            int x = (short)(l.ToInt64() & 0xFFFF), y = (short)((l.ToInt64() >> 16) & 0xFFFF);
+            Point a = e.PointToScreen(new Point(0, 0)), b = e.PointToScreen(new Point(e.ActualWidth, e.ActualHeight));
+            return x >= a.X && x < b.X && y >= a.Y && y < b.Y;
+        }
+
+        // ---------------------------------------------------------------- indicators
+
+        static readonly string[] Days = { "вс", "пн", "вт", "ср", "чт", "пт", "сб" };
+        static readonly string[] Months = { "янв.", "февр.", "мар.", "апр.", "мая", "июн.", "июл.", "авг.", "сент.", "окт.", "нояб.", "дек." };
+
+        void Minute()
+        {
+            if (!running) return;
+            UpdateClock(); UpdateBattery();
+            audio.Check(); mic.Check();
+            var now = DateTime.Now;
+            clock.Stop();
+            clock.Interval = TimeSpan.FromMilliseconds(60000 - (now.Second * 1000 + now.Millisecond) + 30);
+            clock.Start();
+        }
+        void UpdateClock()
+        {
+            var n = DateTime.Now;
+            string t = Days[(int)n.DayOfWeek] + " " + n.Day + " " + Months[n.Month - 1] + "  " + n.ToString("HH:mm", CultureInfo.InvariantCulture);
+            foreach (var b in bars) b.ClockLabel.Text = t;
+        }
+        void UpdateBattery()
+        {
+            Win.POWERSTATUS p;
+            bool has = Win.GetSystemPowerStatus(out p) && p.Flag != 255 && (p.Flag & 128) == 0 && p.Percent <= 100;
+            foreach (var b in bars)
+            {
+                b.Battery.Visibility = has ? Visibility.Visible : Visibility.Collapsed;
+                if (!has) continue;
+                int step = (int)Math.Round(p.Percent / 10.0); bool ac = p.Ac == 1;
+                b.BatteryIcon.Text = ((char)(step == 10 ? (ac ? 0xEA93 : 0xE83F) : (ac ? 0xE85A : 0xE850) + step)).ToString();
+                b.BatteryLabel.Text = p.Percent + " %";
+            }
+        }
+
+        void UpdateVolume()
+        {
+            string g = VolumeGlyph(audio);
+            string tip = !audio.Present ? "Нет устройства вывода звука" : audio.Muted ? "Звук выключен" : "Громкость: " + Math.Round(audio.Level * 100) + " %";
+            foreach (var b in bars) { b.VolumeIcon.Text = g; b.Volume.Opacity = audio.Present ? 1 : 0.5; AutomationProperties.SetHelpText(b.Volume, tip); }
+        }
+        static string VolumeGlyph(Audio a)
+        {
+            if (!a.Present || a.Muted) return "\uE74F";
+            return a.Level < 0.005 ? "\uE992" : a.Level < 0.34 ? "\uE993" : a.Level < 0.67 ? "\uE994" : "\uE995";
+        }
+        void UpdateLayout()
+        {
+            CheckFront();
+            string t = KeyboardLayout.Current(); if (t == null || t == layoutText) return;
+            layoutText = t; foreach (var b in bars) b.LayoutLabel.Text = t;
+        }
+
+        void RefreshNetwork()
+        {
+            if (!running) return;
+            int seq = ++netSeq;
+            Task.Run(delegate
+            {
+                string kind = "none"; try { kind = NetworkKind(); } catch (Exception e) { Log.Error("bar network", e); }
+                ui.BeginInvoke(new Action(delegate
+                {
+                    if (!running || seq != netSeq) return;
+                    netGlyph = kind == "wifi" ? "\uE701" : kind == "ethernet" ? "\uE839" : "\uF384";
+                    netTip = kind == "wifi" ? "Wi-Fi подключён" : kind == "ethernet" ? "Ethernet подключён" : "Нет сети";
+                    foreach (var b in bars) SetNetwork(b);
+                }));
+            });
+        }
+        void SetNetwork(Bar b) { b.NetIcon.Text = netGlyph; AutomationProperties.SetHelpText(b.Network, netTip); }
+
+        // The adapter that carries internet traffic; a VPN is looked through to the adapter below it.
+        internal static string NetworkKind()
+        {
+            var up = NetworkInterface.GetAllNetworkInterfaces().Where(n => n.OperationalStatus == OperationalStatus.Up
+                && n.NetworkInterfaceType != NetworkInterfaceType.Loopback && n.NetworkInterfaceType != NetworkInterfaceType.Tunnel
+                && n.GetIPProperties().GatewayAddresses.Any(g => !g.Address.Equals(System.Net.IPAddress.Any) && !g.Address.Equals(System.Net.IPAddress.IPv6Any))).ToList();
+            if (up.Count == 0) return "none";
+            uint index; NetworkInterface best = null;
+            if (Win.GetBestInterface(0x08080808, out index) == 0) // a routing table lookup, nothing is sent
+                best = up.FirstOrDefault(n => n.Supports(NetworkInterfaceComponent.IPv4) && n.GetIPProperties().GetIPv4Properties() != null && n.GetIPProperties().GetIPv4Properties().Index == index);
+            if (best != null && best.NetworkInterfaceType == NetworkInterfaceType.Wireless80211) return "wifi";
+            if (best != null && best.NetworkInterfaceType == NetworkInterfaceType.Ethernet) return "ethernet";
+            return up.Any(n => n.NetworkInterfaceType == NetworkInterfaceType.Wireless80211) && !up.Any(n => n.NetworkInterfaceType == NetworkInterfaceType.Ethernet) ? "wifi" : "ethernet";
+        }
+
+        // ---------------------------------------------------------------- actions
+
+        const byte VK_LWIN = 0x5B;
+        // Injected keys go through the normal input queue, so the shell sees its own hotkeys.
+        internal static void WinKey(byte key) { Native.KeyCombo(VK_LWIN, key); }
+
+        internal static void Launch(string file, string args = null, Action fallback = null)
+        {
+            var d = Dispatcher.CurrentDispatcher;
+            Task.Run(delegate
+            {
+                try { Native.Open(file, args, null); }
+                catch (System.ComponentModel.Win32Exception e) when (e.NativeErrorCode == 1223) { } // UAC declined
+                catch (Exception e) { Log.Error("bar launch", e); if (fallback != null) d.BeginInvoke(fallback); }
+            });
+        }
+
+        bool light = Theme.Light;
+        void OnFeatures()
+        {
+            if (light != Theme.Light) { light = Theme.Light; if (dialog != null) dialog.Close(); Rebuild(); return; }
+            foreach (var b in bars) b.Fit();
+            if (flyout != null && !Features.Active("cc") && bars.Any(b => b.Centre == flyoutOwner)) CloseFlyout();
+        }
+
+        FrameworkElement CentrePanel(MonitorInfo m)
+        {
+            return new ControlCentre(audio, mic, m.Bounds.Height / m.Scale - BarHeight - 18, CloseFlyout, delegate { if (flyout != null) flyout.Fit(); }).View;
+        }
+
+        static void Sleep()
+        {
+            Task.Run(delegate { if (!Win.SetSuspendState(false, false, false)) Log.Write("bar: sleep refused, error " + Marshal.GetLastWin32Error()); });
+        }
+        static void Shutdown(string args)
+        {
+            string exe = System.IO.Path.Combine(Environment.SystemDirectory, "shutdown.exe");
+            Try("shutdown", delegate { using (Process.Start(new ProcessStartInfo(exe, args) { UseShellExecute = false, CreateNoWindow = true })) { } });
+        }
+
+        const string Lose = "Программы попросят сохранить открытые документы.";
+        // Also for the menu of the Windows key, which works without the bar.
+        internal static void Power(string what)
+        {
+            if (what == "sleep") Sleep();
+            else if (what == "lock") Win.LockWorkStation();
+            else if (what == "restart") Confirm("Перезагрузить компьютер?", Lose, "Перезагрузить", delegate { Shutdown("/r /t 0"); });
+            else if (what == "off") Confirm("Выключить компьютер?", Lose, "Выключить", delegate { Shutdown("/s /t 0"); });
+            else if (what == "out") Confirm("Завершить сеанс?", Lose, "Завершить", delegate { Shutdown("/l"); });
+        }
+
+        List<MenuEntry> LogoMenu()
+        {
+            var m = new List<MenuEntry> { new MenuEntry("Об этом компьютере", ShowAbout), null };
+            if (Features.Active("pad")) m.Add(new MenuEntry("Launchpad", LaunchpadModule.Toggle));
+            if (Features.Active("mission")) m.Add(new MenuEntry("Все окна", MissionModule.Toggle));
+            if (m.Count > 2) m.Add(null);
+            m.AddRange(new[]
+            {
+                new MenuEntry("Настройки MacShell…", delegate { Program.Open("--settings"); }),
+                new MenuEntry("Параметры Windows…", delegate { Launch("ms-settings:"); }),
+                new MenuEntry("Диспетчер задач", delegate { Launch("taskmgr.exe"); }),
+                new MenuEntry(Taskbar.Peeking ? "Скрыть панель Windows" : "Показать панель Windows", Taskbar.TogglePeek, Taskbar.Managed), null,
+                new MenuEntry("Заблокировать экран", delegate { Power("lock"); }),
+                new MenuEntry("Спящий режим", delegate { Power("sleep"); }),
+                new MenuEntry("Перезагрузить…", delegate { Power("restart"); }),
+                new MenuEntry("Выключить…", delegate { Power("off"); }),
+                new MenuEntry("Завершить сеанс…", delegate { Power("out"); }), null,
+                new MenuEntry("Выключить режим macOS…", delegate { Program.Open("--off"); }),
+            });
+            return m;
+        }
+
+        List<MenuEntry> AppMenu(Bar bar)
+        {
+            IntPtr h = bar.Active.Window; if (h == IntPtr.Zero || !Native.IsWindow(h)) return null;
+            long style = Native.GetWindowLongPtr(h, -16).ToInt64();
+            bool zoomed = Win.IsZoomed(h);
+            return new List<MenuEntry>
+            {
+                new MenuEntry("Свернуть", delegate { Native.ShowWindowAsync(h, Native.SW_MINIMIZE); }, (style & 0x20000) != 0 && !Native.IsIconic(h)),
+                new MenuEntry(zoomed ? "Восстановить" : "Развернуть окно", delegate { Native.ShowWindowAsync(h, zoomed ? Native.SW_RESTORE : 3); }, zoomed || (style & 0x10000) != 0),
+                null,
+                new MenuEntry("Закрыть окно", delegate { Shell.Close(h); }),
+            };
+        }
+
+        // ---------------------------------------------------------------- menus
+
+        static MenuBarModule current;
+        // For what opens without a click elsewhere: a screen corner.
+        public static void Dismiss() { var m = current; if (m != null) Try("dismiss", m.CloseFlyout); }
+        void CloseFlyout()
+        {
+            var f = flyout; flyout = null;
+            if (flyoutOwner is BarButton) ((BarButton)flyoutOwner).Open = false; flyoutOwner = null;
+            if (f != null) f.Close();
+        }
+
+        void Toggle(Bar bar, BarButton owner, Func<FrameworkElement> content)
+        {
+            bool same = flyoutOwner == owner; CloseFlyout(); if (same) return;
+            FrameworkElement c = content(); if (c == null) return;
+            owner.Open = true; flyoutOwner = owner;
+            flyout = new Flyout(bar.Monitor, c, owner, delegate (POINT p) { return bars.Any(b => b.Visible && b.Hit(p)); }, CloseFlyout);
+        }
+
+        // From the control centre: the network panel in its place.
+        internal static void OpenNetwork()
+        {
+            var m = current; if (m == null || m.flyout == null) return; string d = m.flyout.Monitor.Device; m.ui.BeginInvoke(new Action(delegate { var b = m.bars.FirstOrDefault(x => x.Monitor.Device == d); if (b != null && m.running) b.OpenNetwork(); }));
+        }
+        // As on macOS, an open menu follows the pointer along the bar.
+        void HoverMenu(BarButton b, Action open) { if (flyout != null && flyoutOwner != b) open(); }
+
+        FrameworkElement MenuContent(List<MenuEntry> entries)
+        {
+            if (entries == null) return null;
+            var p = new StackPanel { Margin = new Thickness(5), MinWidth = 220 };
+            foreach (var e in entries)
+            {
+                if (e == null) { p.Children.Add(new Border { Height = 1, Background = Theme.Rule, Margin = new Thickness(10, 5, 10, 5) }); continue; }
+                var entry = e;
+                var item = new FlatButton(Label(e.Text), new Thickness(10, 0, 18, 0), 5) { Height = 24, IsEnabled = e.Enabled, HoverBrush = Theme.Selection, HorizontalContentAlignment = HorizontalAlignment.Left };
+                AutomationProperties.SetName(item, e.Text);
+                // Run after the menu window is gone, outside its own input event.
+                item.Click += delegate { CloseFlyout(); ui.BeginInvoke(new Action(delegate { Try("menu " + entry.Text, entry.Run); })); };
+                p.Children.Add(item);
+            }
+            return p;
+        }
+
+        FrameworkElement VolumePanel()
+        {
+            var p = new StackPanel { Margin = new Thickness(14, 11, 14, 13), Width = 290 }; Action<string> leave = page => { CloseFlyout(); Launch(page); }; Action resized = delegate { if (flyout != null) flyout.Fit(); };
+            var sound = new SoundBox(audio, false, leave, resized); var voice = new SoundBox(mic, true, leave, resized);
+            p.Children.Add(sound.View); p.Children.Add(new Border { Height = 1, Background = Theme.Rule, Margin = new Thickness(0, 12, 0, 10) }); p.Children.Add(voice.View);
+            sound.Start(); voice.Start(); p.Tag = new Action(delegate { sound.Stop(); voice.Stop(); }); return p; // run by Flyout.Close
+        }
+
+        // ---------------------------------------------------------------- dialogs
+
+        internal static Window Dialog(string title, FrameworkElement content)
+        {
+            if (dialog != null) dialog.Close();
+            var w = new Window
+            {
+                Title = title, Content = content, WindowStyle = WindowStyle.None, ResizeMode = ResizeMode.NoResize, SizeToContent = SizeToContent.WidthAndHeight,
+                ShowInTaskbar = false, Topmost = true, WindowStartupLocation = WindowStartupLocation.CenterScreen,
+                Background = Theme.Duo(0xFF28282A, 0xFFF4F4F6), Foreground = Theme.Text, FontFamily = Theme.Font, UseLayoutRounding = true
+            };
+            w.SourceInitialized += delegate { Win.Round(new WindowInteropHelper(w).Handle); };
+            w.PreviewKeyDown += delegate (object s, KeyEventArgs e) { if (e.Key == Key.Escape) { e.Handled = true; w.Close(); } };
+            w.MouseLeftButtonDown += delegate { if (Mouse.LeftButton == MouseButtonState.Pressed) w.DragMove(); };
+            w.Closed += delegate { if (dialog == w) dialog = null; };
+            dialog = w; return w;
+        }
+
+        static void Confirm(string title, string text, string yes, Action run)
+        {
+            var p = new StackPanel { Margin = new Thickness(22, 20, 22, 18), Width = 270 };
+            var logo = Logo(40); logo.HorizontalAlignment = HorizontalAlignment.Center; p.Children.Add(logo);
+            var t = Label(title, 14, FontWeights.SemiBold); t.TextAlignment = TextAlignment.Center; t.Margin = new Thickness(0, 12, 0, 6); p.Children.Add(t);
+            var d = Label(text, 12); d.TextWrapping = TextWrapping.Wrap; d.TextAlignment = TextAlignment.Center; d.Foreground = Theme.SubText; p.Children.Add(d);
+            var row = new System.Windows.Controls.Primitives.UniformGrid { Columns = 2, Margin = new Thickness(-4, 18, -4, 0) };
+            var no = DialogButton("Отмена", Theme.Hover); no.IsCancel = true;
+            var ok = DialogButton(yes, Theme.Selection); ok.IsDefault = true;
+            row.Children.Add(no); row.Children.Add(ok); p.Children.Add(row);
+            var w = Dialog(title, p);
+            no.Click += delegate { w.Close(); };
+            ok.Click += delegate { w.Close(); run(); };
+            w.Show(); w.Activate();
+        }
+        internal static FlatButton DialogButton(string text, Brush back)
+        {
+            var l = Label(text, 13); l.HorizontalAlignment = HorizontalAlignment.Center;
+            var b = new FlatButton(l, new Thickness(8, 0, 8, 0), Theme.ControlRadius) { Height = 30, Margin = new Thickness(4, 0, 4, 0), NormalBrush = back, HoverBrush = FlatButton.Deeper(back) };
+            AutomationProperties.SetName(b, text); return b;
+        }
+
+        void ShowAbout()
+        {
+            var p = new StackPanel { Margin = new Thickness(26, 14, 26, 24), Width = 330 };
+            var cross = Glyph("\uE711", 11); cross.HorizontalAlignment = HorizontalAlignment.Center;
+            var close = new FlatButton(cross, new Thickness(2), Theme.ControlRadius) { Width = 18, Height = 18, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 0, -14, 0), ToolTip = "Закрыть" };
+            AutomationProperties.SetName(close, "Закрыть"); p.Children.Add(close);
+            var logo = Logo(72); logo.HorizontalAlignment = HorizontalAlignment.Center; p.Children.Add(logo);
+            var name = Label(Environment.MachineName, 20, FontWeights.SemiBold); name.TextAlignment = TextAlignment.Center; name.Margin = new Thickness(0, 10, 0, 14); p.Children.Add(name);
+            var grid = new Grid(); grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(90) }); grid.ColumnDefinitions.Add(new ColumnDefinition());
+            p.Children.Add(grid);
+            var values = new List<MacText>();
+            foreach (string s in new[] { "Система", "Процессор", "Память", "Графика" })
+            {
+                int r = grid.RowDefinitions.Count; grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+                var a = Label(s, 12, FontWeights.SemiBold); a.TextAlignment = TextAlignment.Right; a.VerticalAlignment = VerticalAlignment.Top; a.Margin = new Thickness(0, 3, 12, 3); Grid.SetRow(a, r); grid.Children.Add(a);
+                var v = Label("…", 12); v.TextWrapping = TextWrapping.Wrap; v.Foreground = Theme.SubText; v.Margin = new Thickness(0, 3, 0, 3); Grid.SetRow(v, r); Grid.SetColumn(v, 1); grid.Children.Add(v); values.Add(v);
+            }
+            var w = Dialog("Об этом компьютере", p);
+            close.Click += delegate { w.Close(); };
+            w.Show(); w.Activate();
+            Task.Run(delegate
+            {
+                var info = new Func<string>[] { SystemInfo.Windows, SystemInfo.Cpu, SystemInfo.Memory, SystemInfo.Gpu }.Select(f => { try { return f(); } catch (Exception e) { Log.Error("bar about", e); return "неизвестно"; } }).ToArray();
+                ui.BeginInvoke(new Action(delegate { for (int i = 0; i < info.Length; i++) values[i].Text = info[i]; }));
+            });
+        }
+
+        // ---------------------------------------------------------------- small visuals
+
+        internal static MacText Label(string text, double size = 13, FontWeight? weight = null)
+        {
+            return new MacText { Text = text, FontFamily = Theme.Font, FontSize = size, FontWeight = weight ?? FontWeights.Normal, Foreground = Theme.Text, VerticalAlignment = VerticalAlignment.Center };
+        }
+        internal static MacText Glyph(string text, double size)
+        {
+            return new MacText { Text = text, FontFamily = Theme.Icons, FontSize = size, Foreground = Theme.Text, VerticalAlignment = VerticalAlignment.Center };
+        }
+
+        static FontFamily logoFont; static bool logoChecked;
+        static FrameworkElement Logo(double size)
+        {
+            if (!logoChecked)
+            {
+                logoChecked = true;
+                foreach (string n in new[] { "SF Pro Display", "SF Pro Text", "SF Pro" })
+                {
+                    GlyphTypeface g; var f = new FontFamily(n);
+                    if (new Typeface(f, FontStyles.Normal, FontWeights.Normal, FontStretches.Normal).TryGetGlyphTypeface(out g) && g.CharacterToGlyphMap.ContainsKey(0xF8FF)) { logoFont = f; break; }
+                }
+            }
+            if (logoFont != null) return new MacText { Text = "\uF8FF", FontFamily = logoFont, FontSize = size, Foreground = Theme.Text, VerticalAlignment = VerticalAlignment.Center };
+            return new Ellipse { Width = size * 0.8, Height = size * 0.8, Stroke = Theme.Text, StrokeThickness = size * 0.14, VerticalAlignment = VerticalAlignment.Center };
+        }
+
+        // Two switches, like the macOS control centre icon.
+        static FrameworkElement ControlCentreIcon()
+        {
+            var g = new GeometryGroup { FillRule = FillRule.EvenOdd };
+            g.Children.Add(new RectangleGeometry(new Rect(0, 0, 15, 6.4), 3.2, 3.2)); g.Children.Add(new EllipseGeometry(new Point(3.2, 3.2), 2, 2));
+            g.Children.Add(new RectangleGeometry(new Rect(0, 7.8, 15, 6.4), 3.2, 3.2)); g.Children.Add(new EllipseGeometry(new Point(11.8, 11), 2, 2));
+            g.Freeze();
+            return new System.Windows.Shapes.Path { Data = g, Fill = Theme.Text, VerticalAlignment = VerticalAlignment.Center };
+        }
+
+        class MenuEntry
+        {
+            public readonly string Text; public readonly Action Run; public readonly bool Enabled;
+            public MenuEntry(string text, Action run, bool enabled = true) { Text = text; Run = run; Enabled = enabled; }
+        }
+
+        // A button without focus, chrome or animation. Real Button, so screen readers can use it.
+        internal class FlatButton : Button
+        {
+            public Brush HoverBrush = Theme.Hover, NormalBrush = Brushes.Transparent, Outline;
+            readonly Border face;
+            public FlatButton(UIElement content, Thickness padding, double radius)
+            {
+                Focusable = false; Padding = padding; HorizontalContentAlignment = HorizontalAlignment.Center; VerticalContentAlignment = VerticalAlignment.Center;
+                face = new Border { CornerRadius = new CornerRadius(radius), Background = Brushes.Transparent, Child = content };
+                var host = new FrameworkElementFactory(typeof(ContentPresenter));
+                Template = new ControlTemplate(typeof(Button)) { VisualTree = host };
+                Content = face; face.Padding = padding;
+                Loaded += delegate { Paint(); };
+                IsEnabledChanged += delegate { Opacity = IsEnabled ? 1 : Theme.DisabledOpacity; Paint(); };
+            }
+            protected virtual bool Lit { get { return IsMouseOver; } }
+            // Deepen the plate alone so labels stay at full contrast during a press.
+            internal static Brush Deeper(Brush fill)
+            {
+                if (fill == Brushes.Transparent || fill == Theme.Hover.Dark || fill == Theme.Hover.Light) return Theme.Pressed;
+                var s = fill as SolidColorBrush; if (s == null) return fill; var c = s.Color;
+                if (c.A < 232) return Theme.Frozen((byte)(c.A + 22), c.R, c.G, c.B);
+                return Theme.Frozen(c.A, (byte)(c.R * 0.86), (byte)(c.G * 0.86), (byte)(c.B * 0.86));
+            }
+            static bool Blue(Brush b) { return b == Theme.Selection.Dark || b == Theme.Selection.Light || b == Theme.Accent.Dark || b == Theme.Accent.Light; }
+            protected void Paint()
+            {
+                bool lit = Lit && IsEnabled; var fill = lit ? HoverBrush : NormalBrush; face.Background = IsPressed && IsEnabled ? Deeper(fill) : fill;
+                if (Blue(HoverBrush) || Blue(NormalBrush)) { var t = face.Child as MacText; if (t != null) t.Foreground = Blue(NormalBrush) || lit ? Theme.OnAccent : (Brush)Theme.Text; }
+                if (Outline != null) { face.BorderBrush = Outline; face.BorderThickness = new Thickness(1); }
+            }
+            protected override void OnIsPressedChanged(DependencyPropertyChangedEventArgs e) { base.OnIsPressedChanged(e); Paint(); }
+            protected override void OnMouseEnter(MouseEventArgs e) { base.OnMouseEnter(e); Paint(); }
+            protected override void OnMouseLeave(MouseEventArgs e) { base.OnMouseLeave(e); Paint(); }
+        }
+
+        class BarButton : FlatButton
+        {
+            bool open;
+            public BarButton(UIElement content, string name, double pad = 8) : base(content, new Thickness(pad, 0, pad, 0), 5) { Margin = new Thickness(0, 2, 0, 2); AutomationProperties.SetName(this, name); }
+            public bool Open { get { return open; } set { open = value; Paint(); } }
+            protected override bool Lit { get { return open || IsMouseOver; } }
+        }
+
+        // The wide macOS slider. Draws itself; the base class provides range handling and UI Automation.
+        internal class VolumeSlider : Slider
+        {
+            static readonly Tone Track = Theme.Duo(0x38FFFFFF, 0x38000000), Fill = Theme.Duo(0xFFF5F5F7, 0xFFFFFFFF), Dim = Theme.Duo(0x80F5F5F7, 0x80FFFFFF), Edge = Theme.Duo(0x78000000, 0x70000000);
+            static readonly Brush Ink = Theme.Frozen(0xFF, 0x55, 0x55, 0x5A);
+            bool muted, showing; public string Glyph; /* drawn over the left end, which is always filled */ public Brush Colour; // of the filled part, instead of the accent colour
+            public event Action<double> Changed; // by the user, not by Show
+            public VolumeSlider()
+            {
+                Template = null; Focusable = false; Minimum = 0; Maximum = 1; SmallChange = 0.02; LargeChange = 0.1;
+                IsKeyboardFocusedChanged += delegate { InvalidateVisual(); }; IsMouseCaptureWithinChanged += delegate { InvalidateVisual(); }; IsEnabledChanged += delegate { InvalidateVisual(); };
+            }
+            public void Show(double level, bool mute) { showing = true; if (!IsMouseCaptured) Value = level; showing = false; muted = mute; InvalidateVisual(); }
+            protected override void OnValueChanged(double a, double b) { base.OnValueChanged(a, b); InvalidateVisual(); if (!showing && Changed != null) Changed(b); }
+            protected override void OnRender(DrawingContext d)
+            {
+                double h = ActualHeight, r = h / 2, x = r + (ActualWidth - h) * Value;
+                d.DrawRoundedRectangle(Track, null, new Rect(0, 0, ActualWidth, h), r, r);
+                d.DrawRoundedRectangle(!IsEnabled ? Dim : Glyph == null ? muted ? Dim : Colour ?? Theme.Accent : muted ? Dim : Fill, null, new Rect(0, 0, x + r, h), r, r);
+                // A full white track still needs an edge against the light control centre.
+                if (Glyph != null && Theme.Light && ActualWidth >= h && h > 1) d.DrawRoundedRectangle(null, new Pen(Theme.Stroke, 1), new Rect(0.5, 0.5, ActualWidth - 1, h - 1), r, r);
+                bool active = IsKeyboardFocused || IsMouseCaptured; double ring = active ? 2 : 1;
+                d.DrawEllipse(IsEnabled ? Fill : Dim, new Pen(active ? Theme.Selection : IsEnabled ? Edge : Theme.Stroke, ring), new Point(x, r), r - ring / 2, r - ring / 2);
+                if (Glyph == null) return;
+                var t = new FormattedText(Glyph, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, new Typeface(Theme.Icons, FontStyles.Normal, FontWeights.Normal, FontStretches.Normal), h * 0.58, Ink, VisualTreeHelper.GetDpi(this).PixelsPerDip);
+                d.DrawText(t, new Point(r + 1 - t.Width / 2, r - t.Height / 2));
+            }
+            void Move(MouseEventArgs e) { Value = Math.Max(0, Math.Min(1, (e.GetPosition(this).X - ActualHeight / 2) / Math.Max(1, ActualWidth - ActualHeight))); }
+            protected override void OnPreviewMouseLeftButtonDown(MouseButtonEventArgs e) { e.Handled = true; CaptureMouse(); Move(e); }
+            protected override void OnMouseMove(MouseEventArgs e) { if (IsMouseCaptured) Move(e); }
+            protected override void OnPreviewMouseLeftButtonUp(MouseButtonEventArgs e) { ReleaseMouseCapture(); }
+        }
+
+        // ---------------------------------------------------------------- windows
+
+        // Creates a hidden, non-layered, never-activated topmost window with acrylic.
+        static HwndSource Overlay(string name, int x, int y, int w, int h, FrameworkElement root, MonitorInfo m, uint abgr, HwndSourceHook hook)
+        {
+            var s = new HwndSource(new HwndSourceParameters(name)
+            {
+                PositionX = x, PositionY = y, Width = w, Height = h, WindowStyle = unchecked((int)0x80000000),
+                ExtendedWindowStyle = (int)(Native.WS_EX_TOOLWINDOW | Native.WS_EX_NOACTIVATE | 0x8) // topmost
+            });
+            s.AddHook(hook);
+            s.CompositionTarget.BackgroundColor = Colors.Transparent;
+            Native.MakeOverlay(s.Handle, false);
+            int yes = 1; Native.DwmSetWindowAttribute(s.Handle, 12, ref yes, 4); // stay visible during "peek at desktop"
+            // Correct whether or not WPF runs per-monitor aware in this process.
+            double k = m.Scale / s.CompositionTarget.TransformToDevice.M11;
+            if (Math.Abs(k - 1) > 0.001) root.LayoutTransform = new ScaleTransform(k, k);
+            var back = new Border { Child = root, Background = Brushes.Transparent, UseLayoutRounding = true, SnapsToDevicePixels = true };
+            TextOptions.SetTextRenderingMode(back, TextRenderingMode.Grayscale); // ClearType fringes over a translucent window
+            if (!Native.EnableAcrylic(s.Handle, abgr)) back.Background = Theme.Panel;
+            s.RootVisual = back;
+            return s;
+        }
+
+        // An icon of another program. It gets the clicks as they are: many tell a press from a release and a double click from two.
+        class TrayButton : BarButton
+        {
+            public TrayIcon Icon; readonly System.Windows.Controls.Image image; bool down, left, moving; Point from; readonly TranslateTransform shift = new TranslateTransform();
+            // Pulled with the left button it goes along with the mouse, and Bar says where it has come to: Moving(this, place, dropped).
+            public Action<TrayButton, Point?, bool> Moving;
+            void EndMove(Point? at) { if (!moving) return; moving = false; shift.X = shift.Y = 0; Opacity = 1; Panel.SetZIndex(this, 0); if (Moving != null) Moving(this, at, true); }
+            public TrayButton(TrayIcon i) : base(new System.Windows.Controls.Image { Width = 16, Height = 16, Stretch = Stretch.Uniform }, "", 5)
+            {
+                image = (System.Windows.Controls.Image)((Border)Content).Child; RenderOptions.SetBitmapScalingMode(image, BitmapScalingMode.HighQuality); Show(i);
+                Click += delegate { Icon.Mouse(false, true, false); Icon.Mouse(false, false, false); }; // by a screen reader; the mouse does not come here
+                PreviewMouseDown += delegate (object s, MouseButtonEventArgs e) { if (e.ChangedButton != MouseButton.Left && e.ChangedButton != MouseButton.Right) return; e.Handled = true; down = true; left = e.ChangedButton == MouseButton.Left; from = e.GetPosition(null); Dismiss(); Place(); Icon.Mouse(!left, true, e.ClickCount == 2); if (left) CaptureMouse(); };
+                RenderTransform = shift; PreviewMouseMove += delegate (object s, MouseEventArgs e)
+                {
+                    if (!down || !left || !IsMouseCaptured) return; Point p = e.GetPosition(null); if (e.LeftButton != MouseButtonState.Pressed) { ReleaseMouseCapture(); return; }
+                    if (!moving) { if (Math.Abs(p.X - from.X) < 6 && Math.Abs(p.Y - from.Y) < 12) return; moving = true; Opacity = 0.75; Panel.SetZIndex(this, 1); }
+                    shift.X = p.X - from.X; if (Moving != null) Moving(this, p, false);
+                };
+                LostMouseCapture += delegate { EndMove(null); };
+                PreviewMouseUp += delegate (object s, MouseButtonEventArgs e) { if (e.ChangedButton != MouseButton.Left && e.ChangedButton != MouseButton.Right) return; e.Handled = true; if (moving) { if (e.ChangedButton == MouseButton.Left) { EndMove(e.GetPosition(null)); down = false; ReleaseMouseCapture(); } return; } bool was = down; down = false; if (IsMouseCaptured) { ReleaseMouseCapture(); was &= IsMouseOver; } if (was) Icon.Mouse(e.ChangedButton == MouseButton.Right, false, false); };
+                MouseEnter += delegate { Place(); Icon.Over(); }; MouseLeave += delegate { if (!IsMouseCaptured) down = false; };
+            }
+            public void Show(TrayIcon i)
+            {
+                if (Icon == null || Icon.Image != i.Image) image.Source = Adapt(i.Image);
+                Icon = i; if (AutomationProperties.GetName(this) != i.Tip) { AutomationProperties.SetName(this, i.Tip); ToolTip = i.Tip == "" ? null : i.Tip; }
+            }
+            // Some apps supply a white glyph even on a light bar. Only tint a one-colour mask, never a badge or a full icon.
+            static BitmapSource Adapt(BitmapSource source)
+            {
+                if (source == null || source.PixelWidth > 256 || source.PixelHeight > 256) return source;
+                try
+                {
+                    int w = source.PixelWidth, h = source.PixelHeight; var p = new byte[w * h * 4]; bool clear = false, light = Theme.Light;
+                    var mask = source.Format == PixelFormats.Bgra32 ? source : new FormatConvertedBitmap(source, PixelFormats.Bgra32, null, 0); mask.CopyPixels(p, w * 4, 0);
+                    for (int i = 0; i < p.Length; i += 4)
+                    {
+                        if (p[i + 3] < 32) { clear = true; continue; }
+                        int lo = Math.Min(p[i], Math.Min(p[i + 1], p[i + 2])), hi = Math.Max(p[i], Math.Max(p[i + 1], p[i + 2]));
+                        if (hi - lo > 16 || (light ? lo < 200 : hi > 55)) return source;
+                    }
+                    if (!clear) return source;
+                    var ink = ((SolidColorBrush)Theme.Text).Color;
+                    for (int i = 0; i < p.Length; i += 4) { p[i] = ink.B; p[i + 1] = ink.G; p[i + 2] = ink.R; }
+                    var b = BitmapSource.Create(w, h, source.DpiX, source.DpiY, PixelFormats.Bgra32, null, p, w * 4); b.Freeze(); return b;
+                }
+                catch (Exception) { return source; }
+            }
+            public void Place()
+            {
+                if (!IsVisible || ActualWidth < 1) return; Point a = PointToScreen(new Point(0, 0)), b = PointToScreen(new Point(ActualWidth, ActualHeight)); TrayModule.Place(Icon.Key, new RECT { Left = (int)a.X, Top = (int)a.Y, Right = (int)b.X, Bottom = (int)b.Y });
+            }
+        }
+
+        class Bar
+        {
+            public readonly ActiveApp Active; public readonly FrameworkElement Content; readonly StackPanel hidden = new StackPanel { Orientation = Orientation.Horizontal }, shown = new StackPanel { Orientation = Orientation.Horizontal }; bool behind;
+            public int Lower { get { return rect.Bottom; } }
+            public Action OpenNetwork;
+            // more: also those the user keeps behind the arrow.
+            public void Icons(List<TrayIcon> all, bool more)
+            {
+                behind = all.Any(i => !i.Shown); Fill(hidden, more ? all.Where(i => !i.Shown).ToList() : new List<TrayIcon>()); Fill(shown, all.Where(i => i.Shown).ToList()); Fit();
+                if (Monitor.Primary) { source.RootVisual.Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(delegate { if (!closed) foreach (var p in new[] { hidden, shown }) foreach (TrayButton b in p.Children) b.Place(); })); }
+            }
+            // An icon is being pulled: the arrow and what is behind it show, so that there is somewhere to pull it to. Left of the arrow is behind it, right of it beside the clock; off the bar means away, as on a Mac.
+            bool carrying, wasMore; readonly MenuBarModule owner;
+            void Carry(TrayButton b, Point? at, bool dropped)
+            {
+                if (!carrying && !dropped) { carrying = true; wasMore = owner.more; owner.more = true; owner.UpdateTray(); }
+                bool stay = b.Icon.Shown; Point c = chevron.TranslatePoint(new Point(chevron.ActualWidth / 2, 0), (UIElement)source.RootVisual); if (at != null) stay = at.Value.Y <= BarHeight * Monitor.Scale * 2.5 && at.Value.X > c.X;
+                if (!dropped) { ChevronIcon.Foreground = stay != b.Icon.Shown ? (Brush)Theme.Accent : Theme.Text; return; }
+                carrying = false; ChevronIcon.Foreground = Theme.Text; owner.more = wasMore || at != null && !stay && b.Icon.Shown; // one sees where it has gone
+                if (stay != b.Icon.Shown) TrayModule.Move(b.Icon, stay); owner.UpdateTray();
+            }
+            void Fill(StackPanel p, List<TrayIcon> want)
+            {
+                for (int i = p.Children.Count - 1; i >= 0; i--) if (!want.Any(w => w.Key == ((TrayButton)p.Children[i]).Icon.Key)) p.Children.RemoveAt(i);
+                for (int i = 0; i < want.Count; i++)
+                {
+                    var b = p.Children.OfType<TrayButton>().FirstOrDefault(x => x.Icon.Key == want[i].Key); if (b == null) b = new TrayButton(want[i]) { Moving = Carry }; else b.Show(want[i]);
+                    if (p.Children.IndexOf(b) != i) { p.Children.Remove(b); p.Children.Insert(i, b); }
+                }
+            }
+            public readonly MonitorInfo Monitor; public bool Visible { get; private set; }
+            public readonly MacText AppLabel, LayoutLabel, ClockLabel, VolumeIcon, NetIcon, BatteryIcon, BatteryLabel, ChevronIcon;
+            public readonly BarButton App, Volume, Network, Centre; public readonly FrameworkElement Battery;
+            readonly HwndSource source; readonly AppBar appbar; readonly BarButton chevron, search; RECT rect; bool closed;
+
+            public Bar(MenuBarModule o, MonitorInfo m)
+            {
+                owner = o; Monitor = m; Active = new ActiveApp(m.Handle); Active.Changed += delegate { AppLabel.Text = Active.Name; App.IsEnabled = Active.Window != IntPtr.Zero; };
+                var root = new DockPanel { LastChildFill = false, Background = Brushes.Transparent }; Content = root;
+                var left = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(8, 0, 0, 0) };
+                var right = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 8, 0) };
+                DockPanel.SetDock(left, Dock.Left); DockPanel.SetDock(right, Dock.Right); root.Children.Add(right); root.Children.Add(left);
+
+                var logo = new BarButton(Logo(16), "Меню системы", 10); Menu(o, logo, delegate { return o.MenuContent(o.LogoMenu()); }); left.Children.Add(logo);
+                AppLabel = Label("", 13, FontWeights.Bold); AppLabel.MaxWidth = 320; AppLabel.TextTrimming = TextTrimming.CharacterEllipsis; AppLabel.TipWhenTrimmed = true;
+                App = new BarButton(AppLabel, "Меню программы", 9); Menu(o, App, delegate { return o.MenuContent(o.AppMenu(this)); }); left.Children.Add(App); AppLabel.Text = Active.Name; App.IsEnabled = false;
+
+                ChevronIcon = Glyph("\uE70D", 10); chevron = new BarButton(ChevronIcon, "Остальные значки", 6); right.Children.Add(hidden); right.Children.Add(chevron); right.Children.Add(shown);
+                chevron.Click += delegate { o.CloseFlyout(); if (Features.Active("tray") && !Taskbar.Peeking) { o.more = !o.more; TrayModule.Sort(); o.UpdateTray(); } else Taskbar.TogglePeek(); };
+                LayoutLabel = Label("", 12, FontWeights.SemiBold); LayoutLabel.MinWidth = 20; LayoutLabel.TextAlignment = TextAlignment.Center;
+                var layout = new BarButton(LayoutLabel, "Раскладка клавиатуры"); layout.Click += delegate { o.CloseFlyout(); WinKey(0x20); }; right.Children.Add(layout);
+                VolumeIcon = Glyph("", 15); Volume = new BarButton(VolumeIcon, "Громкость"); Menu(o, Volume, o.VolumePanel); right.Children.Add(Volume);
+                NetIcon = Glyph("", 15); Network = new BarButton(NetIcon, "Сеть"); Menu(o, Network, delegate { return new NetworkPanel(o.CloseFlyout, delegate { if (o.flyout != null) o.flyout.Fit(); }, m.Bounds.Height / m.Scale - BarHeight - 18).View; }); right.Children.Add(Network);
+                BatteryIcon = Glyph("", 17); BatteryLabel = Label("", 12); BatteryLabel.Margin = new Thickness(0, 0, 5, 0);
+                var bat = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(8, 0, 8, 0), Visibility = Visibility.Collapsed }; bat.Children.Add(BatteryLabel); bat.Children.Add(BatteryIcon); Battery = bat; right.Children.Add(bat);
+                search = new BarButton(Glyph("\uE721", 13), "Поиск"); search.Click += delegate { o.CloseFlyout(); SpotlightModule.Toggle(); }; right.Children.Add(search);
+                Centre = new BarButton(ControlCentreIcon(), "Пункт управления"); right.Children.Add(Centre);
+                Action centre = delegate { o.Toggle(this, Centre, delegate { return o.CentrePanel(Monitor); }); }; // switched off, the button opens the Windows panel
+                Centre.Click += delegate { if (Features.Active("cc")) centre(); else { o.CloseFlyout(); WinKey(0x41); } };
+                Centre.MouseEnter += delegate { if (Features.Active("cc")) o.HoverMenu(Centre, centre); };
+                ClockLabel = Label(""); var clock = new BarButton(ClockLabel, "Дата и время"); clock.Click += delegate { o.CloseFlyout(); if (Features.Active("notes")) NotesModule.Toggle(Monitor); else WinKey(0x4E); }; right.Children.Add(clock);
+
+                root.MouseDown += delegate { o.CloseFlyout(); }; // an empty part of the bar
+                source = Overlay("MacShellBar", m.Bounds.Left, m.Bounds.Top, m.Bounds.Width, Thickness, root, m, Theme.Acrylic(Theme.BarTint),
+                    delegate (IntPtr h, int msg, IntPtr w, IntPtr l, ref bool handled) { return o.BarProc(this, msg, w, l, ref handled); });
+                appbar = new AppBar(source.Handle, AppBar.Top);
+                Fit();
+            }
+            int Thickness { get { return (int)Math.Round(BarHeight * Monitor.Scale); } }
+
+            void Menu(MenuBarModule o, BarButton b, Func<FrameworkElement> content)
+            {
+                Action toggle = delegate { o.Toggle(this, b, content); };
+                b.ClickMode = ClickMode.Press; b.Click += delegate { toggle(); }; if (b == Network) OpenNetwork = toggle;
+                b.MouseEnter += delegate { o.HoverMenu(b, toggle); };
+            }
+
+            // Shows the buttons of the functions that are on.
+            public void Fit()
+            {
+                bool tray = Features.Active("tray") && !Taskbar.Peeking; ChevronIcon.Text = tray ? (hidden.Children.Count > 0 ? "\uE76C" : "\uE76B") : Taskbar.Peeking ? "\uE70E" : "\uE70D"; chevron.Visibility = (tray ? behind || carrying : Taskbar.Managed) ? Visibility.Visible : Visibility.Collapsed;
+                search.Visibility = Features.Active("spot") ? Visibility.Visible : Visibility.Collapsed;
+                Centre.ClickMode = Features.Active("cc") ? ClickMode.Press : ClickMode.Release;
+            }
+
+            // Reserves the edge and moves there. Repeated calls change nothing unless the shell grants another place.
+            public void Place()
+            {
+                if (closed) return;
+                RECT r = appbar.Reserve(Monitor, Thickness + (int)Math.Round(AppBar.Gap * Monitor.Scale)); r.Bottom = r.Top + Thickness;
+                if (r.Left == rect.Left && r.Top == rect.Top && r.Right == rect.Right && r.Bottom == rect.Bottom) return;
+                rect = r;
+                Native.SetWindowPos(source.Handle, Native.HWND_TOPMOST, r.Left, r.Top, r.Width, r.Height, Native.SWP_NOACTIVATE);
+            }
+            public void Reregister()
+            {
+                // TaskbarCreated also comes without a restart; releasing first keeps Core's "registered" flag true to life.
+                appbar.Release(); appbar.Forget(); rect = new RECT(); Place();
+            }
+            public void ApplyVisibility()
+            {
+                bool show = !Shell.IsFullscreen(Monitor); if (show && Visible) return;
+                Visible = show;
+                if (Visible) Native.SetWindowPos(source.Handle, Native.HWND_TOPMOST, 0, 0, 0, 0, Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE | Native.SWP_SHOWWINDOW);
+                else Native.ShowWindow(source.Handle, Native.SW_HIDE);
+            }
+            public bool Hit(POINT p) { return p.X >= rect.Left && p.X < rect.Right && p.Y >= rect.Top && p.Y < rect.Bottom; }
+            public void Close() { if (closed) return; closed = true; Visible = false; appbar.Release(); source.Dispose(); }
+        }
+
+        // A menu or panel under a bar button.
+        internal class Flyout
+        {
+            public readonly MonitorInfo Monitor;
+            readonly HwndSource source; readonly DispatcherTimer poll; readonly FrameworkElement content; RECT rect; readonly bool hotkey;
+            readonly Func<POINT, bool> onBar; readonly Action close;
+            static readonly int[] Buttons = { 1, 2, 4, 5, 6 }; readonly bool[] down = new bool[Buttons.Length];
+
+            public Flyout(MonitorInfo m, FrameworkElement content, FrameworkElement owner, Func<POINT, bool> onBar, Action close)
+            {
+                Monitor = m; this.content = content; this.onBar = onBar; this.close = close;
+                Point a = owner.PointToScreen(new Point(0, 0)), b = owner.PointToScreen(new Point(0, owner.ActualHeight));
+                source = Overlay("MacShellMenu", (int)a.X, (int)b.Y, 10, 10, content, m, Theme.Acrylic(Theme.Glass), Proc);
+                source.CompositionTarget.RenderMode = RenderMode.SoftwareOnly; // every window drawn by the graphics card leaves 4 handles behind after closing; a menu opens often
+                Win.Round(source.Handle);
+                var root = (FrameworkElement)source.RootVisual;
+                root.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+                Matrix t = source.CompositionTarget.TransformToDevice;
+                int w = (int)Math.Ceiling(root.DesiredSize.Width * t.M11), h = (int)Math.Ceiling(root.DesiredSize.Height * t.M22), gap = (int)Math.Round(6 * m.Scale);
+                int x = Math.Max(m.Bounds.Left + gap, Math.Min((int)a.X, m.Bounds.Right - w - gap)), y = (int)b.Y + gap;
+                rect = new RECT { Left = x, Top = y, Right = x + w, Bottom = y + h };
+                Native.SetWindowPos(source.Handle, Native.HWND_TOPMOST, x, y, w, h, Native.SWP_NOACTIVATE);
+                root.UpdateLayout();
+                Native.SetWindowPos(source.Handle, Native.HWND_TOPMOST, 0, 0, 0, 0, Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE | Native.SWP_SHOWWINDOW);
+                hotkey = Win.RegisterHotKey(source.Handle, 1, 0x4000, 0x1B); // Esc closes the menu and does not reach the app below
+                for (int i = 0; i < Buttons.Length; i++) down[i] = (Win.GetAsyncKeyState(Buttons[i]) & 0x8000) != 0;
+                Win.GetAsyncKeyState(0x1B);
+                poll = new DispatcherTimer(DispatcherPriority.Input) { Interval = TimeSpan.FromMilliseconds(30) }; poll.Tick += delegate { Poll(); }; poll.Start();
+            }
+            // The content has another height now.
+            public void Fit()
+            {
+                var root = (FrameworkElement)source.RootVisual; if (root == null) return;
+                root.UpdateLayout(); root.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+                int h = (int)Math.Ceiling(root.DesiredSize.Height * source.CompositionTarget.TransformToDevice.M22);
+                if (h != rect.Height) { rect.Bottom = rect.Top + h; Native.SetWindowPos(source.Handle, IntPtr.Zero, 0, 0, rect.Width, h, Native.SWP_NOMOVE | Native.SWP_NOZORDER | Native.SWP_NOACTIVATE); }
+                Matrix t = source.CompositionTarget.TransformFromDevice; var size = new Size(rect.Width * t.M11, rect.Height * t.M22);
+                root.Measure(size); root.Arrange(new Rect(size)); root.UpdateLayout(); // the measuring above must not stay
+            }
+            IntPtr Proc(IntPtr h, int msg, IntPtr w, IntPtr l, ref bool handled)
+            {
+                if (msg == 0x21) { handled = true; return new IntPtr(3); }
+                if (msg == 0x312) { handled = true; source.Dispatcher.BeginInvoke(close); }
+                return IntPtr.Zero;
+            }
+            void Poll()
+            {
+                bool pressed = false;
+                for (int i = 0; i < Buttons.Length; i++)
+                {
+                    int s = Win.GetAsyncKeyState(Buttons[i]); bool d = (s & 0x8000) != 0;
+                    if (!down[i] && (d || (s & 1) != 0)) pressed = true; // the low bit catches clicks shorter than the interval
+                    down[i] = d;
+                }
+                if (!hotkey && (Win.GetAsyncKeyState(0x1B) & 0x8001) != 0) { close(); return; }
+                if (!pressed) return;
+                POINT p; Native.GetCursorPos(out p);
+                if (p.X >= rect.Left && p.X < rect.Right && p.Y >= rect.Top && p.Y < rect.Bottom) return;
+                if (!onBar(p)) close(); // the bar handles its own clicks
+            }
+            public void Close()
+            {
+                poll.Stop();
+                if (hotkey) Win.UnregisterHotKey(source.Handle, 1);
+                var cleanup = content.Tag as Action; if (cleanup != null) cleanup();
+                Native.ShowWindow(source.Handle, Native.SW_HIDE);
+                source.Dispatcher.BeginInvoke(new Action(source.Dispose)); // may be inside this window's own click event
+            }
+        }
+
+        // ---------------------------------------------------------------- active application
+
+        class ActiveApp
+        {
+            public event Action Changed;
+            public string Name = "Проводник"; public IntPtr Window; // zero for the desktop
+            readonly IntPtr monitor; IntPtr last; int seq;
+            public ActiveApp(IntPtr monitor) { this.monitor = monitor; }
+            static readonly Dictionary<string, string> names = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            // Shell surfaces that take focus for a moment; the app below stays "active", as on macOS.
+            static readonly HashSet<string> Hosts = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "StartMenuExperienceHost.exe", "SearchHost.exe", "ShellExperienceHost.exe", "ShellHost.exe", "TextInputHost.exe", "LockApp.exe" };
+            static readonly HashSet<string> Transient = new HashSet<string> { "ForegroundStaging", "XamlExplorerHostIslandWindow", "MultitaskingViewFrame", "TaskListThumbnailWnd", "Shell_TrayWnd", "Shell_SecondaryTrayWnd", "NotifyIconOverflowWindow", "TopLevelWindowForOverflowXamlIsland" };
+
+            public static bool Passing(IntPtr h, string cls)
+            {
+                if (Transient.Contains(cls)) return true; uint pid; Native.GetWindowThreadProcessId(h, out pid); string path = Native.ProcessPath(pid); return path != null && Hosts.Contains(System.IO.Path.GetFileName(path));
+            }
+            bool Here(IntPtr h) { return h != IntPtr.Zero && Native.IsWindowVisible(h) && !Native.IsIconic(h) && !Shell.Cloaked(h) && Native.MonitorFromWindow(h, 2) == monitor; }
+            // The first window here that has a place in the taskbar; the rules of Shell.Windows without asking for its program.
+            IntPtr Topmost()
+            {
+                IntPtr found = IntPtr.Zero; uint me = GapsNative.GetCurrentProcessId();
+                Native.EnumWindows(delegate (IntPtr h, IntPtr l)
+                {
+                    if (!Here(h)) return true; long ex = Native.GetWindowLongPtr(h, Native.GWL_EXSTYLE).ToInt64(); bool app = (ex & Native.WS_EX_APPWINDOW) != 0;
+                    if ((ex & (Native.WS_EX_TOOLWINDOW | Native.WS_EX_TRANSPARENT)) != 0 || (!app && (Native.GetWindow(h, 4) != IntPtr.Zero || (ex & Native.WS_EX_NOACTIVATE) != 0))) return true;
+                    uint pid; Native.GetWindowThreadProcessId(h, out pid); string c = Native.Class(h); if (pid == me || c == "Progman" || c == "WorkerW" || Native.Text(h).Length == 0) return true; found = h; return false;
+                }, IntPtr.Zero); return found;
+            }
+            // front: the active window is on this monitor. Without one, the topmost window here.
+            public void Refresh(bool front)
+            {
+                IntPtr h = Shell.Foreground; string cls = h == IntPtr.Zero ? "" : Native.Class(h);
+                if (front && (cls == "Progman" || cls == "WorkerW")) { last = IntPtr.Zero; Set("Проводник", IntPtr.Zero); return; }
+                if (!front || cls == "" || !Here(h) || Passing(h, cls))
+                {
+                    h = last; if (!Here(h)) h = Topmost();
+                    if (h == IntPtr.Zero) { last = h; Set("Проводник", h); return; } cls = Native.Class(h);
+                }
+                uint pid; Native.GetWindowThreadProcessId(h, out pid);
+                string path = Native.ProcessPath(pid), exe = path == null ? null : System.IO.Path.GetFileName(path);
+                last = h;
+                if (string.Equals(exe, "explorer.exe", StringComparison.OrdinalIgnoreCase))
+                { Set("Проводник", cls == "CabinetWClass" || cls == "ExploreWClass" ? h : IntPtr.Zero); return; }
+
+                string title = Native.Text(h), key = path, aumid = null;
+                if (string.Equals(exe, "ApplicationFrameHost.exe", StringComparison.OrdinalIgnoreCase))
+                {
+                    aumid = Shell.WindowAumid(h); path = null;
+                    IntPtr core = Native.FindWindowEx(h, IntPtr.Zero, "Windows.UI.Core.CoreWindow", null);
+                    if (core != IntPtr.Zero) { uint p; Native.GetWindowThreadProcessId(core, out p); path = Native.ProcessPath(p); }
+                    key = aumid ?? path;
+                }
+                string known;
+                if (key == null) { Set(title.Length > 0 ? title : "Программа", h); return; }
+                if (names.TryGetValue(key, out known)) { Set(known ?? (title.Length > 0 ? title : System.IO.Path.GetFileNameWithoutExtension(path ?? key)), h); return; }
+                Set(Name, IntPtr.Zero); // Until the new name arrives the menu must not act on the previous window.
+                int mine = seq; var d = Dispatcher.CurrentDispatcher;
+                Task.Run(delegate
+                {
+                    string n = null; try { n = Resolve(path, aumid); } catch (Exception e) { Log.Error("bar name", e); }
+                    d.BeginInvoke(new Action(delegate { names[key] = n; if (mine == seq) Refresh(Shell.Foreground == h); }));
+                });
+            }
+            void Set(string n, IntPtr w) { seq++; if (n == Name && w == Window) return; Name = n; Window = w; if (Changed != null) Changed(); }
+
+            // The name the Start menu shows for packaged apps, FileDescription for the rest.
+            static string Resolve(string path, string aumid)
+            {
+                string n = aumid == null ? null : StartName(aumid);
+                if (n == null && path != null)
+                {
+                    int i = path.IndexOf("\\WindowsApps\\", StringComparison.OrdinalIgnoreCase);
+                    if (i >= 0)
+                    {
+                        string dir = path.Substring(i + 13).Split('\\')[0]; int a = dir.IndexOf('_'), b = dir.LastIndexOf('_'); // name_version_arch_resource_publisher
+                        if (a > 0 && b > a) n = StartName(dir.Substring(0, a) + dir.Substring(b) + "!App");
+                    }
+                    if (n == null) n = FileVersionInfo.GetVersionInfo(path).FileDescription;
+                }
+                if (n == null) return null;
+                n = n.Trim(); if (n.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) n = n.Substring(0, n.Length - 4);
+                return n.Length == 0 ? null : n;
+            }
+            static string StartName(string aumid)
+            {
+                Guid iid = typeof(IBarShellItem).GUID; IBarShellItem item; IntPtr p;
+                if (Win.SHCreateItemFromParsingName("shell:AppsFolder\\" + aumid, IntPtr.Zero, ref iid, out item) != 0 || item == null) return null;
+                try { if (item.GetDisplayName(0, out p) != 0) return null; try { return Marshal.PtrToStringUni(p); } finally { Marshal.FreeCoTaskMem(p); } }
+                finally { Marshal.ReleaseComObject(item); }
+            }
+        }
+
+        static class KeyboardLayout
+        {
+            static IntPtr lastHkl; static string lastText;
+            public static string Current()
+            {
+                IntPtr h = Native.GetForegroundWindow(); if (h == IntPtr.Zero) return lastText;
+                uint pid, tid = Native.GetWindowThreadProcessId(h, out pid); string c = Native.Class(h);
+                if (c == "ConsoleWindowClass")
+                {
+                    // Windows reports the console program's thread here; the IME window belongs to the real UI thread.
+                    IntPtr ime = Win.ImmGetDefaultIMEWnd(h); if (ime != IntPtr.Zero) tid = Native.GetWindowThreadProcessId(ime, out pid);
+                }
+                else if (c == "ApplicationFrameWindow")
+                {
+                    IntPtr core = Native.FindWindowEx(h, IntPtr.Zero, "Windows.UI.Core.CoreWindow", null); if (core != IntPtr.Zero) tid = Native.GetWindowThreadProcessId(core, out pid);
+                }
+                else
+                {
+                    var g = new Win.GUITHREADINFO { Size = Marshal.SizeOf(typeof(Win.GUITHREADINFO)) };
+                    if (Win.GetGUIThreadInfo(tid, ref g) && g.Focus != IntPtr.Zero) tid = Native.GetWindowThreadProcessId(g.Focus, out pid);
+                }
+                IntPtr hkl = Win.GetKeyboardLayout(tid); if (hkl == IntPtr.Zero) return lastText;
+                if (hkl == lastHkl) return lastText;
+                lastHkl = hkl;
+                try { string s = CultureInfo.GetCultureInfo((int)(hkl.ToInt64() & 0xFFFF)).TwoLetterISOLanguageName.ToUpperInvariant(); lastText = s == "RU" ? "РУ" : s == "UK" ? "УК" : s; }
+                catch (CultureNotFoundException) { lastText = "??"; }
+                return lastText;
+            }
+        }
+
+        static class SystemInfo
+        {
+            static string Reg(string key, string name) { return Convert.ToString(Registry.GetValue("HKEY_LOCAL_MACHINE\\" + key, name, null)); }
+            public static string Windows()
+            {
+                const string k = @"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
+                string name = Reg(k, "ProductName"), build = Reg(k, "CurrentBuild"); int b; int.TryParse(build, out b);
+                if (b >= 22000) name = name.Replace("Windows 10", "Windows 11");
+                return name + " " + Reg(k, "DisplayVersion") + "\nсборка " + build + "." + Reg(k, "UBR");
+            }
+            public static string Cpu() { return string.Join(" ", Reg(@"HARDWARE\DESCRIPTION\System\CentralProcessor\0", "ProcessorNameString").Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries)); }
+            public static string Memory()
+            {
+                ulong kb; return Win.GetPhysicallyInstalledSystemMemory(out kb) ? Math.Round(kb / 1048576.0) + " ГБ" : "неизвестно";
+            }
+            public static string Gpu()
+            {
+                var names = new List<string>(); var d = new Win.DISPLAY_DEVICE { Size = Marshal.SizeOf(typeof(Win.DISPLAY_DEVICE)) };
+                for (uint i = 0; Win.EnumDisplayDevices(null, i, ref d, 0); i++) if ((d.Flags & 1) != 0 && !names.Contains(d.Name)) names.Add(d.Name);
+                return names.Count == 0 ? "неизвестно" : string.Join("\n", names);
+            }
+        }
+
+        // ---------------------------------------------------------------- sound
+
+        // The default output device. All state lives on the UI thread; COM callbacks only post to it.
+        internal class Audio
+        {
+            public event Action Changed;
+            public bool Present { get; protected set; } public bool Muted { get; protected set; } public double Level { get; protected set; }
+            public string Id { get { return id; } }
+            public event Action Devices;                             // one has been plugged in or taken out
+            void PostDevices() { ui.BeginInvoke(new Action(delegate { if (running && Devices != null) Devices(); })); }
+            public string DeviceName; readonly bool input; // input: the microphone. Only its level is read and set, nothing is ever recorded.
+            public Audio() : this(false) { }
+            public Audio(bool input) { this.input = input; DeviceName = None; }
+            string None { get { return input ? "Нет микрофона" : "Нет устройства вывода"; } }
+            Dispatcher ui; DispatcherTimer attach; bool running;
+            IBarDeviceEnumerator devices; IBarEndpointVolume volume; IBarDevice device; string id;
+            DeviceEvents deviceEvents; VolumeEvents volumeEvents; // referenced here while COM holds them
+            Guid context = Guid.NewGuid();
+
+            public void Start(Dispatcher d)
+            {
+                ui = d; running = true;
+                attach = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) }; attach.Tick += delegate { attach.Stop(); Attach(); };
+                Attach();
+            }
+            public void Stop() { running = false; if (attach != null) attach.Stop(); Detach(); DropDevices(); }
+
+            void Attach()
+            {
+                if (!running) return;
+                Detach();
+                try
+                {
+                    if (devices == null)
+                    {
+                        devices = (IBarDeviceEnumerator)new BarDeviceEnumerator();
+                        deviceEvents = new DeviceEvents(this); Marshal.ThrowExceptionForHR(devices.RegisterEndpointNotificationCallback(deviceEvents));
+                    }
+                    int hr = devices.GetDefaultAudioEndpoint(input ? 1 : 0, 1, out device);
+                    if (hr == 0 && device != null)
+                    {
+                        object o; Guid iid = typeof(IBarEndpointVolume).GUID;
+                        Marshal.ThrowExceptionForHR(device.Activate(ref iid, 23, IntPtr.Zero, out o)); volume = (IBarEndpointVolume)o;
+                        volumeEvents = new VolumeEvents(this); Marshal.ThrowExceptionForHR(volume.RegisterControlChangeNotify(volumeEvents));
+                        device.GetId(out id); DeviceName = FriendlyName(device) ?? (input ? "Микрофон" : "Устройство вывода"); Read(); Present = true;
+                    }
+                    else if (hr != unchecked((int)0x80070490)) Marshal.ThrowExceptionForHR(hr); // anything but "not found"
+                }
+                catch (Exception e) { Log.Error(input ? "bar: microphone unavailable, will retry" : "bar: sound unavailable, will retry", e); Detach(); DropDevices(); }
+                Raise();
+            }
+            void Detach()
+            {
+                if (volume != null)
+                {
+                    try { if (volumeEvents != null) volume.UnregisterControlChangeNotify(volumeEvents); } catch (Exception) { } // the device may be gone
+                    Marshal.ReleaseComObject(volume); volume = null;
+                }
+                if (device != null) { Marshal.ReleaseComObject(device); device = null; }
+                volumeEvents = null; id = null; Present = false; Level = 0; Muted = false; DeviceName = None;
+            }
+            void DropDevices()
+            {
+                if (devices == null) return;
+                try { devices.UnregisterEndpointNotificationCallback(deviceEvents); } catch (Exception) { }
+                Marshal.ReleaseComObject(devices); devices = null; deviceEvents = null;
+            }
+            void Read()
+            {
+                float v; bool m;
+                Marshal.ThrowExceptionForHR(volume.GetMasterVolumeLevelScalar(out v)); Marshal.ThrowExceptionForHR(volume.GetMute(out m));
+                Level = v; Muted = m;
+            }
+            protected void Raise() { if (Changed != null) Changed(); }
+
+            // Once a minute: notices a restarted audio service, whose callbacks are lost.
+            public void Check()
+            {
+                if (!running) return;
+                if (volume == null) { Attach(); return; }
+                double l = Level; bool m = Muted;
+                try { Read(); if (Math.Abs(l - Level) > 0.0001 || m != Muted) Raise(); } catch (Exception) { DropDevices(); Attach(); }
+            }
+            public virtual void SetLevel(double v)
+            {
+                if (volume == null) return;
+                v = Math.Max(0, Math.Min(1, v));
+                try
+                {
+                    Marshal.ThrowExceptionForHR(volume.SetMasterVolumeLevelScalar((float)v, ref context)); Level = v;
+                    if (Muted && v > 0 && !input) { volume.SetMute(false, ref context); Muted = false; } // a microphone that is off stays off until the user says so
+                }
+                catch (Exception) { Reattach(); }
+                Raise();
+            }
+            public void Step(double d) { SetLevel(Level + d); }
+            public virtual void SetMuted(bool m)
+            {
+                if (volume == null) return;
+                try { int hr = volume.SetMute(m, ref context); if (hr < 0) Marshal.ThrowExceptionForHR(hr); Muted = m; } catch (Exception) { Reattach(); }
+                Raise();
+            }
+            void Reattach() { attach.Stop(); attach.Start(); }
+            void PostReattach() { ui.BeginInvoke(new Action(delegate { if (running) Reattach(); })); }
+            void PostState(VolumeEvents from, double level, bool muted)
+            {
+                ui.BeginInvoke(new Action(delegate { if (from != volumeEvents) return; Level = level; Muted = muted; Raise(); }));
+            }
+
+            internal static string FriendlyName(IBarDevice d)
+            {
+                IPropertyStore s; if (d.OpenPropertyStore(0, out s) != 0 || s == null) return null;
+                try
+                {
+                    var k = new PROPERTYKEY { Fmt = new Guid("a45c254e-df1c-4efd-8020-67d146a850e0"), Pid = 14 }; PROPVARIANT v;
+                    if (s.GetValue(ref k, out v) != 0) return null;
+                    try { return v.Vt == 31 ? Marshal.PtrToStringUni(v.Ptr) : null; } finally { Native.PropVariantClear(ref v); }
+                }
+                finally { Marshal.ReleaseComObject(s); }
+            }
+
+            class VolumeEvents : IBarEndpointVolumeCallback
+            {
+                readonly Audio a; public VolumeEvents(Audio a) { this.a = a; }
+                // AUDIO_VOLUME_NOTIFICATION_DATA: GUID context, BOOL muted, float master, ...
+                public int OnNotify(IntPtr p)
+                {
+                    if (p == IntPtr.Zero) return 0;
+                    bool m = Marshal.ReadInt32(p, 16) != 0; float v = BitConverter.ToSingle(BitConverter.GetBytes(Marshal.ReadInt32(p, 20)), 0);
+                    a.PostState(this, v, m); return 0;
+                }
+            }
+            class DeviceEvents : IBarNotificationClient
+            {
+                readonly Audio a; public DeviceEvents(Audio a) { this.a = a; }
+                public int OnDeviceStateChanged(string id, uint state) { if (id == a.id || a.id == null) a.PostReattach(); a.PostDevices(); return 0; }
+                public int OnDeviceAdded(string id) { return 0; }
+                public int OnDeviceRemoved(string id) { if (id == a.id) a.PostReattach(); return 0; }
+                public int OnDefaultDeviceChanged(int flow, int role, string id) { if (flow == (a.input ? 1 : 0) && role == 1) a.PostReattach(); return 0; }
+                public int OnPropertyValueChanged(string id, PROPERTYKEY key) { return 0; }
+            }
+        }
+
+        // ---------------------------------------------------------------- native
+
+        internal static void RoundWindow(IntPtr h) { Win.Round(h); }
+        internal static class Win
+        {
+            [StructLayout(LayoutKind.Sequential)] public struct POWERSTATUS { public byte Ac, Flag, Percent, Saver; public int Life, Full; }
+            [StructLayout(LayoutKind.Sequential)] public struct GUITHREADINFO { public int Size, Flags; public IntPtr Active, Focus, Capture, MenuOwner, MoveSize, Caret; public RECT CaretRect; }
+            [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+            public struct DISPLAY_DEVICE
+            {
+                public int Size; [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string Device; [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string Name;
+                public int Flags; [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string Id; [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string Key;
+            }
+            [DllImport("kernel32.dll")] public static extern bool GetSystemPowerStatus(out POWERSTATUS s);
+            [DllImport("kernel32.dll")] public static extern bool GetPhysicallyInstalledSystemMemory(out ulong kb);
+            [DllImport("iphlpapi.dll")] public static extern int GetBestInterface(uint addr, out uint index);
+            [DllImport("powrprof.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.U1)] public static extern bool SetSuspendState([MarshalAs(UnmanagedType.U1)] bool hibernate, [MarshalAs(UnmanagedType.U1)] bool force, [MarshalAs(UnmanagedType.U1)] bool noWake);
+            [DllImport("user32.dll")] public static extern bool LockWorkStation();
+            [DllImport("user32.dll", EntryPoint = "SystemParametersInfoW")] public static extern bool SystemParametersInfo(uint action, uint param, ref RECT r, uint flags);
+            [DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr h);
+            [DllImport("user32.dll")] public static extern short GetAsyncKeyState(int vk);
+            [DllImport("user32.dll")] public static extern bool RegisterHotKey(IntPtr h, int id, uint mod, uint vk);
+            [DllImport("user32.dll")] public static extern bool UnregisterHotKey(IntPtr h, int id);
+            [DllImport("user32.dll")] public static extern IntPtr GetKeyboardLayout(uint thread);
+            [DllImport("user32.dll")] public static extern bool GetGUIThreadInfo(uint thread, ref GUITHREADINFO i);
+            [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern bool EnumDisplayDevices(string dev, uint i, ref DISPLAY_DEVICE d, uint flags);
+            [DllImport("imm32.dll")] public static extern IntPtr ImmGetDefaultIMEWnd(IntPtr h);
+            [DllImport("shell32.dll", CharSet = CharSet.Unicode)] public static extern int SHCreateItemFromParsingName(string name, IntPtr bc, ref Guid iid, [MarshalAs(UnmanagedType.Interface)] out IBarShellItem item);
+
+            // Windows 11 rounded corners with its own shadow, and a thin light border.
+            public static void Round(IntPtr h) { int v = 2; Native.DwmSetWindowAttribute(h, 33, ref v, 4); v = Theme.Pick(0x00504C4C, 0x00C8C4C4); Native.DwmSetWindowAttribute(h, 34, ref v, 4); }
+        }
+    }
+
+    [ComImport, Guid("43826d1e-e718-42ee-bc55-a1e261c37bfe"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IBarShellItem
+    {
+        [PreserveSig] int BindToHandler(IntPtr bc, ref Guid bhid, ref Guid iid, out IntPtr p);
+        [PreserveSig] int GetParent(out IntPtr p);
+        [PreserveSig] int GetDisplayName(uint kind, out IntPtr name);
+    }
+
+    [ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")] class BarDeviceEnumerator { }
+
+    [ComImport, Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IBarDeviceEnumerator
+    {
+        [PreserveSig] int EnumAudioEndpoints(int flow, int mask, out IntPtr list);
+        [PreserveSig] int GetDefaultAudioEndpoint(int flow, int role, out IBarDevice device);
+        [PreserveSig] int GetDevice([MarshalAs(UnmanagedType.LPWStr)] string id, out IBarDevice device);
+        [PreserveSig] int RegisterEndpointNotificationCallback(IBarNotificationClient c);
+        [PreserveSig] int UnregisterEndpointNotificationCallback(IBarNotificationClient c);
+    }
+
+    [ComImport, Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IBarDevice
+    {
+        [PreserveSig] int Activate(ref Guid iid, int context, IntPtr p, [MarshalAs(UnmanagedType.IUnknown)] out object o);
+        [PreserveSig] int OpenPropertyStore(int access, out IPropertyStore s);
+        [PreserveSig] int GetId([MarshalAs(UnmanagedType.LPWStr)] out string id);
+        [PreserveSig] int GetState(out int state);
+    }
+
+    [ComImport, Guid("5CDF2C82-841E-4546-9722-0CF74078229A"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IBarEndpointVolume
+    {
+        [PreserveSig] int RegisterControlChangeNotify(IBarEndpointVolumeCallback c);
+        [PreserveSig] int UnregisterControlChangeNotify(IBarEndpointVolumeCallback c);
+        [PreserveSig] int GetChannelCount(out uint n);
+        [PreserveSig] int SetMasterVolumeLevel(float db, ref Guid ctx);
+        [PreserveSig] int SetMasterVolumeLevelScalar(float v, ref Guid ctx);
+        [PreserveSig] int GetMasterVolumeLevel(out float db);
+        [PreserveSig] int GetMasterVolumeLevelScalar(out float v);
+        [PreserveSig] int SetChannelVolumeLevel(uint ch, float db, ref Guid ctx);
+        [PreserveSig] int SetChannelVolumeLevelScalar(uint ch, float v, ref Guid ctx);
+        [PreserveSig] int GetChannelVolumeLevel(uint ch, out float db);
+        [PreserveSig] int GetChannelVolumeLevelScalar(uint ch, out float v);
+        [PreserveSig] int SetMute([MarshalAs(UnmanagedType.Bool)] bool mute, ref Guid ctx);
+        [PreserveSig] int GetMute([MarshalAs(UnmanagedType.Bool)] out bool mute);
+    }
+
+    [ComImport, Guid("657804FA-D6AD-4496-8A60-352752AF4F89"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IBarEndpointVolumeCallback { [PreserveSig] int OnNotify(IntPtr data); }
+
+    [ComImport, Guid("7991EEC9-7E89-4D85-8390-6C703CEC60C0"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IBarNotificationClient
+    {
+        [PreserveSig] int OnDeviceStateChanged([MarshalAs(UnmanagedType.LPWStr)] string id, uint state);
+        [PreserveSig] int OnDeviceAdded([MarshalAs(UnmanagedType.LPWStr)] string id);
+        [PreserveSig] int OnDeviceRemoved([MarshalAs(UnmanagedType.LPWStr)] string id);
+        [PreserveSig] int OnDefaultDeviceChanged(int flow, int role, [MarshalAs(UnmanagedType.LPWStr)] string id);
+        [PreserveSig] int OnPropertyValueChanged([MarshalAs(UnmanagedType.LPWStr)] string id, PROPERTYKEY key);
+    }
+}

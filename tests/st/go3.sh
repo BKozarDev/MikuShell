@@ -1,0 +1,1 @@
+cd /e/MacShell/Project; for i in $(seq 1 1500); do t=$(powershell -NoProfile -ExecutionPolicy Bypass -File tests/idle.ps1 | tr -d '\r'); [ "$t" -gt 25 ] && ! powershell -NoProfile -ExecutionPolicy Bypass -File tests/toast/w.ps1 | grep -q '^front dota2' && { echo "idle $t, no game"; exit; }; sleep 4; done; echo "user is active"

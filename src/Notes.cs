@@ -1,0 +1,555 @@
+// Notifications as on a Mac. Two independent parts:
+//   NotesToasts moves the toasts of Windows, as they are, to the upper right corner;
+//   NotesWindow is the notification centre with the calendar, opened by the clock.
+// The text of notifications is private: it stays in the memory of this process and never gets into the log, not even in an error.
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Controls;
+using System.Windows.Interop;
+using System.Windows.Media;
+using System.Windows.Media.Animation;
+using System.Windows.Media.Imaging;
+using System.Windows.Threading;
+using Microsoft.Win32;
+using Windows.Foundation;
+using Windows.UI.Notifications;
+using Windows.UI.Notifications.Management;
+using Point = System.Windows.Point;
+using Rect = System.Windows.Rect;
+using Size = System.Windows.Size;
+
+namespace MacShell
+{
+    public class NotesModule : IModule
+    {
+        static NotesModule current; internal static NotesSystem Source = new NotesSystem(); // tests replace it
+        NotesWindow window; NotesToasts toasts; BannerWindow banner; DispatcherTimer prewarm; bool stopped, mac; readonly Dispatcher ui = Dispatcher.CurrentDispatcher;
+        // A new toast, on the UI thread. Whatever goes wrong here, the toast of Windows is shown.
+        void Banner(Toast t) { if (stopped) return; try { if (banner != null && banner.Light != Theme.Light) NoBanner(); if (banner == null) banner = new BannerWindow(toasts); banner.Show(t); } catch (Exception e) { NotesSystem.Fail("banner window", e); NoBanner(); toasts.Native(t.Number); } }
+        void Near() { if (banner == null || !banner.IsOpen) return; try { banner.Place(); } catch (Exception e) { NotesSystem.Fail("banner place", e); NoBanner(); } }
+        void NoBanner() { var b = banner; banner = null; if (b != null) try { b.Dispose(); } catch (Exception e) { NotesSystem.Fail("banner stop", e); } }
+
+        // ---------------------------------------------------------------- for the other modules, UI thread only
+        internal static int Beside { get { return current == null || current.toasts == null ? 0 : current.toasts.Beside; } } // the width our panel takes at the right edge
+        public static bool IsOpen { get { return current != null && current.window != null && current.window.IsOpen; } }
+        public static void Toggle() { Toggle(null); }
+        // m: the monitor whose clock was clicked; null: the one with the pointer.
+        public static void Toggle(MonitorInfo m) { var c = current; if (c != null) c.Guard(delegate { c.ToggleNow(m); }); }
+        public static void Dismiss() { var m = current; if (m != null && m.window != null) m.Guard(delegate { m.window.Close(); }); }
+
+        public void Start()
+        {
+            current = this; mac = Features.Active("icons"); toasts = new NotesToasts(t => ui.BeginInvoke(new Action(delegate { Banner(t); })), () => ui.BeginInvoke(new Action(delegate { BannerRow.Gone(); if (banner != null) banner.Gone(); })), () => ui.BeginInvoke(new Action(delegate { if (banner != null) banner.Out(); })));
+            Shell.DisplaysChanged += OnDisplays; Shell.FullscreenChanged += OnFullscreen; Shell.ForegroundChanged += OnForeground; Shell.WindowsChanged += toasts.Check; Features.Changed += OnFeatures;
+            // Making the window and the first question to Windows take longer than the panel may need to appear.
+            prewarm = new DispatcherTimer(DispatcherPriority.ApplicationIdle) { Interval = TimeSpan.FromSeconds(2) }; prewarm.Tick += delegate { prewarm.Stop(); Guard(delegate { Make(); window.Warm(); }); }; prewarm.Start();
+        }
+        public void Stop()
+        {
+            if (stopped) return; stopped = true; if (current == this) current = null;
+            prewarm.Stop(); Shell.DisplaysChanged -= OnDisplays; Shell.FullscreenChanged -= OnFullscreen; Shell.ForegroundChanged -= OnForeground; Shell.WindowsChanged -= toasts.Check; Features.Changed -= OnFeatures;
+            Drop(); toasts.Stop(); NoBanner(); BannerRow.Gone();
+        }
+        void Guard(Action a) { try { a(); } catch (Exception e) { NotesSystem.Fail("panel", e); Drop(); } }
+        void Drop() { var w = window; window = null; if (w != null) try { w.Dispose(); } catch (Exception e) { NotesSystem.Fail("stop", e); } }
+        void Make() { if (window == null) window = new NotesWindow(delegate (int px) { toasts.Avoid(px); Near(); }); }
+        void ToggleNow(MonitorInfo m)
+        {
+            Make(); if (window.IsOpen) { window.Close(); return; } if (window.JustClosed) return; // this very click has closed it
+            if (MissionModule.IsOpen) MissionModule.Toggle(); LaunchpadModule.Dismiss(); SpotlightModule.Dismiss(); window.Open(m);
+        }
+        void OnDisplays() { Dismiss(); toasts.Check(); toasts.Again(); Near(); }
+        void OnFullscreen() { if (IsOpen && Shell.IsFullscreen(window.Monitor)) Dismiss(); }
+        void OnForeground() { if (IsOpen && window.Age > 500) Dismiss(); } // closing the search or Launchpad gives the focus back a little later
+        void OnFeatures() { if (mac != Features.Active("icons")) { mac = !mac; if (banner != null) banner.Forget(); } if (banner != null && banner.Light != Theme.Light && !banner.IsOpen) NoBanner(); if (window != null) window.Icons(); if (window != null && window.Light != Theme.Light) { Drop(); if (!prewarm.IsEnabled) prewarm.Start(); } }
+    }
+
+    // ==================================================================== toasts
+    // ShellExperienceHost shows all toasts in one window at the lower right. Whenever Windows places that window, it is moved up.
+    // Only that window is touched: the Win+N centre and the other panels of the same program have other titles.
+    // On its own thread, so a busy interface does not leave a toast at the bottom for a moment.
+    class NotesToasts
+    {
+        const string Class = "Windows.UI.Core.CoreWindow";
+        static readonly string[] Titles = { "Новое уведомление", "New notification" }; // the two languages this Windows has
+        internal static string TestClass, TestTitle;                // tests: a window of their own instead
+        const int Gap = 10, Inside = 16;                            // distance to the bar and the edge; the empty rim that the window has around the toast
+        readonly Thread thread; readonly ManualResetEventSlim ready = new ManualResetEventSlim(); Dispatcher d; MacShell.Native.WinEventProc proc; readonly List<IntPtr> hooks = new List<IntPtr>();
+        IntPtr host; bool scoped, ended; int avoid, moves, since; DispatcherTimer later;
+        internal static int Moved; // for the tests
+        // Our banner is shown instead: the toast waits beyond the right edge of the screens. Every toast has a number, and it is decided
+        // once for each, under the lock, who shows it: the banner (Claim) or Windows, in our corner. So it cannot come twice, and the
+        // clock makes sure that one of them does.
+        public readonly ToastReader Reader = new ToastReader(); readonly object gate = new object(); int number, taken, native; string nativeView; bool seen; int height; DispatcherTimer limit, guard; readonly Action<Toast> show; readonly Action gone, other;
+        public int Beside { get { return avoid; } }
+        // Any thread. The banner is ready; false: too late, Windows shows this one, or there is a newer one.
+        public bool Claim(int n) { lock (gate) { if (n != number || native == n) return false; taken = n; return true; } }
+        public void Native(int n) { Post(delegate { if (n == number) Windows_(null); }); }
+        public void Again() { Post(Place); }
+        void Windows_(string view) { lock (gate) native = number; limit.Stop(); if (view != null) nativeView = view; moves = 0; Place(); other(); }
+        void Next() { lock (gate) number++; nativeView = null; limit.Stop(); limit.Start(); }
+        // What the reader has found; t.Hard: only Windows can show it.
+        void Read(Toast t)
+        {
+            if (ended || !seen) return; bool mine, theirs; lock (gate) { mine = taken == number; theirs = native == number; }
+            if (theirs) { if (nativeView == null) nativeView = t.View; if (nativeView == t.View) return; }  // the same toast with a changed text stays where it is
+            if (mine || theirs) { Next(); Place(); } if (t.Hard) { Windows_(t.View); return; } t.Number = number; show(t);
+        }
+
+        public NotesToasts(Action<Toast> show, Action gone, Action other) { this.show = show; this.gone = gone; this.other = other; Reader.Found = t => Post(delegate { Read(t); }); Reader.Gone = delegate { Post(Place); }; thread = new Thread(Run) { IsBackground = true, Name = "Toasts", Priority = ThreadPriority.AboveNormal }; thread.SetApartmentState(ApartmentState.STA); thread.Start(); ready.Wait(3000); }
+        void Run()
+        {
+            try
+            {
+                d = Dispatcher.CurrentDispatcher; d.UnhandledException += delegate (object s, DispatcherUnhandledExceptionEventArgs e) { NotesSystem.Fail("toasts", e.Exception); e.Handled = true; };
+                proc = OnEvent; later = new DispatcherTimer(DispatcherPriority.Normal, d) { Interval = TimeSpan.FromSeconds(1) }; later.Tick += delegate { later.Stop(); moves = 0; Place(); };
+                limit = new DispatcherTimer(DispatcherPriority.Normal, d) { Interval = TimeSpan.FromMilliseconds(900) }; limit.Tick += delegate { limit.Stop(); lock (gate) if (taken == number) return; Log.Write("notes: no banner in time"); Windows_(null); };
+                guard = new DispatcherTimer(DispatcherPriority.Normal, d) { Interval = TimeSpan.FromMilliseconds(500) }; guard.Tick += delegate { if (Reader.Busy > 1500 && native != number) { Log.Write("notes: the reader hangs"); Next(); Windows_(null); } };
+                ready.Set(); Look(); Dispatcher.Run();
+            }
+            catch (Exception e) { NotesSystem.Fail("toasts", e); }
+            finally { ready.Set(); Unhook(); }
+        }
+        void Post(Action a) { if (d != null && !d.HasShutdownStarted) d.BeginInvoke(DispatcherPriority.Send, a); }
+
+        // Called when windows have come or gone: ShellExperienceHost may have started again.
+        public void Check() { if (!MacShell.Native.IsWindow(host)) Post(Look); }
+        // px: the width at the right edge that our panel takes; a toast then stands beside it.
+        public void Avoid(int px) { Post(delegate { avoid = px; Place(); }); }
+
+        void Look()
+        {
+            if (ended || (host != IntPtr.Zero && MacShell.Native.IsWindow(host))) return;
+            if (seen) End(); host = Titles.Select(t => MacShell.Native.FindWindowEx(IntPtr.Zero, IntPtr.Zero, TestClass ?? Class, TestTitle ?? t)).FirstOrDefault(h => h != IntPtr.Zero);
+            // Events of that one process only. While there is none, new windows of all programs are looked at, which is rare.
+            uint pid = 0; if (host != IntPtr.Zero) MacShell.Native.GetWindowThreadProcessId(host, out pid); if (hooks.Count > 0 && !scoped && pid == 0) return;
+            Unhook(); scoped = pid != 0;
+            if (scoped) Hook(0x8001, 0x8018, pid); else { Hook(0x8000, 0x8002, 0); Hook(0x800C, 0x800C, 0); Hook(0x8018, 0x8018, 0); } // create, show, title, uncloak; a window can get its title later
+            Place();
+        }
+        void Hook(uint a, uint b, uint pid) { IntPtr h = MacShell.Native.SetWinEventHook(a, b, IntPtr.Zero, proc, pid, 0, 0); if (h != IntPtr.Zero) hooks.Add(h); }
+        void Unhook() { foreach (var h in hooks) MacShell.Native.UnhookWinEvent(h); hooks.Clear(); }
+        void OnEvent(IntPtr hook, uint ev, IntPtr h, int obj, int child, uint thread, uint time)
+        {
+            if (obj != 0 || child != 0 || h == IntPtr.Zero || ended) return;
+            if (h == host) { if (ev == 0x8001) { host = IntPtr.Zero; Look(); } else Place(); return; }
+            if (scoped ? MacShell.Native.IsWindow(host) : MacShell.Native.Class(h) != (TestClass ?? Class)) return;
+            Look();
+        }
+        void End() { seen = false; height = 0; limit.Stop(); guard.Stop(); Reader.Look(host); gone(); }
+        void Place()
+        {
+            RECT r; if (ended || host == IntPtr.Zero || !MacShell.Native.GetWindowRect(host, out r)) return;
+            if (r.Height < 2 || r.Width < 2 || !ToastReader.Visible(host)) { if (seen) End(); if (r.Height < 2 || r.Width < 2) return; } // empty: Windows places it again when a toast comes
+            else if (!seen) { seen = true; Next(); guard.Start(); }
+            if (seen && r.Height != height) { height = r.Height; Reader.Look(host); } // another one in the same window, perhaps
+            var m = MonitorInfo.All().FirstOrDefault(x => x.Primary); if (m == null) return; int rim = (int)Math.Round((Inside - Gap) * m.Scale);
+            int x1 = m.Inner.Right - r.Width + (avoid > 0 ? -avoid : rim), y1 = m.Inner.Top - rim; if (!seen || native != number) x1 = MonitorInfo.All().Max(i => i.Bounds.Right) + 200; if (r.Left == x1 && r.Top == y1) return;
+            // Should Windows ever insist on its own place, the two must not push the toast back and forth without end.
+            int now = Environment.TickCount; if (unchecked(now - since) > 1000) { since = now; moves = 0; }
+            if (++moves > 90) { if (!later.IsEnabled) later.Start(); return; }
+            if (Move(x1, y1)) Moved++;
+            else if (seen && native != number) Windows_(null);
+            else if (seen && !later.IsEnabled) later.Start();
+        }
+        // SWP_ASYNCWINDOWPOS: the fallback clock must still run while the host is busy building a toast.
+        bool Move(int x, int y) { return MacShell.Native.SetWindowPos(host, IntPtr.Zero, x, y, 0, 0, MacShell.Native.SWP_NOSIZE | MacShell.Native.SWP_NOZORDER | MacShell.Native.SWP_NOACTIVATE | 0x200 | 0x400 | 0x4000); }
+
+        // The next toast comes at the bottom again; one that is on the screen goes there now.
+        public void Stop()
+        {
+            Post(delegate
+            {
+                ended = true; later.Stop(); limit.Stop(); guard.Stop(); Unhook(); RECT r; var m = MonitorInfo.All().FirstOrDefault(x => x.Primary);
+                if (m != null && host != IntPtr.Zero && MacShell.Native.GetWindowRect(host, out r) && r.Height > 1)
+                    for (int n = 0; n < 3 && !Move(m.Inner.Right - r.Width, m.Inner.Bottom - r.Height); n++) Thread.Sleep(50);
+                d.InvokeShutdown();
+            });
+            thread.Join(1500); Reader.Stop();
+        }
+    }
+
+    // ==================================================================== data
+    class Note { public uint Id; public string App, Name, Title, Body; public DateTime Time; public string Key { get { return App ?? "?" + Name; } } }
+    class NotesAnswer { public bool Allowed, Ask; public List<Note> List = new List<Note>(); }
+
+    // Everything the centre asks from Windows. Called on pool threads. Tests replace it.
+    class NotesSystem
+    {
+        // Only the kind of an error: its message could hold what we must not write down.
+        public static void Fail(string where, Exception e) { Log.Error("notes, " + where, e); }
+        static T Wait<T>(IAsyncOperation<T> op, int ms)
+        {
+            var t = op.AsTask(); if (t.Wait(ms)) return t.Result;
+            t.ContinueWith(x => x.Exception, TaskContinuationOptions.OnlyOnFaulted); op.Cancel(); throw new TimeoutException();
+        }
+        // known: the answer before. A notification never changes, so only new ones are read.
+        public virtual NotesAnswer Read(List<Note> known)
+        {
+            var l = UserNotificationListener.Current; var s = l.GetAccessStatus(); var a = new NotesAnswer { Allowed = s == UserNotificationListenerAccessStatus.Allowed, Ask = s == UserNotificationListenerAccessStatus.Unspecified }; if (!a.Allowed) return a;
+            var old = known == null ? new Dictionary<uint, Note>() : known.ToDictionary(n => n.Id);
+            foreach (var u in Wait(l.GetNotificationsAsync(NotificationKinds.Toast), 3000))
+            {
+                Note n; DateTime time = u.CreationTime.LocalDateTime; if (old.TryGetValue(u.Id, out n) && n.Time == time) { a.List.Add(n); continue; }
+                n = new Note { Id = u.Id, Time = time, Title = "", Body = "", Name = "" };
+                try { var i = u.AppInfo; n.App = i.AppUserModelId; n.Name = i.DisplayInfo.DisplayName ?? ""; } catch (Exception) { } // the program was removed meanwhile
+                try
+                {
+                    var b = u.Notification.Visual.GetBinding(KnownNotificationBindings.ToastGeneric) ?? u.Notification.Visual.Bindings.FirstOrDefault();
+                    if (b != null) { var t = b.GetTextElements().Select(x => (x.Text ?? "").Trim()).Where(x => x.Length > 0).ToList(); if (t.Count > 0) n.Title = Short(t[0].Replace('\r', ' ').Replace('\n', ' '), 200); n.Body = Short(string.Join("\n", t.Skip(1)), 600); }
+                }
+                catch (Exception) { }
+                a.List.Add(n);
+            }
+            return a;
+        }
+        static string Short(string s, int max) { return s.Length <= max ? s : s.Substring(0, char.IsHighSurrogate(s[max - 1]) ? max - 1 : max); }
+        public virtual void Remove(List<uint> ids) { var l = UserNotificationListener.Current; foreach (uint i in ids) try { l.RemoveNotification(i); } catch (Exception e) { Fail("remove", e); } } // it may be gone already
+        // UI thread: Windows can ask the user.
+        public virtual void Ask(Action done) { var t = UserNotificationListener.Current.RequestAccessAsync().AsTask(); var ui = Dispatcher.CurrentDispatcher; t.ContinueWith(x => { var e = x.Exception; ui.BeginInvoke(done); }); }
+
+        // UI thread, inside the click: brings the program to the front, or starts it.
+        public virtual void Open(string app)
+        {
+            if (string.IsNullOrEmpty(app)) return;
+            if (app.StartsWith("Windows.SystemToast.", StringComparison.OrdinalIgnoreCase)) // parts of Windows that are not programs
+            {
+                string p = app.Substring(20); p = p.StartsWith("SecurityAndMaintenance", StringComparison.OrdinalIgnoreCase) || p.StartsWith("SecurityCenter", StringComparison.OrdinalIgnoreCase) ? "windowsdefender:" : p.StartsWith("WindowsUpdate", StringComparison.OrdinalIgnoreCase) ? "ms-settings:windowsupdate" : p.StartsWith("Bth", StringComparison.OrdinalIgnoreCase) ? "ms-settings:bluetooth" : "ms-settings:notifications";
+                MenuBarModule.Launch(p); return;
+            }
+            string exe = AppIndex.All.Where(a => a.IsFile && string.Equals(a.Id, app, StringComparison.OrdinalIgnoreCase)).Select(a => a.Target).FirstOrDefault();
+            var w = DockShell.Scan(); var x = w.FirstOrDefault(i => string.Equals(i.Aumid, app, StringComparison.OrdinalIgnoreCase)) ?? (exe == null ? null : w.FirstOrDefault(i => i.Aumid == null && string.Equals(i.Exe, exe, StringComparison.OrdinalIgnoreCase)));
+            if (x != null) { Shell.Activate(x.Handle); return; }
+            AppIndex.Do(DockShell.DisplayName("shell:AppsFolder\\" + app) ?? "программу", delegate { Native.Open("shell:AppsFolder\\" + app, null, null); });
+        }
+        // Worker thread.
+        public virtual BitmapSource Icon(string app, int px)
+        {
+            var names = new List<string> { "shell:AppsFolder\\" + app };
+            // Programs that only registered themselves for notifications say here which picture they want.
+            foreach (var root in new[] { Registry.CurrentUser, Registry.LocalMachine }) using (var k = root.OpenSubKey("Software\\Classes\\AppUserModelId\\" + app)) { string f = k == null ? null : k.GetValue("IconUri") as string; if (f != null && File.Exists(f)) names.Add(f); }
+            var b = DockIcons.App(names, IntPtr.Zero, px, px)[0]; if (b == null) return null;
+            int w = b.PixelWidth, h = b.PixelHeight; var p = new byte[w * h * 4]; b.CopyPixels(p, w * 4, 0); var r = BitmapSource.Create(w, h, 96, 96, b.Format, null, p, w * 4); r.Freeze(); return r; // a render target keeps more than its pixels
+        }
+    }
+
+    // ==================================================================== the panel
+    // SpotPlate (blur, clicks go through) and above it a WPF window. Both are kept, hidden, and never take the focus.
+    // They stand still at the edge of the screen; the panel slides inside them, so nothing shows on a monitor to the right.
+    class NotesWindow : IDisposable
+    {
+        const double Wide = 372, Gap = 10, Pad = 40, Radius = Theme.PanelRadius, Side = 14, Travel = Wide + Gap; // Pad: room for the shadow
+        const int InMs = Theme.SlideIn, OutMs = Theme.SlideOut;
+        static readonly Tone Under = Theme.Duo(0x17FFFFFF, 0x80FFFFFF), Under2 = Theme.Duo(0x0EFFFFFF, 0x59FFFFFF);
+        internal readonly bool Light = Theme.Light;                 // what it was made for
+
+        readonly Window win; readonly IntPtr hwnd; readonly SpotPlate plate; readonly DockGlass glass; readonly SpotShadow shadow; readonly Action<int> avoid;
+        readonly ScaleTransform zoom = new ScaleTransform(1, 1); readonly TranslateTransform slide = new TranslateTransform(Travel, 0);
+        readonly Grid rows = new Grid(); readonly Border panel; readonly MacText day, date, message; readonly StackPanel list = new StackPanel(), content = new StackPanel(), notice = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(30, 0, 30, 20) }; readonly ScrollViewer scroll;
+        readonly MenuBarModule.FlatButton clear, settings; readonly Border foot; readonly NotesMonth month; readonly MacText monthName;
+        readonly DispatcherTimer watch; readonly Dispatcher ui = Dispatcher.CurrentDispatcher; readonly DockWorker worker = new DockWorker();
+
+        NotesAnswer answer; bool failed, reading, asked, busy; int readNumber, tick, minute = -1; DateTime shown;
+        readonly Dictionary<uint, int> gone = new Dictionary<uint, int>();      // removed by the user, and when; Windows may still list them for a moment
+        readonly HashSet<string> open = new HashSet<string>();                  // stacks that are spread out
+        readonly Dictionary<string, ImageSource> icons = new Dictionary<string, ImageSource>(); readonly HashSet<string> asking = new HashSet<string>(); readonly List<KeyValuePair<string, Border>> places = new List<KeyValuePair<string, Border>>(); int iconPx, iconRun; bool mac;
+        bool hidden = true, disposed, held, suppress, hotkey; int openedAt, frames, released; double from, to, shift = Travel; readonly Stopwatch run = new Stopwatch(); POINT origin; int pxW, pxH;
+        public bool IsOpen { get; private set; } public MonitorInfo Monitor { get; private set; } public int Age { get { return unchecked(Environment.TickCount - openedAt); } }
+        public bool JustClosed { get { return suppress && (held || unchecked(Environment.TickCount - released) < 250); } }
+        internal static double LastOpen, LastIn; internal static MonitorInfo Test; readonly Stopwatch opening = new Stopwatch(); // for the tests
+
+        public NotesWindow(Action<int> avoid)
+        {
+            this.avoid = avoid; plate = new SpotPlate(); glass = DockGlass.Create(plate.Handle); mac = Features.Active("icons");
+            day = MenuBarModule.Label("", 13, FontWeights.SemiBold); day.Foreground = Theme.ErrorText; date = MenuBarModule.Label("", 26, FontWeights.SemiBold);
+            clear = Button("Очистить", "Очистить все уведомления", ClearAll); clear.VerticalAlignment = VerticalAlignment.Bottom; clear.Margin = new Thickness(0, 0, 0, 5);
+            var head = new DockPanel { Margin = new Thickness(Side + 4, 14, Side, 10) }; DockPanel.SetDock(clear, Dock.Right); head.Children.Add(clear); head.Children.Add(new StackPanel { Children = { day, date } });
+
+            message = MenuBarModule.Label("", 13); message.Foreground = Theme.SubText; message.TextWrapping = TextWrapping.Wrap; message.TextAlignment = TextAlignment.Center; message.HorizontalAlignment = HorizontalAlignment.Center;
+            settings = Button("Открыть параметры Windows", "Открыть параметры Windows", delegate { Close(); MenuBarModule.Launch("ms-settings:privacy-notifications"); }); settings.HorizontalAlignment = HorizontalAlignment.Center; settings.NormalBrush = settings.HoverBrush = Theme.Selection; settings.Margin = new Thickness(0, 14, 0, 0); notice.Children.Add(message); notice.Children.Add(settings);
+            list.Margin = new Thickness(Side, 6, Side, 6); content.Children.Add(list); scroll = new ScrollViewer { Content = content, VerticalScrollBarVisibility = ScrollBarVisibility.Hidden, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Focusable = false };
+
+            monthName = MenuBarModule.Label("", 13, FontWeights.SemiBold); month = new NotesMonth();
+            var name = new MenuBarModule.FlatButton(monthName, new Thickness(7, 0, 7, 0), 6) { Height = 24, HorizontalAlignment = HorizontalAlignment.Left }; name.Click += delegate { Month(0); };
+            var arrows = new StackPanel { Orientation = Orientation.Horizontal, Children = { Arrow("\uE76B", "Предыдущий месяц", -1), Arrow("\uE76C", "Следующий месяц", 1) } }; DockPanel.SetDock(arrows, Dock.Right);
+            var top = new DockPanel { Margin = new Thickness(0, 0, 0, 4), Children = { arrows, name } };
+            foot = new Border { Child = new StackPanel { Children = { top, month } }, Background = Theme.Card, BorderBrush = Theme.CardStroke, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(Theme.CardRadius), Padding = new Thickness(8, 8, 8, 8), Margin = new Thickness(Side, 8, Side, Side) };
+
+            foreach (var h in new[] { GridLength.Auto, new GridLength(1, GridUnitType.Star), GridLength.Auto }) rows.RowDefinitions.Add(new RowDefinition { Height = h });
+            rows.Children.Add(head); Grid.SetRow(scroll, 1); rows.Children.Add(scroll); Grid.SetRow(notice, 1); rows.Children.Add(notice); Grid.SetRow(foot, 2); rows.Children.Add(foot);
+            panel = new Border { Child = rows, Width = Wide, CornerRadius = new CornerRadius(Radius), Background = glass != null ? Theme.Glass : Theme.Solid, BorderBrush = Theme.Rim, BorderThickness = new Thickness(1) };
+            shadow = new SpotShadow(Radius) { VerticalAlignment = VerticalAlignment.Top, HorizontalAlignment = HorizontalAlignment.Left };
+            var root = new Grid { Margin = new Thickness(Pad, Gap, Gap, Gap), HorizontalAlignment = HorizontalAlignment.Left, RenderTransform = slide }; root.Children.Add(shadow); root.Children.Add(panel);
+            var outer = new Grid { LayoutTransform = zoom, ClipToBounds = true }; outer.Children.Add(root);
+            win = new Window { Title = "Центр уведомлений MacShell", WindowStyle = WindowStyle.None, AllowsTransparency = true, Background = Brushes.Transparent, ResizeMode = ResizeMode.NoResize, ShowInTaskbar = false, ShowActivated = false, Topmost = true, Content = outer, UseLayoutRounding = true, SnapsToDevicePixels = true, Width = 10, Height = 10, Left = -32000, Top = -32000 };
+            TextOptions.SetTextRenderingMode(win, TextRenderingMode.Grayscale); hwnd = new WindowInteropHelper(win).EnsureHandle(); Native.MakeOverlay(hwnd, false);
+            int on = 1; foreach (var h in new[] { hwnd, plate.Handle }) { Native.DwmSetWindowAttribute(h, 3, ref on, 4); Native.DwmSetWindowAttribute(h, 12, ref on, 4); } // no transitions; stays during "peek at desktop"
+            HwndSource.FromHwnd(hwnd).CompositionTarget.RenderMode = RenderMode.SoftwareOnly; // the graphics card would take 100 MB for this window and be no faster
+            HwndSource.FromHwnd(hwnd).AddHook(Proc);
+            watch = new DispatcherTimer(DispatcherPriority.Input) { Interval = TimeSpan.FromMilliseconds(40) }; watch.Tick += delegate { Watch(); };
+        }
+        IntPtr Proc(IntPtr h, int msg, IntPtr w, IntPtr l, ref bool handled)
+        {
+            if (msg == 0x21) { handled = true; return new IntPtr(3); }                             // WM_MOUSEACTIVATE: MA_NOACTIVATE
+            if (msg == 0x10 && !disposed) { handled = true; Close(); }                             // WM_CLOSE: the window is used again
+            else if (msg == 0x312) { handled = true; ui.BeginInvoke(new Action(Close)); }          // WM_HOTKEY, Esc
+            return IntPtr.Zero;
+        }
+
+        // ---------------------------------------------------------------- open and close
+        public void Open(MonitorInfo wanted)
+        {
+            opening.Restart(); var all = MonitorInfo.All().Where(m => !Shell.IsFullscreen(m)).ToList(); POINT p; Native.GetCursorPos(out p);
+            var mon = Test ?? (wanted != null ? all.FirstOrDefault(m => m.Device == wanted.Device) : all.FirstOrDefault(m => p.X >= m.Bounds.Left && p.X < m.Bounds.Right && p.Y >= m.Bounds.Top && p.Y < m.Bounds.Bottom) ?? all.FirstOrDefault(m => m.Primary) ?? all.FirstOrDefault()); if (mon == null) return;
+            double k = mon.Scale; Monitor = mon; IsOpen = true; suppress = busy = false; openedAt = Environment.TickCount; tick = 0; open.Clear(); minute = -1;
+            pxW = (int)Math.Round((Wide + Gap + Pad) * k); pxH = mon.Inner.Height; origin = new POINT { X = mon.Inner.Right - (int)Math.Round((Wide + Gap) * k), Y = mon.Inner.Top + (int)Math.Round(Gap * k) };
+            double high = Math.Floor(pxH / k) - 2 * Gap; panel.Height = high; shadow.Fit(Wide, high); list.BeginAnimation(UIElement.OpacityProperty, null);
+            // With little room the calendar scrolls away together with the notifications.
+            bool low = high < 620; if (low != content.Children.Contains(foot)) { if (low) { rows.Children.Remove(foot); content.Children.Add(foot); } else { content.Children.Remove(foot); rows.Children.Add(foot); } }
+            notice.VerticalAlignment = low ? VerticalAlignment.Top : VerticalAlignment.Center;
+            answer = null; failed = false; readNumber++; // The user may have cleared the list or revoked access while the panel was closed.
+            Clock(); Month(0); Show(); scroll.ScrollToTop(); Read();
+
+            run.Reset(); CompositionTarget.Rendering -= Frame; MissionStage.Cloak(hwnd, true); MissionStage.Cloak(plate.Handle, true); // it would show the picture from the last time
+            Native.SetWindowPos(hwnd, Native.HWND_TOPMOST, mon.Inner.Right - pxW, mon.Inner.Top, pxW, pxH, Native.SWP_NOACTIVATE);
+            double unit = k / HwndSource.FromHwnd(hwnd).CompositionTarget.TransformToDevice.M11; zoom.ScaleX = zoom.ScaleY = unit; // WPF may already count in the pixels of that monitor
+            Shift(Travel); win.Show(); win.UpdateLayout();
+            Native.SetWindowPos(hwnd, Native.HWND_TOPMOST, 0, 0, 0, 0, Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE);
+            Native.SetWindowPos(plate.Handle, hwnd, origin.X, origin.Y, mon.Inner.Right - origin.X, (int)Math.Round(high * k), Native.SWP_NOACTIVATE | Native.SWP_SHOWWINDOW);
+            if (!hotkey) hotkey = MenuBarModule.Win.RegisterHotKey(hwnd, 1, 0x4000, 0x1B); DockNative.GetAsyncKeyState(0x1B); // Esc closes the panel and does not reach the program below
+            foreach (int key in Buttons) DockNative.GetAsyncKeyState(key); // forget earlier presses
+            hidden = true; frames = 0; CompositionTarget.Rendering += Frame; watch.Start(); if (mon.Primary) avoid(mon.Inner.Right - origin.X);
+        }
+        static readonly int[] Buttons = { 1, 2, 4, 5, 6 };
+        void Frame(object s, EventArgs e)
+        {
+            if (hidden) { if (++frames >= 2) Reveal(); return; }
+            double t = Math.Min(1, run.Elapsed.TotalMilliseconds / (to == 0 ? InMs : OutMs)), q = to == 0 ? Theme.EaseOut(t) : t * t; Shift(from + (to - from) * q); if (t < 1) return;
+            CompositionTarget.Rendering -= Frame; run.Reset(); if (to != 0) Vanish(); else LastIn = opening.Elapsed.TotalMilliseconds;
+        }
+        void Reveal() { if (!hidden || !IsOpen) return; hidden = false; MissionStage.Cloak(plate.Handle, false); MissionStage.Cloak(hwnd, false); LastOpen = opening.Elapsed.TotalMilliseconds; Go(0); }
+        void Go(double target) { from = shift; to = target; run.Restart(); CompositionTarget.Rendering -= Frame; CompositionTarget.Rendering += Frame; }
+        void Shift(double x) { shift = x; slide.X = x; double k = Monitor.Scale; if (glass != null) glass.Shape(x * k, (x + Wide) * k, Math.Round(panel.Height * k), Radius * k); }
+        public void Close()
+        {
+            if (!IsOpen) return; IsOpen = false; answer = null; readNumber++; if (hotkey) MenuBarModule.Win.UnregisterHotKey(hwnd, 1); hotkey = false; avoid(0); if (!held) watch.Stop();
+            if (hidden) { CompositionTarget.Rendering -= Frame; Vanish(); } else Go(Travel);
+        }
+        // Nothing of the notifications stays in the pictures of a hidden window.
+        void Vanish() { win.Hide(); Native.ShowWindow(plate.Handle, Native.SW_HIDE); list.Children.Clear(); places.Clear(); }
+
+        void Watch()
+        {
+            if (hidden && IsOpen && Age > 150) Reveal();
+            bool now = false, hit = false; foreach (int key in Buttons) { int s = DockNative.GetAsyncKeyState(key); now |= (s & 0x8000) != 0; hit |= (s & 0x8001) != 0; } // the low bit catches clicks shorter than the interval
+            if (held && !now) { held = false; released = Environment.TickCount; if (!IsOpen) watch.Stop(); return; }
+            if (!IsOpen) return;
+            if (hit && !held)
+            {
+                held = now; released = Environment.TickCount; POINT p; Native.GetCursorPos(out p); double k = Monitor.Scale;
+                if (p.X < origin.X || p.Y < origin.Y || p.X >= origin.X + Wide * k || p.Y >= origin.Y + panel.Height * k) { suppress = true; Close(); return; }
+            }
+            if (MissionModule.IsOpen || LaunchpadModule.IsOpen || SpotlightModule.IsOpen || (!hotkey && (DockNative.GetAsyncKeyState(0x1B) & 0x8001) != 0)) { Close(); return; }
+            if (++tick % 25 == 0) { Clock(); if (tick % 50 == 0) Read(); } // Windows tells programs like this one nothing about new notifications, so it is asked while the panel is open
+        }
+        public void Dispose()
+        {
+            if (disposed) return; if (IsOpen) Close(); disposed = true; watch.Stop(); CompositionTarget.Rendering -= Frame; iconRun++; worker.Stop(); answer = null; list.Children.Clear();
+            avoid(0); if (glass != null) glass.Dispose(); plate.DestroyHandle(); win.Close();
+        }
+
+        // ---------------------------------------------------------------- date and calendar
+        internal static readonly CultureInfo Ru = CultureInfo.GetCultureInfo("ru-RU");
+        static string Big(string s) { return s.Length == 0 ? s : char.ToUpper(s[0], Ru) + s.Substring(1); }
+        void Clock()
+        {
+            var n = DateTime.Now; if (n.Minute == minute) return; bool again = minute >= 0; minute = n.Minute;
+            day.Text = Big(n.ToString("dddd", Ru)); date.Text = n.ToString("d MMMM", Ru); if (month.Today != n.Date) { month.Today = n.Date; Month(0); } if (again) Show(); // "5 мин" grows
+        }
+        void Month(int step)
+        {
+            var t = DateTime.Today; shown = step == 0 ? new DateTime(t.Year, t.Month, 1) : shown.AddMonths(step); month.Month = shown; month.Today = t; month.InvalidateVisual();
+            monthName.Text = Big(shown.ToString("MMMM yyyy", Ru)); AutomationProperties.SetName(month, monthName.Text);
+        }
+        FrameworkElement Arrow(string glyph, string name, int step)
+        {
+            var g = MenuBarModule.Glyph(glyph, 10); g.HorizontalAlignment = HorizontalAlignment.Center; var b = new MenuBarModule.FlatButton(g, new Thickness(0), 6) { Width = 26, Height = 24 };
+            AutomationProperties.SetName(b, name); b.Click += delegate { Month(step); }; return b;
+        }
+        static MenuBarModule.FlatButton Button(string text, string name, Action run)
+        {
+            var b = new MenuBarModule.FlatButton(MenuBarModule.Label(text, 12, FontWeights.Medium), new Thickness(11, 0, 11, 0), 12) { Height = 24, NormalBrush = Theme.Hover, HoverBrush = Theme.Pressed };
+            AutomationProperties.SetName(b, name); b.Click += delegate { run(); }; return b;
+        }
+
+        // ---------------------------------------------------------------- reading
+        // Warm up Windows and the icons, but always ask again on opening.
+        public void Warm() { Read(); }
+        async void Read()
+        {
+            if (reading) return; reading = true; int n = ++readNumber, start = Environment.TickCount; var known = answer == null ? null : answer.List.ToList(); NotesAnswer a = null; var sys = NotesModule.Source;
+            try { a = await Task.Run(() => sys.Read(known)); } catch (Exception e) { if (!failed) NotesSystem.Fail("read", e); }
+            reading = false; if (disposed) return; if (n != readNumber) { if (IsOpen) Read(); return; }
+            try
+            {
+                bool was = failed; failed = a == null; if (a == null) { answer = null; if (!was && IsOpen) Show(); return; }
+                // What was removed after the question was asked can still be in the answer. If Windows keeps it for longer, it was not removed.
+                foreach (uint id in gone.Where(g => unchecked(start - g.Value) > 5000 || (unchecked(start - g.Value) > 0 && a.List.All(x => x.Id != g.Key))).Select(g => g.Key).ToList()) gone.Remove(id);
+                a.List.RemoveAll(x => gone.ContainsKey(x.Id)); a.List.Sort((x, y) => y.Time != x.Time ? y.Time.CompareTo(x.Time) : y.Id.CompareTo(x.Id));
+                bool same = !was && answer != null && answer.Allowed == a.Allowed && answer.List.SequenceEqual(a.List); answer = a; if (IsOpen && !same) Show(); LoadIcons(); if (!IsOpen) answer = null;
+                if (a.Ask && !asked && IsOpen) { asked = true; sys.Ask(delegate { if (!disposed && IsOpen) Read(); }); }
+            }
+            catch (Exception e) { NotesSystem.Fail("show", e); }
+        }
+        void Remove(List<Note> l)
+        {
+            foreach (var n in l) gone[n.Id] = Environment.TickCount; if (answer != null) answer.List.RemoveAll(x => gone.ContainsKey(x.Id));
+            var ids = l.Select(n => n.Id).ToList(); var sys = NotesModule.Source; Task.Run(delegate { try { sys.Remove(ids); } catch (Exception e) { NotesSystem.Fail("remove", e); } });
+        }
+
+        // ---------------------------------------------------------------- icons
+        public void Icons() { if (mac == Features.Active("icons")) return; mac = !mac; Forget(); LoadIcons(); }
+        void Forget() { iconRun++; icons.Clear(); asking.Clear(); }
+        void LoadIcons()
+        {
+            if (answer == null) return; int px = (int)Math.Round(36 * MonitorInfo.All().Max(m => m.Scale)); if (px != iconPx) { iconPx = px; Forget(); }
+            int n = iconRun; var sys = NotesModule.Source;
+            foreach (string app in answer.List.Select(x => x.App).Where(x => x != null).Distinct().ToList())
+            {
+                if (icons.ContainsKey(app) || !asking.Add(app)) continue; string a = app;
+                worker.Post(delegate
+                {
+                    if (n != iconRun) return; ImageSource i = null; try { i = sys.Icon(a, px); } catch (Exception e) { NotesSystem.Fail("icon", e); }
+                    ui.BeginInvoke(new Action(delegate { if (n != iconRun || disposed) return; icons[a] = i; foreach (var p in places) if (p.Key == a) p.Value.Child = Picture(a); }));
+                });
+            }
+        }
+        FrameworkElement Picture(string app)
+        {
+            ImageSource i; if (app != null && !icons.TryGetValue(app, out i)) return null; // it is coming
+            if (app != null && (i = icons[app]) != null) { var m = new Image { Source = i, Width = 36, Height = 36 }; RenderOptions.SetBitmapScalingMode(m, BitmapScalingMode.HighQuality); return m; }
+            var g = MenuBarModule.Glyph("\uEA8F", 17); g.HorizontalAlignment = HorizontalAlignment.Center; return new Border { Width = 34, Height = 34, CornerRadius = new CornerRadius(Theme.ControlRadius), Background = Theme.Dismiss, Child = g };
+        }
+
+        // ---------------------------------------------------------------- the list
+        void Show()
+        {
+            if (busy) return; // something is just sliding away; the list is built again after that
+            double at = scroll.VerticalOffset; list.Children.Clear(); places.Clear(); var l = answer == null ? new List<Note>() : answer.List; bool ok = answer != null && answer.Allowed;
+            var stacks = l.GroupBy(n => n.Key).Select(g => g.ToList()).ToList(); foreach (var s in stacks) Stack(s); // sorted by time, so the program with the newest one comes first
+            open.RemoveWhere(k => stacks.All(s => s[0].Key != k));
+            clear.Visibility = l.Count > 0 ? Visibility.Visible : Visibility.Collapsed; notice.Visibility = l.Count == 0 && (answer != null || failed) ? Visibility.Visible : Visibility.Collapsed; settings.Visibility = answer != null && !ok && !answer.Ask ? Visibility.Visible : Visibility.Collapsed;
+            message.Text = answer == null ? "Windows не отвечает" : ok ? "Нет уведомлений" : answer.Ask ? "Подтвердите доступ к уведомлениям в окне Windows." : "Разрешите MacShell доступ к уведомлениям в параметрах конфиденциальности Windows.";
+            content.UpdateLayout(); scroll.ScrollToVerticalOffset(at);
+        }
+        void Stack(List<Note> s)
+        {
+            string key = s[0].Key; string name = s[0].Name.Length > 0 ? s[0].Name : "Уведомления";
+            if (s.Count == 1) { list.Children.Add(Item(s, false, name)); return; }
+            if (!open.Contains(key)) { list.Children.Add(Item(s, true, name)); return; }
+            var title = MenuBarModule.Label(name, 15, FontWeights.SemiBold); title.TextTrimming = TextTrimming.CharacterEllipsis; title.Margin = new Thickness(4, 0, 8, 0);
+            var less = Button("Свернуть", "Свернуть: " + name, delegate { open.Remove(key); Show(); }); var x = CrossButton(24, name + ": убрать все", delegate { Leave(list.Children.Cast<FrameworkElement>().Where(e => (e.Tag as string) == key).ToList(), s); }); x.Margin = new Thickness(6, 0, 0, 0);
+            var head = new DockPanel { Margin = new Thickness(0, 6, 0, 8), Tag = key }; DockPanel.SetDock(x, Dock.Right); DockPanel.SetDock(less, Dock.Right); head.Children.Add(x); head.Children.Add(less); head.Children.Add(title); list.Children.Add(head);
+            foreach (var n in s) { var c = Item(new List<Note> { n }, false, name); c.Tag = key; list.Children.Add(c); }
+            ((FrameworkElement)list.Children[list.Children.Count - 1]).Margin = new Thickness(0, 0, 0, 16);
+        }
+        FrameworkElement Item(List<Note> s, bool stack, string name)
+        {
+            var n = s[0]; string first = n.Title.Length > 0 ? n.Title : name;
+            var when = MenuBarModule.Label(When(n.Time), Theme.CaptionSize); when.Foreground = Theme.SubText; when.Margin = new Thickness(8, 0, 0, 0); DockPanel.SetDock(when, Dock.Right);
+            var title = MenuBarModule.Label(first, 13, FontWeights.SemiBold); title.TextTrimming = TextTrimming.CharacterEllipsis;
+            var text = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Children = { new DockPanel { Children = { when, title } } } };
+            if (n.Body.Length > 0) { int most = stack ? 2 : 4; var b = MenuBarModule.Label(n.Body, 12.5); b.TextWrapping = TextWrapping.Wrap; b.LineHeight = 16; b.MaxHeight = 16 * most; b.ClipToBounds = true; b.Margin = new Thickness(0, 2, 0, 0); b.HorizontalAlignment = HorizontalAlignment.Left; text.Children.Add(b); }
+            if (stack) { var more = MenuBarModule.Label("Ещё " + (s.Count - 1), Theme.CaptionSize, FontWeights.Medium); more.Foreground = Theme.SubText; more.Margin = new Thickness(0, 4, 0, 0); text.Children.Add(more); }
+            var place = new Border { Width = 36, Height = 36, Margin = new Thickness(0, 0, 10, 0), VerticalAlignment = VerticalAlignment.Center, Child = Picture(n.App) }; places.Add(new KeyValuePair<string, Border>(n.App, place));
+            DockPanel.SetDock(place, Dock.Left); var card = new MenuBarModule.FlatButton(new DockPanel { Children = { place, text } }, new Thickness(11, 10, 13, 10), Theme.CardRadius) { NormalBrush = Theme.Card, HoverBrush = Theme.CardHover, Outline = Theme.CardStroke, MinHeight = 58 };
+            AutomationProperties.SetName(card, name + (stack ? ", уведомлений: " + s.Count + ", развернуть" : ", открыть программу"));
+
+            var all = new Grid { Margin = new Thickness(0, 0, 0, stack ? 12 : 8), Background = Brushes.Transparent }; var body = new StackPanel(); body.Children.Add(card); all.Children.Add(body);
+            if (stack) { body.Children.Add(Beneath(10, Under)); if (s.Count > 2) body.Children.Add(Beneath(20, Under2)); }
+            string key = n.Key; card.Click += delegate
+            {
+                if (busy) return; if (stack) { open.Add(key); Show(); Spread(key); return; }
+                Close(); if (n.App != null) { Remove(s); NotesModule.Source.Open(n.App); }
+            };
+            var x = CrossButton(20, name + (stack ? ": убрать все" : ": убрать"), delegate { Leave(new List<FrameworkElement> { all }, s); }); x.HorizontalAlignment = HorizontalAlignment.Left; x.VerticalAlignment = VerticalAlignment.Top; x.Margin = new Thickness(-6, -6, 0, 0); x.Opacity = 0;
+            all.Children.Add(x); all.MouseEnter += delegate { x.Opacity = 1; }; all.MouseLeave += delegate { x.Opacity = 0; }; return all;
+        }
+        static Border Beneath(double side, Brush b) { return new Border { Height = 6, Margin = new Thickness(side, 0, side, 0), CornerRadius = new CornerRadius(0, 0, 10, 10), Background = b }; }
+        MenuBarModule.FlatButton CrossButton(double size, string name, Action run)
+        {
+            var g = MenuBarModule.Glyph("\uE711", size * 0.42); g.HorizontalAlignment = HorizontalAlignment.Center; var b = new MenuBarModule.FlatButton(g, new Thickness(0), size / 2) { Width = size, Height = size, NormalBrush = Theme.Dismiss, HoverBrush = Theme.DismissHover, Outline = Theme.Stroke };
+            AutomationProperties.SetName(b, name); b.Click += delegate { if (!busy) run(); }; return b;
+        }
+        static readonly string[] Months = { "янв.", "февр.", "мар.", "апр.", "мая", "июн.", "июл.", "авг.", "сент.", "окт.", "нояб.", "дек." };
+        internal static string When(DateTime t)
+        {
+            var n = DateTime.Now; double min = (n - t).TotalMinutes; if (min < 1) return "сейчас"; if (min < 60) return (int)min + " мин";
+            if (t.Date == n.Date) return t.ToString("HH:mm", CultureInfo.InvariantCulture); if (t.Date == n.Date.AddDays(-1)) return "вчера";
+            return (n.Date - t.Date).TotalDays < 7 ? t.ToString("dddd", Ru) : t.Day + " " + Months[t.Month - 1];
+        }
+
+        // ---------------------------------------------------------------- small movements; they run only after a click
+        static readonly IEasingFunction Out = new CubicEase { EasingMode = EasingMode.EaseOut }, In = new CubicEase { EasingMode = EasingMode.EaseIn }, InOut = new CubicEase { EasingMode = EasingMode.EaseInOut };
+        static DoubleAnimation Slide(double a, double b, int ms, IEasingFunction e, int wait = 0) { return new DoubleAnimation(a, b, TimeSpan.FromMilliseconds(ms)) { EasingFunction = e, BeginTime = TimeSpan.FromMilliseconds(wait) }; }
+        // The cards of a stack come out from under the first one.
+        void Spread(string key)
+        {
+            int i = 0; foreach (FrameworkElement e in list.Children)
+            {
+                if ((e.Tag as string) != key || i++ == 0) continue; if (i > 14) break; // the rest is below the edge
+                var t = new TranslateTransform(); e.RenderTransform = t; double up = -Math.Min(160, 26.0 * (i - 2)); t.BeginAnimation(TranslateTransform.YProperty, Slide(up, 0, 240, Out)); if (i > 2) e.BeginAnimation(UIElement.OpacityProperty, Slide(0, 1, 200, Out));
+            }
+        }
+        // To the right and out; what is below moves up.
+        void Leave(List<FrameworkElement> l, List<Note> s)
+        {
+            Remove(s); busy = true; int left = l.Count;
+            foreach (var x in l)
+            {
+                var e = x; e.IsHitTestVisible = false; var t = new TranslateTransform(); e.RenderTransform = t; t.BeginAnimation(TranslateTransform.XProperty, Slide(0, Wide, 190, In)); e.BeginAnimation(UIElement.OpacityProperty, Slide(1, 0, 190, In));
+                double room = e.ActualHeight + e.Margin.Bottom + e.Margin.Top; e.Margin = new Thickness(e.Margin.Left, 0, e.Margin.Right, 0); e.MinHeight = 0; var h = Slide(room, 0, 170, InOut, 130); h.Completed += delegate { if (--left == 0) Finish(); }; e.VerticalAlignment = VerticalAlignment.Top; e.Height = room; e.BeginAnimation(FrameworkElement.HeightProperty, h);
+            }
+            if (left == 0) Finish();
+        }
+        void ClearAll()
+        {
+            if (busy || answer == null || answer.List.Count == 0) return; Remove(answer.List.ToList()); busy = true;
+            var t = new TranslateTransform(); list.RenderTransform = t; t.BeginAnimation(TranslateTransform.XProperty, Slide(0, 60, 180, In)); var a = Slide(1, 0, 180, In); a.Completed += delegate { list.RenderTransform = null; list.BeginAnimation(UIElement.OpacityProperty, null); Finish(); }; list.BeginAnimation(UIElement.OpacityProperty, a);
+        }
+        void Finish() { busy = false; if (!disposed && IsOpen) Show(); }
+
+        // ---------------------------------------------------------------- for the tests
+        internal FrameworkElement Face { get { return (FrameworkElement)win.Content; } } internal IntPtr Handle { get { return hwnd; } } internal IntPtr Plate { get { return plate.Handle; } } internal StackPanel List { get { return list; } } internal bool Settled { get { return IsOpen && !hidden && !run.IsRunning && !busy && answer != null; } } internal MenuBarModule.FlatButton Clear { get { return clear; } } internal ScrollViewer Scroller { get { return scroll; } }
+    }
+
+    // One month, Monday first, always six weeks high so that the panel does not jump.
+    class NotesMonth : FrameworkElement
+    {
+        const double Head = 24, Line = 28; public DateTime Month, Today;
+        static readonly string[] Names = { "пн", "вт", "ср", "чт", "пт", "сб", "вс" }; static readonly Tone Other = Theme.Duo(0x78EBEBF5, 0x853C3C43);
+        protected override Size MeasureOverride(Size a) { return new Size(double.IsInfinity(a.Width) ? 300 : a.Width, Head + 6 * Line); }
+        protected override void OnRender(DrawingContext dc)
+        {
+            if (Month.Year < 2) return; double w = ActualWidth / 7, px = VisualTreeHelper.GetDpi(this).PixelsPerDip;
+            for (int i = 0; i < 7; i++) Put(dc, Names[i], 11, FontWeights.SemiBold, Theme.SubText, i * w, 0, w, Head, px);
+            var d = Month.AddDays(-(((int)Month.DayOfWeek + 6) % 7));
+            for (int i = 0; i < 42; i++, d = d.AddDays(1))
+            {
+                double x = i % 7 * w, y = Head + i / 7 * Line; bool here = d.Month == Month.Month, now = d == Today;
+                if (now) dc.DrawEllipse(Theme.Badge, null, new Point(x + w / 2, y + Line / 2), 12.5, 12.5);
+                Put(dc, d.Day.ToString(CultureInfo.InvariantCulture), 13, now ? FontWeights.SemiBold : FontWeights.Normal, now ? Theme.OnAccent : !here ? Other : i % 7 > 4 ? Theme.SubText : Theme.Text, x, y, w, Line, px);
+            }
+        }
+        static void Put(DrawingContext dc, string s, double size, FontWeight weight, Brush b, double x, double y, double w, double h, double px) { var t = new MacLine(s, Theme.Font, size, weight, b); t.Draw(dc, new Point(x + (w - t.Width) / 2, y + (h - t.Height) / 2), null, 0, TextAlignment.Left, px); }
+    }
+}

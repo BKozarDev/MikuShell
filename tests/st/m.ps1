@@ -1,0 +1,2 @@
+param([string]$o,[string[]]$f)
+Add-Type -AssemblyName System.Drawing; $f=$f -split ','; $i=$f|%{[Drawing.Image]::FromFile("E:\MacShell\Project\build\shots\$_")}; $w=($i|measure Width -Max).Maximum; $h=($i|measure Height -Sum).Sum; $b=New-Object Drawing.Bitmap ([int]$w),([int]$h); $g=[Drawing.Graphics]::FromImage($b); $y=0; $i|%{$g.DrawImage($_,0,$y,$_.Width,$_.Height);$y+=$_.Height;$_.Dispose()}; $b.Save("E:\MacShell\Project\build\shots\$o")

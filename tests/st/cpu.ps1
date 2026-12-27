@@ -1,0 +1,2 @@
+param($s=20) $p=Get-Process -Id ([int](gc E:\MacShell\Project\app\macshell.pid)); $t=@{}; foreach($x in $p.Threads){$t[$x.Id]=$x.TotalProcessorTime.TotalMilliseconds}; $c=$p.TotalProcessorTime; Start-Sleep $s; $p=Get-Process -Id $p.Id; "total $([int]($p.TotalProcessorTime-$c).TotalMilliseconds) ms in $s s"
+$p.Threads | % { [pscustomobject]@{Id=$_.Id;Ms=[int]($_.TotalProcessorTime.TotalMilliseconds-[double]$t[$_.Id]);Start=$_.StartTime.ToString('HH:mm:ss')} } | sort Ms -Desc | select -First 6 | ft -auto | out-string

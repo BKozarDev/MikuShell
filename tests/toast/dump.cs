@@ -1,0 +1,12 @@
+using System;using System.Diagnostics;using System.Runtime.InteropServices;using System.Threading;using System.Windows.Automation;
+class D{[DllImport("user32",CharSet=CharSet.Unicode)]static extern IntPtr FindWindowEx(IntPtr p,IntPtr a,string c,string t);[DllImport("user32")]static extern bool GetWindowRect(IntPtr h,out R r);struct R{public int l,t,r,b;}
+[DllImport("user32")]static extern bool SetWindowPos(IntPtr h,IntPtr a,int x,int y,int w,int k,uint f);[DllImport("dwmapi")]static extern int DwmGetWindowAttribute(IntPtr h,int a,out int v,int n);
+static Stopwatch w=Stopwatch.StartNew();
+static void Tree(AutomationElement e,int d){var i=e.Current;string p="";foreach(var x in e.GetSupportedPatterns())p+=x.ProgrammaticName.Replace("PatternIdentifiers.Pattern","")+" ";Console.WriteLine(new string(' ',d*2)+i.ControlType.ProgrammaticName.Substring(12)+" id="+i.AutomationId+" class="+i.ClassName+" ["+i.Name+"] off="+i.IsOffscreen+" "+i.BoundingRectangle+" "+p);var c=TreeWalker.RawViewWalker.GetFirstChild(e);while(c!=null){Tree(c,d+1);c=TreeWalker.RawViewWalker.GetNextSibling(c);}}
+static void Main(string[] a){Console.OutputEncoding=System.Text.Encoding.UTF8;bool away=a[0]=="away";IntPtr h=IntPtr.Zero;R r=new R(),o=new R();bool dumped=false;long shown=0;
+while(w.ElapsedMilliseconds<14000){if(h==IntPtr.Zero)h=FindWindowEx(IntPtr.Zero,IntPtr.Zero,"Windows.UI.Core.CoreWindow","Новое уведомление");if(h!=IntPtr.Zero){GetWindowRect(h,out r);int k;DwmGetWindowAttribute(h,14,out k,4);
+if(r.l!=o.l||r.t!=o.t||r.r!=o.r||r.b!=o.b){Console.WriteLine(w.ElapsedMilliseconds+" rect "+r.l+","+r.t+","+r.r+","+r.b+" cloak "+k);o=r;}
+if(r.b-r.t>2){if(shown==0)shown=w.ElapsedMilliseconds;if(away&&r.l<4400)SetWindowPos(h,IntPtr.Zero,5200,60,0,0,0x1|0x4|0x10|0x200|0x400);
+if(!dumped&&w.ElapsedMilliseconds-shown>(a.Length>1?int.Parse(a[1]):500)){dumped=true;long t=w.ElapsedMilliseconds;try{var e=AutomationElement.FromHandle(h);bool mine=e.FindFirst(TreeScope.Descendants,new PropertyCondition(AutomationElement.NameProperty,"Проверка MacShell"))!=null;Console.WriteLine("mine "+mine);if(mine){Tree(e,0);Console.WriteLine("dump ms "+(w.ElapsedMilliseconds-t));
+if(a.Length>2){var b=e.FindFirst(TreeScope.Descendants,new PropertyCondition(AutomationElement.NameProperty,a[2]));Console.WriteLine("press "+(b!=null));if(b!=null){((InvokePattern)b.GetCurrentPattern(InvokePattern.Pattern)).Invoke();Console.WriteLine("pressed at "+w.ElapsedMilliseconds);}}}}catch(Exception x){Console.WriteLine(x.GetType().Name+" "+x.Message);}}}}
+Thread.Sleep(10);}}}

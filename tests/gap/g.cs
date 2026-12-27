@@ -1,0 +1,18 @@
+// Experiment: strips at the edges, as appbars; own windows maximised, measured and captured.
+using System;using System.Drawing;using System.Drawing.Imaging;using System.Windows.Forms;using System.Runtime.InteropServices;using System.Collections.Generic;using System.Threading;using System.Diagnostics;
+static class P{
+ [StructLayout(LayoutKind.Sequential)]public struct R{public int L,T,Ri,B;public override string ToString(){return L+","+T+" "+Ri+","+B;}}
+ [StructLayout(LayoutKind.Sequential)]struct A{public int cb;public IntPtr h;public uint cm;public uint edge;public R rc;public IntPtr l;}
+ [DllImport("shell32.dll")]static extern IntPtr SHAppBarMessage(uint m,ref A d);[DllImport("user32.dll")]static extern bool SetProcessDPIAware();[DllImport("dwmapi.dll")]static extern int DwmGetWindowAttribute(IntPtr h,int a,out R r,int s);[DllImport("dwmapi.dll")]static extern int DwmSetWindowAttribute(IntPtr h,int a,ref int v,int s);[DllImport("user32.dll")]static extern bool GetWindowRect(IntPtr h,out R r);[DllImport("user32.dll")]static extern bool SetForegroundWindow(IntPtr h);
+ static List<A> bars=new List<A>();static List<Form> fs=new List<Form>();
+ static void Strip(Screen s,uint edge,int t){var f=new Form{FormBorderStyle=FormBorderStyle.None,ShowInTaskbar=false};var h=f.Handle;fs.Add(f);var d=new A{cb=Marshal.SizeOf(typeof(A)),h=h,cm=0x8055};SHAppBarMessage(0,ref d);d.edge=edge;for(int i=0;i<2;i++){var b=s.Bounds;var q=d.rc;if(i==0){q.L=b.Left;q.T=b.Top;q.Ri=b.Right;q.B=b.Bottom;}if(edge==0)q.Ri=q.L+t;if(edge==1)q.B=q.T+t;if(edge==2)q.L=q.Ri-t;if(edge==3)q.T=q.B-t;d.rc=q;SHAppBarMessage(i==0?2u:3u,ref d);}Console.WriteLine("edge "+edge+" granted "+d.rc);bars.Add(d);}
+ static void Pump(int ms){var w=Stopwatch.StartNew();while(w.ElapsedMilliseconds<ms){Application.DoEvents();Thread.Sleep(5);}}
+ static void Work(string n){string o=n;foreach(var s in Screen.AllScreens)o+=" ["+s.WorkingArea.Left+","+s.WorkingArea.Top+" "+s.WorkingArea.Right+","+s.WorkingArea.Bottom+"]";Console.WriteLine(o);}
+ [STAThread]static void Main(){SetProcessDPIAware();Work("before");
+  var ps=new List<Form>();int i=0;foreach(var s in Screen.AllScreens){var f=new Form{Text="GT "+i++,StartPosition=FormStartPosition.Manual,Location=new Point(s.Bounds.Left+200,s.Bounds.Top+200),Size=new Size(800,500),BackColor=Color.SteelBlue,TopMost=true};f.Show();f.WindowState=FormWindowState.Maximized;ps.Add(f);}Pump(600);
+  try{int t0=Environment.TickCount;foreach(var s in Screen.AllScreens)foreach(uint e in new uint[]{0,2,1,3})Strip(s,e,8);Console.WriteLine("ms "+(Environment.TickCount-t0));Pump(1200);Work("with");
+   foreach(var f in ps){R w,x;GetWindowRect(f.Handle,out w);DwmGetWindowAttribute(f.Handle,9,out x,16);Console.WriteLine(f.Text+" win "+w+" seen "+x+" state "+f.WindowState);}
+   foreach(var f in ps){f.WindowState=FormWindowState.Normal;Pump(400);f.WindowState=FormWindowState.Maximized;}Pump(600);foreach(var f in ps){R w,x;GetWindowRect(f.Handle,out w);DwmGetWindowAttribute(f.Handle,9,out x,16);Console.WriteLine(f.Text+" again win "+w+" seen "+x);}int two=2;foreach(var f in ps)Console.WriteLine("round hr "+DwmSetWindowAttribute(f.Handle,33,ref two,4).ToString("X"));ps[0].Activate();Pump(800);
+   using(var b=new Bitmap(4480,1440))using(var g=Graphics.FromImage(b)){g.CopyFromScreen(0,0,0,0,b.Size);b.Clone(new Rectangle(0,0,300,120),b.PixelFormat).Save("tl.png");b.Clone(new Rectangle(2360,1240,200,120),b.PixelFormat).Save("br.png");b.Clone(new Rectangle(4280,980,200,100),b.PixelFormat).Save("br2.png");}
+  }finally{foreach(var d in bars){var q=d;SHAppBarMessage(1,ref q);}foreach(var f in ps)f.Close();}
+  Pump(900);Work("after");}}
