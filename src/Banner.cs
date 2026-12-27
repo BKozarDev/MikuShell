@@ -124,9 +124,10 @@ namespace MacShell
         // A card of our own, not a toast of Windows (toasts: null): Telegram.cs shows one for a new message. It stands below that of Windows.
         bool Own { get { return toasts == null; } } static BannerWindow upper, lower; double down; const int StayMs = 5000;
         bool Claim(int n) { return Own || toasts.Claim(n); }
+        internal static bool CardVisible { get { return lower != null && lower.open; } }
         public BannerWindow(NotesToasts toasts)
         {
-            this.toasts = toasts; if (Own) lower = this; else { reader = toasts.Reader; upper = this; } plate = new SpotPlate(); glass = DockGlass.Create(plate.Handle);
+            this.toasts = toasts; if (!Own) { reader = toasts.Reader; upper = this; } plate = new SpotPlate(); glass = DockGlass.Create(plate.Handle);
             panel = new Border { Width = Wide, CornerRadius = new CornerRadius(Radius), Background = glass != null ? Theme.Glass : Theme.Solid, BorderBrush = Theme.Rim, BorderThickness = new Thickness(1), VerticalAlignment = VerticalAlignment.Top };
             shadow = new SpotShadow(Radius) { VerticalAlignment = VerticalAlignment.Top, HorizontalAlignment = HorizontalAlignment.Left };
             root = new Grid { Margin = new Thickness(Pad, Gap, Gap, Low), HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top, RenderTransform = slide }; root.Children.Add(shadow); root.Children.Add(panel);
@@ -148,6 +149,12 @@ namespace MacShell
         {
             opening.Restart(); if (MonitorInfo.All().All(i => !i.Primary)) { if (!Own) toasts.Native(t.Number); return; }
             if (!BannerRow.Next(t.Key, open && !gone)) { Claim(t.Number); if (!Own) Hold(t.Number); return; } // it stays out of sight until Windows puts it away
+            if (Own && lower != this)
+            {
+                // A time-sensitive Telegram notification can supersede a release reminder.
+                if (lower != null && lower.open) lower.Out();
+                lower = this;
+            }
             if (open && !hidden && !Claim(t.Number)) return; now = t; gone = false; leave.Stop(); app = null; panel.Child = Content(t); shownAt = Environment.TickCount; Place(); if (!Own) { Icon(t); if (lower != null && lower.open) lower.Place(); } else { Put(t.Picture); if (!hidden) Linger(); }
         }
         // A reminder that waits for an answer must not vanish for good: what is still up half a minute after "Скрыть все" comes back.

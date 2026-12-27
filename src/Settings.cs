@@ -20,11 +20,11 @@ using System.Windows.Threading;
 [assembly: AssemblyTitle("Настройки MacShell")] // the name that the Dock and the top bar show for the settings window
 [assembly: AssemblyProduct("MacShell")]
 [assembly: AssemblyCopyright("Copyright (c) 2026 fallenqwe (https://github.com/fallenqwe/MacShell)")]
-[assembly: AssemblyVersion("1.4.0.0")] // also in CHANGELOG.md
+[assembly: AssemblyVersion("1.5.0.0")] // also in CHANGELOG.md
 
 namespace MacShell
 {
-    public class SettingsWindow : Window
+    public partial class SettingsWindow : Window
     {
         public const string Name_ = "Настройки MacShell";
         class Row { public string Id, Title, Text, Off; public Switch Knob; public MacText Note; public Button Again; public FrameworkElement View; }
@@ -47,7 +47,7 @@ namespace MacShell
         Config config = Config.Load(); Dictionary<string, string> state = new Dictionary<string, string>(); readonly DispatcherTimer poll; int shown; string last; DateTime asked = DateTime.MinValue;
 
         static readonly Tone Card = Theme.Duo(0xFF2C2C2E, 0xFFFFFFFF), Push = Theme.Duo(0xFF4A4A4E, 0xFFE4E4E9), Rail = Theme.Duo(0xFF3A3A3C, 0xFFE4E4E9), Chosen = Theme.Duo(0xFF636367, 0xFFFFFFFF);
-        readonly ScrollViewer scroll; readonly Border left; DateTime written, stateWritten, trayWritten, powerWritten; string values, stateText, trayText, powerText, paintedTheme; readonly DispatcherTimer later;
+        readonly ScrollViewer scroll, sidebar; readonly Border left; DateTime written, stateWritten, trayWritten, powerWritten; string values, stateText, trayText, powerText, paintedTheme; readonly DispatcherTimer later;
         bool telegramSigned;
 
         public SettingsWindow(Action signal)
@@ -84,9 +84,12 @@ namespace MacShell
                 R("telegram", "Telegram", "Показывает непрочитанные сообщения. Если Telegram закрыт, нажмите для запуска. Чаты доступны по правой кнопке.", "Островка нет."),
                 R("discord", "Discord", "Слева от Dock видны участники голосового канала и кнопки микрофона и звука.", "Островка нет.")); sections[6].Extra = CountRow; sections[6].More = DiscordRow;
             Add("Запуск", "\uE7E8", 0x8E8E93, R("auto", "Запускать вместе с Windows", "Режим macOS включается сам при входе.", "MacShell запускается только вручную."));
+            Add("Обновления", "\uE895", 0x007AFF);
 
             var g = new Grid(); g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(218) }); g.ColumnDefinitions.Add(new ColumnDefinition());
-            g.Children.Add(left = new Border { BorderThickness = new Thickness(0, 0, 1, 0), Child = new ScrollViewer { Content = side, VerticalScrollBarVisibility = ScrollBarVisibility.Hidden, Focusable = false } });
+            sidebar = new ScrollViewer { Content = side, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Focusable = false };
+            sidebar.Resources[typeof(ScrollBar)] = ScrollStyle();
+            g.Children.Add(left = new Border { BorderThickness = new Thickness(0, 0, 1, 0), Child = sidebar });
             scroll = new ScrollViewer { Content = pages, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Focusable = false };
             scroll.Resources[typeof(ScrollBar)] = ScrollStyle();
             Grid.SetColumn(scroll, 1); g.Children.Add(scroll);
@@ -96,12 +99,15 @@ namespace MacShell
             Content = g; Dress(); SourceInitialized += delegate { TitleBar(); }; Closing += delegate { if (later.IsEnabled) { later.Stop(); Save(Size); } };
             PreviewKeyDown += delegate (object s, KeyEventArgs e) { if (e.Key == Key.Escape) Close(); };
             poll = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(200) }; poll.Tick += delegate { Sync(); }; poll.Start(); Closed += delegate { poll.Stop(); };
+            Loaded += delegate { PollUpdates(true); };
+            Closing += delegate (object sender, System.ComponentModel.CancelEventArgs e) { if (preparingRestart) e.Cancel = true; };
+            Closed += delegate { updatesClosed = true; updateTask?.Cancel(); };
         }
         // The colours of the window itself; the page is made again with them.
         void Dress()
         {
             Theme.Set(config.Colours); Background = Theme.Duo(0xFF1E1E20, 0xFFF5F5F8); Foreground = Theme.Text; left.Background = Theme.Duo(0xFF28282B, 0xFFEAEAEE); left.BorderBrush = Theme.Rule;
-            paintedTheme = config.Colours; pages.Children.Clear();
+            paintedTheme = config.Colours; pages.Children.Clear(); updatePanel = null;
             foreach (var s in sections) { s.ClearPage(); s.Host = null; }
             Sidebar(); Show(shown); TitleBar();
         }
@@ -140,6 +146,7 @@ namespace MacShell
                 int k = i; var s = sections[i]; var p = new StackPanel { Orientation = Orientation.Horizontal };
                 p.Children.Add(new Border { Width = 22, Height = 22, CornerRadius = new CornerRadius(5.5), Background = new LinearGradientBrush(Color.Multiply(s.Color, 1.12f), s.Color, 90), Child = new MacText { Text = s.Glyph, FontFamily = Theme.Icons, FontSize = 12.5, Foreground = Brushes.White, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, LayoutTransform = s.Glyph == "\uE75B" ? new RotateTransform(180) : null } });
                 p.Children.Add(new MacText { Text = s.Title, FontSize = 13, Margin = new Thickness(9, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center });
+                if (i == UpdatesTab) AddUpdateBadge(p);
                 var choice = new RadioButton { Content = p, IsChecked = i == shown, Template = template, Margin = new Thickness(0, 1, 0, 1),
                     FocusVisualStyle = FocusRing(Theme.ControlRadius), HorizontalContentAlignment = HorizontalAlignment.Stretch };
                 choice.Style = textStyle;
@@ -167,6 +174,7 @@ namespace MacShell
             var old = sections[shown].Host;
             if (changed && old != null) old.Visibility = Visibility.Collapsed;
             shown = n;
+            if (updateBadge != null) updateBadge.Background = n == UpdatesTab ? Theme.OnAccent : (Brush)Theme.Accent;
             bool refresh = UpdateDetails();
             var target = sections[n]; target.Button.IsChecked = true;
             if (target.Host == null)
@@ -186,6 +194,9 @@ namespace MacShell
                 if (refresh) RefreshExtra();
             }
             target.Host.Visibility = Visibility.Visible;
+            if (n == UpdatesTab) sidebar.ScrollToBottom();
+            else if (n == 0) sidebar.ScrollToTop();
+            else if (changed && target.Button.IsVisible) target.Button.BringIntoView();
             if (changed) scroll.ScrollToTop();
             last = null; Sync();
             if (changed && IsVisible) (forward ? Motion.Next : Motion.Previous).Play(target.Host);
@@ -220,6 +231,12 @@ namespace MacShell
         void BuildPage(int n)
         {
             var sec = sections[n]; var h = Label(sec.Title, 22, Theme.Text, FontWeights.Bold); h.Margin = new Thickness(2, 0, 0, 14); page.Children.Add(h);
+            if (n == UpdatesTab)
+            {
+                page.Children.Add(updatePanel = new StackPanel());
+                PaintUpdates();
+                return;
+            }
             var list = new StackPanel(); if (sec.Rows.Count > 0) page.Children.Add(Boxed(list, 0));
             foreach (var r in sec.Rows)
             {
@@ -555,6 +572,7 @@ namespace MacShell
         }
         internal void Sync(string fake = null)
         {
+            if (fake == null && shown == UpdatesTab) PollUpdates(false);
             DateTime at = Stamp();
             if (at != written && !later.IsEnabled && Mouse.LeftButton == MouseButtonState.Released)
             {

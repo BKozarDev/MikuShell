@@ -12,6 +12,8 @@ $refs += 'WindowsBase','PresentationCore','PresentationFramework','WindowsFormsI
 $refs += "/r:$fw\System.Runtime.dll", "/r:$fw\System.Runtime.WindowsRuntime.dll", "/r:$fw\System.Runtime.InteropServices.WindowsRuntime.dll"
 $refs += "/r:C:\Program Files (x86)\Windows Kits\10\UnionMetadata\10.0.22621.0\Windows.winmd"
 $refs += "/resource:$PSScriptRoot\LICENSE,MacShell.LICENSE"
+$refs += "/r:$fw\System.Net.Http.dll", "/r:$fw\System.IO.Compression.dll"
+$refs += "/resource:$PSScriptRoot\src\update-key.pub,MacShell.UpdateKey", "/resource:$PSScriptRoot\CHANGELOG.md,MacShell.Changes", "/resource:$PSScriptRoot\docs\friend.txt,MacShell.Guide"
 $refs += Get-ChildItem "$PSScriptRoot\cursors\*" -Include *.cur, *.ani | ForEach-Object { "/resource:$($_.FullName),cursors.$($_.Name)" }
 & $csc /nologo /noconfig /nostdlib+ /codepage:65001 /langversion:7.3 $Target "/pathmap:$PSScriptRoot=MacShell" /platform:x64 /optimize+ /debug:pdbonly "/win32manifest:$PSScriptRoot\src\app.manifest" "/win32icon:$PSScriptRoot\src\app.ico" "/out:$Out\MacShell.exe" $refs $Sources
 if ($LASTEXITCODE -ne 0) { throw "csc failed: $LASTEXITCODE" }

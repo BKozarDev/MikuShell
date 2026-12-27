@@ -19,6 +19,11 @@ namespace MacShell
     static partial class Perf
     {
         static bool pictures, quick, pulse;
+#if CURRENT
+        const int SettingsTabs = 9;
+#else
+        const int SettingsTabs = 8;
+#endif
         [STAThread]
         static int Main(string[] args)
         {
@@ -33,6 +38,9 @@ namespace MacShell
                 if (args.Contains("compositor")) { Compositor(); Console.WriteLine("PASS"); return 0; }
                 if (args.Contains("typing")) { Typing(); Console.WriteLine("PASS"); return 0; }
 #if CURRENT
+                if (args.Contains("update-live") || args.Contains("update-download")) { UpdateLive(args.Contains("update-download")); Console.WriteLine("PASS"); return 0; }
+                if (args.Contains("update-package")) { UpdatePackage(args[1]); Console.WriteLine("PASS"); return 0; }
+                UpdateChecks();
                 if (args.Contains("bar-above")) { BarChecks(); Console.WriteLine("PASS"); return 0; }
                 if (args.Contains("spotify-uia")) { SpotifyProviderChecks(); Console.WriteLine("PASS"); return 0; }
                 if (args.Contains("shot-key")) { ShotKeyChecks(); Console.WriteLine("PASS"); return 0; }
@@ -493,21 +501,23 @@ namespace MacShell
             Measure("Settings tab + layout", 100, i => { win.Show(i % 2 == 0 ? 2 : 0); Layout(root, 784, 561); });
             Measure("Settings idle sync", 500, i => win.Sync());
             Measure("Bar / widgets + layout", 100, i => { win.Show(i % 2 == 0 ? 1 : 6); Layout(root, 784, 561); });
-            for (int i = 0; i < 8; i++)
+            for (int i = 0; i < SettingsTabs; i++)
             {
                 win.Show(i); Layout(root, 784, 561); Snapshot(root, "dark-" + i);
                 Layout(root, 684, 381); Snapshot(root, "compact-" + i);
 #if CURRENT
                 if (i == 1 && pictures) DeviceSettingsPicture(win, root, "dark");
+                if (i == SettingsWindow.UpdatesTab) UpdatePictures(win, root, "dark");
 #endif
             }
             var cfg = (Config)Get(win, "config"); cfg.Colours = "light";
             typeof(SettingsWindow).GetMethod("Dress", Fields).Invoke(win, null); root.Background = win.Background;
-            for (int i = 0; i < 8; i++)
+            for (int i = 0; i < SettingsTabs; i++)
             {
                 win.Show(i); Layout(root, 784, 561); Snapshot(root, "light-" + i);
 #if CURRENT
                 if (i == 1 && pictures) DeviceSettingsPicture(win, root, "light");
+                if (i == SettingsWindow.UpdatesTab) UpdatePictures(win, root, "light");
 #endif
             }
             if (typeof(SettingsWindow).GetNestedType("ScrollTrack") != null) SettingsChecks(win, root);
@@ -516,7 +526,7 @@ namespace MacShell
         static void SettingsChecks(SettingsWindow win, Border root)
         {
             var tabs = ((Panel)Get(win, "side")).Children.OfType<RadioButton>().ToArray();
-            Check(tabs.Length == 8, "missing tabs");
+            Check(tabs.Length == SettingsTabs, "missing tabs");
             tabs[6].IsChecked = true; Layout(root, 684, 381);
             Check((int)Get(win, "shown") == 6 && tabs.Count(b => b.IsChecked == true) == 1, "sidebar navigation");
             var scroll = (ScrollViewer)Get(win, "scroll");
@@ -553,6 +563,7 @@ namespace MacShell
             DynamicSettings(win, root);
 #if CURRENT
             MonitorSettings(win, root);
+            UpdateSettings(win, root);
 #endif
             win.Show(4); Layout(root, 684, 381);
             foreach (var name in new[] { "Светлая", "Как в Windows", "Тёмная" })
@@ -710,7 +721,7 @@ namespace MacShell
                 Resources(app, clock);
                 for (int i = 1; i <= passes; i++)
                 {
-                    for (int j = 0; j < 8; j++) { win.Show(j); Layout(root, 784, 561); }
+                for (int j = 0; j < SettingsTabs; j++) { win.Show(j); Layout(root, 784, 561); }
                     win.Dispatcher.Invoke(DispatcherPriority.ApplicationIdle, new Action(delegate { }));
                     if (i % 10 != 0) continue;
                     if (i == 10)

@@ -10,6 +10,7 @@ namespace MacShell
     // MacShell.exe                        run what settings.json says; if it runs already, open the settings window
     // MacShell.exe --autostart            the same, but never opens a window (sign-in, the watchdog)
     // MacShell.exe --settings             open the settings window, start the program first if needed
+    // MacShell.exe --updates              open the Updates page in that same settings window
     // MacShell.exe --off                  ask, then quit and put the previous cursors back
     // MacShell.exe --only dock,bar,look   run some functions (names: Config.Ids), without settings.json, cursors and shortcuts
     // MacShell.exe --keep-taskbar         never touch the Windows taskbar (for tests)
@@ -21,14 +22,31 @@ namespace MacShell
         [STAThread]
         static int Main(string[] args)
         {
+            if (args.Length > 0 && args[0] == "--apply-update") return UpdateInstaller.Worker(args);
             if (args.Length == 2 && args[0] == "--watchdog") return Watchdog(int.Parse(args[1]));
             bool given = args.Length > 0; string cmd = given ? args[0] : "";
+            // Isolated update smoke tests can start the new binary and verify
+            // its dispatcher without managing the real desktop.
+            if (Log.Test && (cmd == "--updated" || cmd == "--update-failed")) { Config.Only = ""; Features.KeepTaskbar = true; }
             if (cmd == "--quit") { Leave(); return Taskbar.Lost ? 1 : 0; }
             if (cmd == "--off") return ShowWindow("Off", "Выключить режим macOS", delegate { return new OffWindow(); });
-            if (cmd == "--settings" || (!given && Running()))
+            if (Startup.Installed && (!given || (cmd == "--autostart" && args.Length == 1)) && !Running() && UpdateInstaller.TryQueued()) return 0;
+            if (cmd == "--settings" || cmd == "--updates" || (!given && Running()))
             {
-                if (!Running()) Process.Start(new ProcessStartInfo(typeof(Program).Assembly.Location, "--autostart") { UseShellExecute = false });
-                return ShowWindow("Settings", SettingsWindow.Name_, delegate { return new SettingsWindow(delegate { Signal(".Changed"); }); });
+                if (!Running()) Process.Start(new ProcessStartInfo(typeof(Program).Assembly.Location, "--autostart --from-settings") { UseShellExecute = false });
+                if (cmd == "--updates") Signal(".ShowUpdates");
+                return ShowWindow("Settings", SettingsWindow.Name_, delegate
+                {
+                    var w = new SettingsWindow(delegate { Signal(".Changed"); });
+                    if (cmd == "--updates") w.ShowUpdates();
+                    var request = new EventWaitHandle(false, EventResetMode.AutoReset, Name + ".ShowUpdates");
+                    var wait = ThreadPool.RegisterWaitForSingleObject(request, delegate
+                    {
+                        w.Dispatcher.BeginInvoke(new Action(delegate { if (w.IsVisible) w.ShowUpdates(); }));
+                    }, null, -1, false);
+                    w.Closed += delegate { wait.Unregister(null); request.Dispose(); };
+                    return w;
+                });
             }
             bool created;
             using (var quit = new EventWaitHandle(false, EventResetMode.AutoReset, Name + ".Quit", out created))
@@ -89,6 +107,24 @@ namespace MacShell
         [System.Runtime.InteropServices.DllImport("user32.dll")] static extern int GetSystemMetrics(int i);
         static string PidFile { get { return System.IO.Path.Combine(Log.Dir, "macshell.pid"); } }
 
+        // Updates may ask our own shell to exit cleanly. Never force a process
+        // to exit, and leave a copy running from another folder alone.
+        internal static bool StopForUpdate(string target, bool request)
+        {
+            if (!Running()) return true;
+            int id;
+            if (!request || !int.TryParse(Exchange.Read(PidFile), out id)) return false;
+            try
+            {
+                using (var p = Process.GetProcessById(id))
+                {
+                    if (!string.Equals(p.MainModule.FileName, target, StringComparison.OrdinalIgnoreCase)) return false;
+                    return Signal(".Quit") && p.WaitForExit(15000) && !Running();
+                }
+            }
+            catch (ArgumentException) { return !Running(); }
+        }
+
         static int Run(string[] args, EventWaitHandle quit, EventWaitHandle changed)
         {
             try { System.IO.File.WriteAllText(PidFile, Process.GetCurrentProcess().Id.ToString()); } catch (Exception e) { Log.Error("pid", e); }
@@ -107,19 +143,31 @@ namespace MacShell
                 try { Startup.MenuEntry(); Startup.Update(); } catch (Exception e) { Log.Error("start menu", e); }
                 if (DesktopIcons.Lost) DesktopIcons.Show(); // the last copy and its watchdog were both ended
                 if (!Features.KeepTaskbar && Taskbar.Lost) Recover();
-                Features.Apply();
+                var modules = Features.ApplyAsync();
                 // Nothing would show that the program runs, so a start by hand shows the settings.
                 if (args.Length == 0) { var c = Config.Load(); if (!Array.Exists(Config.Ids, i => c.Wanted(i))) Open("--settings"); }
                 Log.Write("started");
+                UpdateService.Start();
+                if (args.Length == 2 && (args[0] == "--updated" || args[0] == "--update-failed"))
+                    ConfirmStartup(app, args, modules);
             };
             app.Run();
             return 0;
+        }
+
+        // The dispatcher can be idle while the Dock is still loading its icons.
+        // Confirm a new version only after the first module pass has finished.
+        static async void ConfirmStartup(Application app, string[] args, System.Threading.Tasks.Task<bool> modules)
+        {
+            if (!await modules && args[0] == "--updated") { if (!stopped) Quit(); return; }
+            if (!stopped) await app.Dispatcher.InvokeAsync(() => UpdateInstaller.Started(args), DispatcherPriority.ApplicationIdle);
         }
 
         static bool stopped, ending;
         static void StopAll()
         {
             if (stopped) return; stopped = true;
+            UpdateService.Stop();
             bool fit = !ending && (Features.Active("gaps") || Features.Active("stage")); Features.StopAll();
             if (fit) try { GapsModule.Finish(); } catch (Exception e) { Log.Error("stop", e); }
             try { Shell.Stop(); } catch (Exception e) { Log.Error("stop", e); }

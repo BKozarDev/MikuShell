@@ -21,7 +21,7 @@
 - Интерфейс на русском, шрифты и цвета из `Theme`. Цвет это `Tone`, пара «тёмный, светлый» (`Theme.Duo`); при смене темы панели рисуются заново. У обзора окон тёмный фон. Оба размера Launchpad учитывают тему. Пиксели окон считать через `MonitorInfo.Scale`.
 - То, что открывается без щелчка (угол экрана), сначала зовёт `Shell.Claim`, иначе Windows не отдаст фокус.
 - C# не новее 7.3, интерфейс строится кодом, без XAML. Сборка: `build.ps1`, установка: `install.ps1`.
-- Файлы пользователя только в `Log.Dir` (`%LOCALAPPDATA%\MacShell\app`), рядом с программой (`Log.Home`) ничего не пишется: её папку передают другим. У проверочных сборок в `\build\` файлы лежат рядом с ними.
+- Данные пользователя и кэш обновлений хранятся в `Log.Dir` (`%LOCALAPPDATA%\MacShell\app`). В `Log.Home` установщик обновления временно создаёт рабочую копию EXE и резервные файлы. У проверочных сборок в `\build\` файлы лежат рядом с ними.
 
 ## Экран
 - Основной монитор 2560x1440, второй справа 1920x1080, масштаб обоих близок к 100 %. Живые обои Wallpaper Engine остаются.
@@ -45,7 +45,9 @@
 | Gaps.cs | GapsModule | отступы у развёрнутых окон: рабочая область чуть меньше экрана |
 | Genie.cs | Genie | эффект джинна при сворачивании и возврате из Dock |
 | Features.cs | Config, Features, Startup, MacCursors | настройки, включение функций, автозапуск, курсоры |
-| Settings.cs | SettingsWindow, OffWindow | окно настроек, запускается как `MacShell.exe --settings` |
+| Settings.cs, SettingsUpdates.cs | SettingsWindow, OffWindow | обычные настройки `--settings` и вкладка «Обновления» `--updates` |
+| UpdateRelease.cs, UpdateService.cs | UpdateClient, UpdateStore, UpdateService | [проверка GitHub Releases](UPDATES.md), подпись, кэш и уведомление |
+| UpdateInstaller.cs | UpdateInstaller, StagedUpdate | замена файлов, подтверждение запуска и откат |
 | Apps.cs, Launchpad.cs | AppIndex, PadStage, PadArt | список программ, компоновка и отрисовка сетки |
 | Spotlight.cs | SpotlightModule | поиск |
 | SpotRows.cs | SpotRows | общие строки результатов Spotlight и меню по клавише Windows |

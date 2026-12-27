@@ -171,7 +171,7 @@ namespace MacShell
     public static class Log
     {
         static readonly object Gate = new object();
-        public static readonly string Home = AppDomain.CurrentDomain.BaseDirectory; // where the program is; nothing is written there
+        public static readonly string Home = AppDomain.CurrentDomain.BaseDirectory; // application files only, replaced during an update
         // Builds under \build\ are tests. Each keeps its files beside itself and has its own name, so it can run beside the copy the user works with.
         public static readonly bool Test = Home.IndexOf("\\build\\", StringComparison.OrdinalIgnoreCase) >= 0;
         // Everything that belongs to the user of this PC: settings, pins, sign-ins, the log, what Windows was like before. So the

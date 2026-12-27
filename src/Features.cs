@@ -43,9 +43,10 @@ namespace MacShell
         public string Engine = "google";                            // web search: google or yandex
         public int DockSize = 100;                                  // per cent, 50 to 150
         public string Colours = "dark";                             // dark, light or auto: as Windows
+        public string Updates = "ask";                              // manual, ask or launch
         public string[] Corners = { "mission", "none", "pad", "desktop" }; // top left, top right, bottom left, bottom right
         public string DiscordId = "";                               // the user's own application at Discord; not a secret
-        internal string Values { get { return Engine + " " + DiscordId + " " + DiscordIcon + " " + DockSize + " " + Colours + " " + string.Join(",", Corners) + " " + TrayText + " " + PowerKey + " " + TelegramNotes + " " + string.Join(",", TelegramCount); } }
+        internal string Values { get { return Engine + " " + DiscordId + " " + DiscordIcon + " " + DockSize + " " + Colours + " " + string.Join(",", Corners) + " " + TrayText + " " + PowerKey + " " + TelegramNotes + " " + string.Join(",", TelegramCount) + " " + Updates; } }
         public readonly HashSet<string> HiddenPower = new HashSet<string>();
         internal string PowerKey { get { return string.Join(",", HiddenPower.OrderBy(id => id, StringComparer.Ordinal)); } }
         // Icons of programs in the bar that the user has moved himself, by TrayIcon.Name: beside the clock or behind the arrow. The rest are where Windows has them.
@@ -112,6 +113,7 @@ namespace MacShell
                 else if (k == "menu" && p.Value is bool) Menu = (bool)p.Value;
                 else if (k == "engine" && (v == "google" || v == "yandex")) Engine = v;
                 else if (k == "theme" && (v == "dark" || v == "light" || v == "auto")) Colours = v;
+                else if (k == "updates" && (v == "manual" || v == "ask" || v == "launch")) Updates = v;
                 else if (k == "dockSize" && p.Value is int n && n >= 50 && n <= 150) DockSize = n;
                 else if (k == "discordId" && v != null && (v == "" || Regex.IsMatch(v, @"\A[0-9]{15,22}\z"))) DiscordId = v;
                 else if (k == "corners" && v != null) { var a = v.Split(','); if (a.Length != 4 || !a.All(x => Acts.Contains(x))) return false; Corners = a; }
@@ -156,6 +158,7 @@ namespace MacShell
             var s = new StringBuilder("{\r\n"); foreach (string i in Ids) s.Append("  \"" + i + "\": " + (On(i) ? "true" : "false") + ",\r\n");
             // Preserve a sensible Dock choice when an earlier build reads a 1.3 settings file.
             s.Append("  \"pad\": " + (Wanted("startFull") ? "true" : "false") + ",\r\n");
+            s.Append("  \"updates\": \"" + Updates + "\",\r\n");
             if (HiddenPower.Count > 0) s.Append("  \"hiddenPower\": \"" + PowerKey + "\",\r\n");
             if (Menu) s.Append("  \"menu\": true,\r\n"); if (!TelegramNotes) s.Append("  \"telegramNotes\": false,\r\n"); if (!TelegramCount.SequenceEqual(new[] { "private", "groups" })) s.Append("  \"telegramCount\": \"" + string.Join(",", TelegramCount) + "\",\r\n"); if (!DiscordIcon) s.Append("  \"discordIcon\": false,\r\n"); if (Tray.Count > 0) s.Append("  \"trayIcons\": \"" + TrayText + "\",\r\n"); if (DiscordId != "") s.Append("  \"discordId\": \"" + DiscordId + "\",\r\n"); s.Append("  \"dockSize\": " + DockSize + ",\r\n  \"theme\": \"" + Colours + "\",\r\n  \"corners\": \"" + string.Join(",", Corners) + "\",\r\n"); s.Append("  \"engine\": \"" + Engine + "\"\r\n}\r\n");
             Exchange.Write(FileName, s.ToString(), true);
@@ -210,9 +213,10 @@ namespace MacShell
             }
         }
 
-        public static async void Apply()
+        public static async void Apply() { await ApplyAsync(); }
+        internal static async Task<bool> ApplyAsync()
         {
-            if (stopped) return; again = true; if (applying) return; applying = true; Shell.ColoursChanged -= OnColours; Shell.ColoursChanged += OnColours;
+            if (stopped) return false; again = true; if (applying) return false; applying = true; Shell.ColoursChanged -= OnColours; Shell.ColoursChanged += OnColours;
             try
             {
                 while (again && !stopped)
@@ -231,8 +235,9 @@ namespace MacShell
                     Refresh(); if (modules.Count == 0) Shell.Stop(); // everything off: no hooks, no timer
                 }
             }
-            catch (Exception e) { Log.Error("features", e); }
+            catch (Exception e) { Log.Error("features", e); return false; }
             finally { applying = false; busy = null; if (!stopped) Publish(); }
+            return !stopped;
         }
         // Wanted, and nothing it depends on has failed.
         static bool Good(string id) { return Config.On(id) && !errors.ContainsKey(id) && Config.RequirementsMet(id, Good); }

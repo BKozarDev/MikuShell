@@ -6,6 +6,11 @@
 /.codex/
 .env
 .env.*
+*.dpapi
+*.pfx
+*.p12
+*.key
+*.pem
 # never: settings, pins, sign-ins, logs, screenshots
 device-power.txt
 settings.json*
