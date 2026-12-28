@@ -42,7 +42,7 @@ namespace MacShell
             // remains gated by visibility, and Wake() never opens a signed-out session.
             look.Start();
         }
-        protected override void End() { WidgetClients.Changed -= Clients; look.Stop(); NoCard(); AppIndex.Release(); var w = window; window = null; if (w != null) w.Dispose(); }
+        protected override void End() { look.Stop(); NoCard(); AppIndex.Release(); var w = window; window = null; if (w != null) w.Dispose(); }
         protected override void Changed()
         {
             if (card != null && card.Light != Theme.Light && !card.IsOpen) NoCard();
@@ -69,8 +69,7 @@ namespace MacShell
         protected override void Seen(bool on)
         {
             visible = on;
-            if (on) { WidgetClients.Changed += Clients; Look(); }
-            else WidgetClients.Changed -= Clients;
+            if (on) Look();
             if (!on) { if (window != null) { wanted = window.IsOpen && !(Spot.Monitor != null && Shell.IsFullscreen(Spot.Monitor)); window.Close(); } } /* not again by itself after a game has covered it */ else if (wanted) { wanted = false; Toggle(false); }
         }
         protected override bool Using { get { return window != null && window.Using; } }
@@ -123,11 +122,11 @@ namespace MacShell
 
         // Only the number at the end of the title is read; the rest of it may be the name of a chat.
         static readonly Regex Number = new Regex(@"\(([0-9]{1,6})\)\s*$");
-        void Clients(ClientPresence apps)
+        protected override void Clients(ClientPresence apps)
         {
             if (stopped || there == apps.Telegram) return;
             there = apps.Telegram; epoch++; desktop = -1;
-            Look();
+            if (visible) Look(); else Refresh();
         }
         internal static TelegramMode State(bool? running, bool? account, bool loading, bool failed)
         {

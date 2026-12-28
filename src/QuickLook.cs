@@ -401,6 +401,7 @@ namespace MacShell
 
     class LookSelection : IDisposable
     {
+        internal static T WithDesktop<T>(Func<IFolderView2, T> action) { return Worker.WithDesktop(action); }
         readonly Action<LookItem> done; Worker worker; int? timeout; static int running;
         public LookSelection(Action<LookItem> done) { this.done = done; }
         public void Ask(IntPtr h)
@@ -500,6 +501,17 @@ namespace MacShell
                 IntPtr p; if (((IShellItem)o).GetDisplayName(kind, out p) != 0 || p == IntPtr.Zero) return null;
                 try { return Marshal.PtrToStringUni(p); } finally { Marshal.FreeCoTaskMem(p); }
             }
+            internal static T WithDesktop<T>(Func<IFolderView2, T> action)
+            {
+                var browser = Find(IntPtr.Zero, IntPtr.Zero, true);
+                object view = null;
+                try
+                {
+                    if (browser == null || browser.QueryActiveShellView(out view) != 0 || !(view is IFolderView2 folder)) return default(T);
+                    return action(folder);
+                }
+                finally { Free(view); Free(browser); }
+            }
             static IShellBrowser Find(IntPtr top, IntPtr tab, bool desktop)
             {
                 var windows = (IShellWindows)Activator.CreateInstance(Type.GetTypeFromCLSID(new Guid("9BA05972-F6A8-11CF-A442-00A0C90A8F39")));
@@ -553,13 +565,22 @@ namespace MacShell
             [PreserveSig] int QueryActiveShellView([MarshalAs(UnmanagedType.IUnknown)] out object view);
         }
         [ComImport, Guid("1af3a467-214f-4298-908e-06b03e0b39f9"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-        interface IFolderView2
+        internal interface IFolderView2
         {
-            void GetMode(); void SetMode(); void GetFolder(); void ItemPidl(); void ItemCount();
+            void GetMode(); void SetMode(); void GetFolder();
+            [PreserveSig] int ItemPidl(int index, out IntPtr pidl);
+            [PreserveSig] int ItemCount(uint flags, out int count);
             [PreserveSig] int Items(uint flags, ref Guid iid, [MarshalAs(UnmanagedType.IUnknown)] out object o);
             void Marked();
             [PreserveSig] int GetFocusedItem(out int i);
-            void Position(); void Spacing(); void DefSpacing(); void AutoArrange(); void Select(); void SelectPos();
+            [PreserveSig] int GetItemPosition(IntPtr pidl, out POINT position);
+            [PreserveSig] int GetSpacing(ref POINT spacing);
+            void DefSpacing();
+            [PreserveSig] int GetAutoArrange();
+            void Select();
+            [PreserveSig] int SelectAndPositionItems(uint count,
+                [In, MarshalAs(UnmanagedType.LPArray, SizeParamIndex = 0)] IntPtr[] items,
+                [In, MarshalAs(UnmanagedType.LPArray, SizeParamIndex = 0)] POINT[] positions, uint flags);
             void SetGroupBy(); void GetGroupBy(); void SetProp(); void GetProp(); void SetTile(); void SetTileEx(); void SetText(); void SetFlags(); void GetFlags(); void SortCount(); void SetSort(); void GetSort();
             [PreserveSig] int GetItem(int i, ref Guid iid, [MarshalAs(UnmanagedType.IUnknown)] out object o);
         }

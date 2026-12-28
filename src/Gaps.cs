@@ -52,6 +52,11 @@ namespace MacShell
         // Around switching the bar or the Dock: they must not find a strip of ours at their edge.
         public static void Pause(bool on) { var c = current; if (c == null) return; c.paused = on; if (on) c.Clear(s => s.Edge == AppBar.Top || s.Edge == AppBar.Bottom); else c.Fit(); }
 
+        // Give a newly enabled Dock the bottom edge before it reserves any space.
+        internal static void ForDock(MonitorInfo m)
+        {
+            current?.Clear(s => s.Edge == AppBar.Bottom && s.Device == m.Device);
+        }
         static void Bars() { MenuBarModule.Replace(); DockModule.Replace(); }
         void Clear(Func<Strip, bool> which) { foreach (var s in strips.Where(which).ToList()) { s.Bar.Release(); s.Window.Moved = null; s.Window.DestroyHandle(); strips.Remove(s); } }
         void OnDisplays() { corners.Free(); Fit(); } // the desktop window begins somewhere else now
@@ -62,7 +67,7 @@ namespace MacShell
             var want = new List<Strip>(); var all = MonitorInfo.All();
             foreach (var m in all)
                 foreach (uint e in new[] { AppBar.Left, AppBar.Right, AppBar.Top, AppBar.Bottom })
-                    if (!(e == AppBar.Top && Features.Active("bar")) && !(e == AppBar.Bottom && m.Primary && Features.Active("dock"))) want.Add(new Strip { Device = m.Device, Edge = e, Px = (int)Math.Round(Size * m.Scale) });
+                    if (!(e == AppBar.Top && Features.Active("bar")) && !(e == AppBar.Bottom && DockModule.UsesEdge(m))) want.Add(new Strip { Device = m.Device, Edge = e, Px = (int)Math.Round(Size * m.Scale) });
             Clear(s => !want.Any(w => w.Device == s.Device && w.Edge == s.Edge && w.Px == s.Px));
             foreach (var m in all)
                 foreach (var w in want.Where(x => x.Device == m.Device))

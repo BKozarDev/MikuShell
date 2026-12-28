@@ -21,7 +21,7 @@ using System.Windows.Threading;
 
 namespace MacShell
 {
-    public class DockModule : IModule
+    public partial class DockModule : IModule
     {
         // Sizes in dock units (1 unit = 1 px at 100 % scale).
         const double Icon = 52, Cell = 60, SepCell = 17, PadX = 8, PadTop = 8, PanelH = 72, Margin = 8, Radius = Theme.PanelRadius;
@@ -33,6 +33,7 @@ namespace MacShell
 
         class Item
         {
+            public object Token = new object();
             public Kind Kind; public DockPin Pin; public string Key, Name, Exe, Aumid;
             public List<DockWin> Wins = new List<DockWin>();
             public BitmapSource Rest, Big; public bool IconAsked;
@@ -83,7 +84,7 @@ namespace MacShell
         // The icon that window h belongs to, at rest, in physical pixels. False when there is none or the Dock is hidden.
         public static bool IconRect(IntPtr h, out RECT r)
         {
-            r = new RECT(); var d = current; if (d == null || d.stopped || !d.visible || !d.loaded) return false;
+            r = new RECT(); var d = ForWindow(h); if (d == null || d.stopped || !d.visible || !d.loaded) return false;
             var i = d.apps.FirstOrDefault(a => a.Wins.Any(w => w.Handle == h)); RECT b;
             if (i == null || !Native.GetWindowRect(d.hwnd, out b)) return false;
             double s = Icon * d.unitPx, cx = b.Left + (d.winW / 2 + i.Target + Cell / 2) * d.unitPx, floor = b.Bottom - (Margin + PanelH - PadTop - Icon) * d.unitPx;
@@ -93,14 +94,13 @@ namespace MacShell
         // Loaded and showing its icons.
         public static bool Ready { get { return current != null && current.ready; } }
         // The room at the screen edge has changed.
-        public static void Replace() { if (current != null) current.Place(); }
+        public static void Replace() { current?.SyncScreens(); }
         // The menu of the Windows key brings the Dock along on its monitor: out of hiding, and over a full-screen program.
         public static void Call(MonitorInfo m)
         {
-            var d = current; if (d == null || d.stopped || m.Device != d.mon.Device) return;
+            var d = OnScreen(m); if (d == null) return;
             d.called = true; d.callTimer.Stop(); d.SetVisible(true); if (d.hide) d.Show(true);
         }
-        public static void Leave_() { var d = current; if (d == null || d.stopped || !d.called) return; POINT p; Native.GetCursorPos(out p); d.calledFrom = d.Near(p); d.calledAt = Environment.TickCount; d.callTimer.Start(); d.Uncall(); }
         // Where the Dock is now, for the islands beside it (Widgets.cs). Pixels; Down: how far it has slid out of sight; RestLeft, RestRight: not magnified.
         public class Place_ { public bool Visible; public double Left, Right, RestLeft, RestRight, Down, Unit = 1; public int Bottom; public MonitorInfo Monitor; }
         public static event Action Moved;
@@ -115,7 +115,7 @@ namespace MacShell
         Place_ previous;
         void Tell()
         {
-            if (Moved == null) return;
+            if (owner != null || Moved == null) return;
             var p = Now;
             if (previous != null && previous.Visible == p.Visible && previous.Monitor == p.Monitor && previous.Unit == p.Unit &&
                 previous.Bottom == p.Bottom && previous.RestLeft == p.RestLeft && previous.RestRight == p.RestRight &&
@@ -126,9 +126,7 @@ namespace MacShell
         }
         int winX, winBottom;
         // How much of the monitor, from its lower edge, the Dock covers when it shows. In physical pixels.
-        public static int Room(MonitorInfo m) { var d = current; return d == null || d.stopped || m.Device != d.mon.Device ? 0 : (int)Math.Ceiling((PanelH + Margin) * d.unitPx); }
-        // The lowest of the Dock's two topmost windows: overlays that must stay behind the Dock go right below it. Zero when there is no Dock.
-        public static IntPtr LowestWindow { get { return current == null || current.stopped ? IntPtr.Zero : current.back.Handle; } }
+        public static int Room(MonitorInfo m) { var d = OnScreen(m); return d == null ? 0 : (int)Math.Ceiling((PanelH + Margin) * d.unitPx); }
 
         // ---------------------------------------------------------------- start and stop
         public void Start()
@@ -136,7 +134,18 @@ namespace MacShell
             current = this;
             ui = Dispatcher.CurrentDispatcher;
             worker = new DockWorker();
-            mon = Primary();
+            StartPanel(Primary());
+            Shell.WindowsChanged += QueueScan; Shell.DisplaysChanged += SyncScreens;
+            Shell.ExplorerRestarted += OnExplorer;
+            Features.Changed += OnFeatures;
+            RegisterBin();
+            shellHook = Native.RegisterWindowMessage("SHELLHOOK"); DockNative.RegisterShellHookWindow(back.Handle);
+            LoadApps();
+        }
+
+        void StartPanel(MonitorInfo display)
+        {
+            mon = display;
             back = new DockBack(mon, BackMessage);
             DockNative.SetLayeredWindowAttributes(back.Handle, 0, 255, 2);
             glass = DockGlass.Create(back.Handle);
@@ -165,14 +174,14 @@ namespace MacShell
             iconTimer = Timer(200, delegate { iconTimer.Stop(); ReloadIcons(); });
 
             bar = new AppBar(back.Handle, AppBar.Bottom); size = Features.Config.DockSize / 100.0; hide = Features.Active("hide"); if (hide) { shown = false; away = 1; }
-            Relayout(); Place(); SetVisible(!Covered());
+            Relayout(); PlaceOn(mon); SetVisible(!Covered());
 
-            Shell.WindowsChanged += QueueScan; Shell.ForegroundChanged += OnForeground; Shell.DisplaysChanged += Place;
-            Shell.ExplorerRestarted += OnExplorer; Shell.FullscreenChanged += OnFullscreen;
-            Features.Changed += OnFeatures; launchpad = Features.Active("start"); start.Name = launchpad ? "Launchpad" : "Пуск"; macIcons = Features.Active("icons");
-            RegisterBin();
-            shellHook = Native.RegisterWindowMessage("SHELLHOOK"); DockNative.RegisterShellHookWindow(back.Handle); // documented; tells us when a window flashes
+            Shell.ForegroundChanged += OnForeground; Shell.FullscreenChanged += OnFullscreen;
+            launchpad = Features.Active("start"); start.Name = launchpad ? "Launchpad" : "Пуск"; macIcons = Features.Active("icons");
+        }
 
+        void LoadApps()
+        {
             int rest = iconPx, big = (int)Math.Round(rest * Peak);
             worker.Post(delegate
             {
@@ -184,6 +193,7 @@ namespace MacShell
                     start.Rest = s[0]; start.Big = s[1]; overview.Rest = o[0]; overview.Big = o[1]; binEmpty = e; binFull = f; binHasFiles = full; SetBinIcon();
                     foreach (var p in pins) apps.Add(NewItem(p));
                     loaded = true; Relayout(); Scan();
+                    if (Features.Active("dockAll")) SyncScreens();
                 });
             });
         }
@@ -191,24 +201,26 @@ namespace MacShell
         public void Stop()
         {
             if (stopped) return; stopped = true; if (current == this) current = null; Look(false);
-            Shell.WindowsChanged -= QueueScan; Shell.ForegroundChanged -= OnForeground; Shell.DisplaysChanged -= Place;
+            foreach (var d in mirrors) d.Stop();
+            mirrors.Clear();
+            Shell.WindowsChanged -= QueueScan; Shell.ForegroundChanged -= OnForeground; Shell.DisplaysChanged -= SyncScreens;
             Shell.ExplorerRestarted -= OnExplorer; Shell.FullscreenChanged -= OnFullscreen;
             Features.Changed -= OnFeatures;
             foreach (var t in new[] { scanTimer, binTimer, hoverTimer, placeTimer, noticeTimer, iconTimer, callTimer }) if (t != null) t.Stop();
             Rest();
             // Each step on its own: a failure must not leave a window or reserved space behind.
             Try(delegate { if (menu != null) menu.Dismiss(); });
-            Try(delegate { if (binNotify != 0) DockNative.SHChangeNotifyDeregister(binNotify); if (back != null) DockNative.DeregisterShellHookWindow(back.Handle); });
+            Try(delegate { if (binNotify != 0) DockNative.SHChangeNotifyDeregister(binNotify); if (shellHook != 0 && back != null) DockNative.DeregisterShellHookWindow(back.Handle); });
             Try(delegate { if (bar != null) bar.Release(); });
             Try(delegate { if (win != null) win.Close(); });
             Try(delegate { if (glass != null) glass.Dispose(); });
             Try(delegate { if (back != null) back.DestroyHandle(); });
-            Try(delegate { if (worker != null) worker.Stop(); }); Try(DockPins.Flush);
+            if (owner == null) { Try(delegate { if (worker != null) worker.Stop(); }); Try(DockPins.Flush); }
         }
         static void Try(Action a) { try { a(); } catch (Exception e) { Log.Error("dock stop", e); } }
 
         bool launchpad, macIcons;
-        void OnFeatures()
+        void ApplySettings()
         {
             bool l = Features.Active("start"), m = Features.Active("icons"); if (stopped) return;
             if (l != launchpad || m != macIcons) { launchpad = l; macIcons = m; start.Name = l ? "Launchpad" : "Пуск"; ReloadIcons(); }
@@ -250,7 +262,7 @@ namespace MacShell
         }
         bool Near(POINT p)
         {
-            if (Island.Under(p)) return true;
+            if (owner == null && Island.Under(p)) return true;
             RECT r; Native.GetWindowRect(hwnd, out r); double c = r.Left + winW / 2 * unitPx, pad = 24 * mon.Scale;
             return p.X >= c + Map(panelL) * unitPx - pad && p.X < c + Map(panelR) * unitPx + pad && p.Y < mon.Bounds.Bottom && p.Y >= r.Bottom - (Margin + PanelH + (over ? 30 : 6)) * unitPx;
         }
@@ -259,10 +271,10 @@ namespace MacShell
         {
             if (stopped || !called) { callTimer.Stop(); return; }
             bool click = calledFrom && (unchecked(Environment.TickCount - calledAt) < 700 || new[] { 1, 2, 4 }.Any(k => (DockNative.GetAsyncKeyState(k) & 0x8000) != 0));
-            if (click || Island.Busy || Island.Used || dragging || sizing || menu != null || notice != null) return;
+            if (click || (owner == null && (Island.Busy || Island.Used)) || dragging || sizing || menu != null || notice != null) return;
             callTimer.Stop(); called = false; SetVisible(!Covered()); if (hide && !visible) { shown = false; away = 1; edge = 0; } // else it would come out when the game ends
         }
-        bool Kept() { return called || Island.Busy || dragging || sizing || menu != null || notice != null || MissionModule.IsOpen || StartModule.IsOpen; }
+        bool Kept() { return called || (owner == null && Island.Busy) || dragging || sizing || menu != null || notice != null || MissionModule.IsOpen; }
 
         static DispatcherTimer Timer(int ms, Action a) { var t = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(ms) }; t.Tick += delegate { a(); }; return t; }
         void Post(Action a) { ui.BeginInvoke(new Action(delegate { if (!stopped) a(); })); }
@@ -272,11 +284,15 @@ namespace MacShell
         void Place()
         {
             if (stopped) return;
-            double old = mon.Scale;
-            var all = MonitorInfo.All(); if (all.Count == 0) return; // displays are being switched; another event follows
-            mon = all.FirstOrDefault(m => m.Primary) ?? all[0];
-            if (!hide) granted = bar.Reserve(mon, (int)Math.Ceiling(((PanelH + Margin) * size + Math.Max(ReserveExtra, AppBar.Gap)) * mon.Scale));
-            else if (AppBar.Gap > 0) granted = bar.Reserve(mon, (int)Math.Round(AppBar.Gap * mon.Scale)); // hidden, it leaves its room to the windows
+            var display = MonitorInfo.All().FirstOrDefault(m => m.Device == mon.Device);
+            if (display != null) PlaceOn(display);
+        }
+        void PlaceOn(MonitorInfo display)
+        {
+            mon = display;
+            GapsModule.ForDock(mon);
+            int px = Reservation(mon, hide, size, AppBar.Gap);
+            if (px > 0) granted = bar.Reserve(mon, px);
             else { bar.Release(); granted = mon.Bounds; }
             winPxW = 0; Relayout(); SetVisible(!Covered());
         }
@@ -325,7 +341,7 @@ namespace MacShell
         }
         void OnFullscreen() { if (!stopped) SetVisible(!Covered()); }
         bool Covered() { return !called && Shell.IsFullscreen(mon); }
-        void OnExplorer() { if (stopped) return; bar.Forget(); Place(); RegisterBin(); }
+        void OnExplorer() { if (stopped) return; bar.Forget(); foreach (var d in mirrors) d.bar.Forget(); SyncScreens(); RegisterBin(); }
 
         void BackMessage(int msg, IntPtr w, IntPtr l)
         {
@@ -359,7 +375,7 @@ namespace MacShell
             Kick();
         }
 
-        void QueueScan() { if (!scanTimer.IsEnabled) scanTimer.Start(); }
+        void QueueScan() { if (owner != null) { owner.QueueScan(); return; } if (!scanTimer.IsEnabled) scanTimer.Start(); }
         bool scanning, scanAgain;
         void Scan()
         {
@@ -385,6 +401,7 @@ namespace MacShell
         // A window flashes: one bounce and a red mark until the user goes there.
         void OnFlash(IntPtr h)
         {
+            foreach (var d in mirrors) d.OnFlash(h);
             h = Native.GetAncestor(h, 3); if (h == Native.GetAncestor(Native.GetForegroundWindow(), 3)) return;
             var i = apps.FirstOrDefault(a => a.Wins.Any(w => w.Handle == h)); if (i == null || i.Attention) return;
             i.Attention = true; if (i.Bounce < 0) i.Jump(clock.Elapsed.TotalSeconds, true);
@@ -408,7 +425,8 @@ namespace MacShell
 
         void Apply(List<DockWin> list)
         {
-            if (dragging) { pending = list; return; }
+            var drag = dragging ? this : mirrors.FirstOrDefault(d => d.dragging);
+            if (drag != null) { drag.pending = list; return; }
             bool changed = false; var before = apps.ToDictionary(i => i, i => i.Wins); var order = new Dictionary<IntPtr, int>();
             foreach (var i in apps) { for (int n = 0; n < i.Wins.Count; n++) order[i.Wins[n].Handle] = n; i.Wins = new List<DockWin>(); }
             foreach (var w in list)
@@ -442,7 +460,8 @@ namespace MacShell
                 string n = UnreadIn(i); if (n != i.Count) { if (n == null) i.Attention = false; i.Count = n; Kick(); } // read elsewhere, for example on the phone
                 if (i.Attention && (i.Wins.Count == 0 || i.Wins.Any(w => w.Handle == front))) { i.Attention = false; Kick(); }
             }
-            if (!asked) { asked = true; worker.Post(delegate { Post(delegate { ready = true; Kick(); }); }); } // after the icons asked for above
+            MarkReady();
+            foreach (var d in mirrors) d.CopyItems(this, changed);
             if (changed) { if (hovered != null && hovered.Kind == Kind.App && !apps.Contains(hovered)) hovered = null; Relayout(); WidgetClients.ProgramsChanged(); }
         }
 
@@ -501,7 +520,7 @@ namespace MacShell
             }
             finally { Marshal.FreeCoTaskMem(pidl); }
         }
-        void CheckBin() { worker.Post(delegate { bool f = DockShell.BinHasFiles(); Post(delegate { if (f != binHasFiles) { binHasFiles = f; SetBinIcon(); } }); }); }
+        void CheckBin() { worker.Post(delegate { bool f = DockShell.BinHasFiles(); Post(delegate { if (f != binHasFiles) { binHasFiles = f; SetBinIcon(); foreach (var d in mirrors) { d.binHasFiles = f; d.SetBinIcon(); } } }); }); }
         void SetBinIcon() { var b = binHasFiles ? binFull : binEmpty; if (b != null) { bin.Rest = b[0]; bin.Big = b[1]; } Kick(); }
 
         // ---------------------------------------------------------------- animation
@@ -713,7 +732,8 @@ namespace MacShell
         bool OnSep(Point p) { return p.X >= sep.L && p.X < sep.R; }
         void EndSizing()
         {
-            sizing = false; int n = (int)Math.Round(size * 20) * 5; if (n / 100.0 != size) Resize(n / 100.0); /* the steps of the settings window */ CheckHoverNow(); Kick();
+            sizing = false; if (stopped) return;
+            int n = (int)Math.Round(size * 20) * 5; if (n / 100.0 != size) Resize(n / 100.0); /* the steps of the settings window */ CheckHoverNow(); Kick();
             if (n != Features.Config.DockSize) Features.Change(c => c.DockSize = n);
         }
         void OnMove(object s, MouseEventArgs e)
@@ -783,6 +803,7 @@ namespace MacShell
         void EndDrag()
         {
             dragging = false; Item i = pressed; pressed = null;
+            if (stopped) { pending = null; return; }
             if (i != null)
             {
                 i.X = dragX - Cell / 2;
@@ -790,7 +811,7 @@ namespace MacShell
                 if (i.Pin == null && at < pinned && CanPin(i)) SetPin(i);      // dropped between pinned apps: keep it
                 Normalize(); Save();
             }
-            if (pending != null) { var l = pending; pending = null; Apply(l); }
+            if (pending != null) { var l = pending; pending = null; (owner ?? this).Apply(l); }
             CheckHoverNow(); Kick();
         }
         void CheckHoverNow() { over = true; CheckHover(); if (over) { ampTarget = 1; hoverTimer.Start(); } }
@@ -812,7 +833,7 @@ namespace MacShell
             if (i.Wins.Count == 0) apps.Remove(i); else i.Key = i.Wins[0].Key;
             Normalize(); Save();
         }
-        void Save() { DockPins.Queue(apps.Where(i => i.Pin != null).Select(i => i.Pin).ToList()); }
+        void Save() { if (stopped) return; BroadcastPins(); DockPins.Queue(apps.Where(i => i.Pin != null).Select(i => i.Pin).ToList()); }
 
         // ---------------------------------------------------------------- actions
         void Click(Item i)

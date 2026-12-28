@@ -35,14 +35,25 @@ namespace MacShell
             var all = MonitorInfo.All(); foreach (var h in tries.Keys.Where(h => !Native.IsWindow(h)).ToList()) tries.Remove(h);
             Native.EnumWindows(delegate (IntPtr h, IntPtr l) { Check(h, all); return true; }, IntPtr.Zero);
         }
+        // A mode switch can briefly put a caption around an already full-size
+        // game client. A queued SetWindowPos would outlive this temporary frame.
+        internal static bool FullSizeClient(RECT window, RECT client, RECT screen)
+        {
+            return client.Width == screen.Width && client.Height == screen.Height &&
+                Math.Abs(window.Left - screen.Left) <= 2 && Math.Abs(window.Top - screen.Top) <= 2;
+        }
         void Check(IntPtr h, List<MonitorInfo> all)
         {
             if (!Native.IsWindowVisible(h) || Native.IsIconic(h) || Shell.Cloaked(h)) return; RECT f, r; if (GapsNative.DwmGetWindowAttribute(h, 9, out f, 16) != 0 || !Native.GetWindowRect(h, out r)) return;
             IntPtr mon = Native.MonitorFromWindow(h, 2); var m = all.FirstOrDefault(x => x.Handle == mon); if (m == null) return; int low = bar(m.Device); if (low == 0 || f.Top >= low || f.Width < 120 || f.Height < 60) return;
             if (f.Left <= m.Bounds.Left + 2 && f.Top <= m.Bounds.Top + 2 && f.Right >= m.Bounds.Right - 2 && f.Bottom >= m.Bounds.Bottom - 2 && !GapsNative.IsZoomed(h)) return; // full screen
             if (f.Top < m.Bounds.Top - 40 || !Real(h)) return;       // kept outside the screen on purpose; or a part of a program and not a window
+            bool sized = (Native.GetWindowLongPtr(h, -16).ToInt64() & 0x40000) != 0, zoomed = GapsNative.IsZoomed(h);
+            if (zoomed && sized) return; // Gaps.cs and Windows look after these
+            RECT client;
+            if (!sized && !zoomed && MissionNative.GetClientRect(h, out client) && FullSizeClient(r, client, m.Bounds)) return;
             Try t; int now = Environment.TickCount; if (!tries.TryGetValue(h, out t)) tries[h] = t = new Try(); if (t.Over) return; if (unchecked(now - t.At) > 3000) t.Count = 0; if (t.Count >= 3) { t.Over = true; return; } t.Count++; t.At = now;
-            bool sized = (Native.GetWindowLongPtr(h, -16).ToInt64() & 0x40000) != 0, zoomed = GapsNative.IsZoomed(h); RECT w = m.Work; if (zoomed && sized) return; // Gaps.cs and Windows look after these
+            RECT w = m.Work;
             int top = Math.Max(low, w.Top), room = w.Bottom - top, down = top - f.Top, high = r.Height; if ((sized || zoomed) && f.Height > room) high -= f.Height - room; // the work area may be behind for a moment; // borders that cannot be seen stay as they are
             Native.SetWindowPos(h, IntPtr.Zero, r.Left, r.Top + down, r.Width, high, Native.SWP_NOZORDER | Native.SWP_NOACTIVATE | (high == r.Height ? Native.SWP_NOSIZE : 0) | 0x4000); // asynchronous: a hung program does not stop us
         }

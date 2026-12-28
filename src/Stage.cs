@@ -48,7 +48,7 @@ namespace MacShell
         {
             if (stopped) return; stopped = true; if (current == this) current = null; pumping = false; runs++;
             Shell.ForegroundChanged -= Now; Shell.WindowsChanged -= Soon; Shell.FullscreenChanged -= Soon; Shell.DisplaysChanged -= Again; Shell.ExplorerRestarted -= Again; Features.Changed -= OnFeatures;
-            soon.Stop(); slow.Stop(); if (hook != IntPtr.Zero) Native.UnhookWinEvent(hook); Clear(); worker.Stop(); DesktopIcons.Show();
+            soon.Stop(); slow.Stop(); if (hook != IntPtr.Zero) Native.UnhookWinEvent(hook); Clear(); worker.Stop();
         }
         void Guard(Action a) { try { a(); } catch (Exception e) { Log.Error("stage", e); Clear(); } } // everything is seen again; the next scan begins anew
         void Clear() { raised = null; pumping = false; foreach (var s in scenes) try { s.Dispose(); } catch (Exception e) { Log.Error("stage", e); } scenes.Clear(); }
@@ -87,7 +87,7 @@ namespace MacShell
             var order = new List<IntPtr>(); Native.EnumWindows(delegate (IntPtr h, IntPtr l) { order.Add(h); return true; }, IntPtr.Zero);
             string front = Native.Class(Native.GetForegroundWindow()); bool desktop = front == "Progman" || front == "WorkerW"; bool move = false;
             foreach (var s in scenes) move |= s.Update(all, order, desktop);
-            var p = scenes.FirstOrDefault(s => s.Monitor.Primary); if (p != null && p.Covering) DesktopIcons.Hide(); else DesktopIcons.Show();
+            // Explorer renders its own icons. Its single list spans every display.
             if (move) Pump();
         }
 
@@ -383,39 +383,32 @@ namespace MacShell
         }
     }
 
-    // The icons on the desktop lie under the stage; without this they would show through at the edges, as the live picture has them.
-    // The list is only hidden, and a file says so, in order that the watchdog can bring it back.
+    // Recover a list hidden by MacShell <= 1.5 after an interrupted session.
+    // Never change the user's Show desktop icons preference during Stage Manager.
     static class DesktopIcons
     {
         static string StateFile { get { return Path.Combine(Log.Dir, "icons.state"); } }
-        static IntPtr List()
+        internal static IntPtr List()
         {
             IntPtr p = Native.FindWindow("Progman", null), v = Native.FindWindowEx(p, IntPtr.Zero, "SHELLDLL_DefView", null), w = IntPtr.Zero;
             while (v == IntPtr.Zero && (w = Native.FindWindowEx(IntPtr.Zero, w, "WorkerW", null)) != IntPtr.Zero) v = Native.FindWindowEx(w, IntPtr.Zero, "SHELLDLL_DefView", null);
             return v == IntPtr.Zero ? IntPtr.Zero : Native.FindWindowEx(v, IntPtr.Zero, "SysListView32", null);
         }
-        static bool hidden; static DispatcherTimer retry; static IntPtr requested;
-        public static void Hide()
-        {
-            if (retry != null) retry.Stop(); requested = IntPtr.Zero;
-            IntPtr l = List(); if (l == IntPtr.Zero || (StageNative.GetWindowLongPtr(l, -16).ToInt64() & 0x10000000) == 0) return; // hidden already, by us or by the user's choice in Windows
-            if (!hidden) { try { File.WriteAllText(StateFile, ""); } catch (Exception e) { Log.Error("desktop icons", e); return; } hidden = true; }
-            Native.ShowWindowAsync(l, Native.SW_HIDE);
-        }
+        static DispatcherTimer retry; static IntPtr requested;
         public static bool Lost { get { return File.Exists(StateFile); } }
         public static void Show()
         {
-            if (retry != null) retry.Stop(); if (!hidden && !Lost) return;
+            if (retry != null) retry.Stop(); if (!Lost) return;
             IntPtr l = List();
             if (l != IntPtr.Zero)
             {
                 if (requested == l && Native.IsWindowVisible(l) && List() == l)
                 {
-                    try { File.Delete(StateFile); hidden = false; requested = IntPtr.Zero; return; } catch (Exception e) { Log.Error("desktop icons", e); }
+                    try { File.Delete(StateFile); requested = IntPtr.Zero; return; } catch (Exception e) { Log.Error("desktop icons", e); }
                 }
                 else if (Native.ShowWindowAsync(l, Native.SW_SHOWNA)) requested = l;
             }
-            // Stage may have stopped, and Explorer may be between desktop windows.
+            // Explorer may be between desktop windows.
             if (Application.Current == null || !Application.Current.Dispatcher.CheckAccess()) return;
             if (retry == null) { retry = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) }; retry.Tick += delegate { Show(); }; }
             retry.Start();

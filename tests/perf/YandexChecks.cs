@@ -21,7 +21,7 @@ namespace MacShell
         static void YandexChecks()
         {
             var yandex = new TestYandex(); var spotify = new TestPlayer();
-            try { YandexSessions(yandex, spotify); YandexClicks(yandex, spotify); YandexLooks(yandex); }
+            try { YandexSessions(yandex, spotify); YandexClicks(yandex, spotify); YandexLooks(yandex); PlayerPair(yandex, spotify); }
             finally { foreach (var player in new PlayerModule[] { yandex, spotify }) ((DockWorker)Get(player, "worker")).Stop(); }
             YandexProcess(); YandexConfig();
         }
@@ -100,6 +100,26 @@ namespace MacShell
                 Snapshot(root, "yandex-" + theme);
             }
             Theme.Set("dark");
+        }
+        // A closed player, ten units of space and a full player must fit in
+        // exactly 418 units. Render the real controls using local test data.
+        static void PlayerPair(TestYandex yandex, TestPlayer spotify)
+        {
+            Theme.Set("dark");
+            Set(yandex, "music", new CcMusic { Title = "После дождя", Artist = "Вечерний город", CanPlay = true,
+                CanNext = true, CanPrevious = true, Playing = true });
+            Set(yandex, "heard", true); Set(yandex, "level", 0.68);
+            var launch = Tile(spotify, false, false); var player = Tile(yandex, false, true);
+            launch.Margin = new Thickness(0, 0, 10, 0); player.Margin = new Thickness(0);
+            var row = new StackPanel { Orientation = Orientation.Horizontal, Children = { launch, player } };
+            var root = new Border { Background = new LinearGradientBrush(Color.FromRgb(11, 93, 101), Color.FromRgb(40, 38, 92), 20),
+                Padding = new Thickness(16), Child = row };
+            TextElementFontForTiles(root);
+            Layout(root, 450, 104);
+            Check(launch.ActualWidth == 72 && player.ActualWidth == 336 &&
+                player.TranslatePoint(new Point(), row).X == 82 && row.ActualWidth == 418, "pair bounds");
+            Check(Children<Button>(launch).Count() == 1 && Children<Button>(player).Any(b => AutomationProperties.GetName(b) == "Пауза"), "separate launch and playback controls");
+            Snapshot(root, "players", 2);
         }
         static void YandexProcess()
         {

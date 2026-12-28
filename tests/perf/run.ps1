@@ -18,7 +18,7 @@ $sources = @(Get-ChildItem "$src\*.cs" | ForEach-Object FullName)
 if (!$sources.Count) { throw "No sources in $src" }
 $sources += "$PSScriptRoot\Perf.cs","$PSScriptRoot\Interactions.cs"
 $target = @('/target:exe','/main:MacShell.Perf','/nowarn:0649')
-if (!$base) { $target += '/define:CURRENT'; $sources += "$PSScriptRoot\LauncherChecks.cs", "$PSScriptRoot\ChatChecks.cs", "$PSScriptRoot\FocusChecks.cs", "$PSScriptRoot\MonitorChecks.cs", "$PSScriptRoot\SpotifyChecks.cs", "$PSScriptRoot\YandexChecks.cs", "$PSScriptRoot\UpdateChecks.cs" }
+if (!$base) { $target += '/define:CURRENT'; $sources += "$PSScriptRoot\LauncherChecks.cs", "$PSScriptRoot\ChatChecks.cs", "$PSScriptRoot\FocusChecks.cs", "$PSScriptRoot\MonitorChecks.cs", "$PSScriptRoot\SpotifyChecks.cs", "$PSScriptRoot\YandexChecks.cs", "$PSScriptRoot\UpdateChecks.cs", "$PSScriptRoot\DesktopChecks.cs" }
 & "$root\build.ps1" -Sources $sources -Out $out -Target $target
 $options = @()
 if ($Pictures) { $options += 'pictures' }

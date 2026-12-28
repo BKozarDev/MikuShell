@@ -97,7 +97,7 @@ namespace MacShell
                 if (state == "available") { Layout(root, 684, 381); Snapshot(root, "update-compact-" + theme); }
             };
             var demo = new UpdateStatus { Checked = new DateTime(2026,12,27,12,0,0,DateTimeKind.Utc),
-                Release = new UpdateRelease(new Version(1,6,0,0),2200000,new string('0',64),
+                Release = new UpdateRelease(new Version(UpdateRelease.Installed.Major, UpdateRelease.Installed.Minor + 1, 0, 0),2200000,new string('0',64),
                     "- Обновлена навигация в меню приложений.\n- При переключении между списками сохраняется положение прокрутки.\n- Чётче отображаются подписи на мониторах с разным масштабом.") };
             Set(win, "update", demo); draw("available");
             demo.Ready = true; draw("ready");

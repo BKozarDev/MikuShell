@@ -246,7 +246,7 @@ namespace MacShell
         // The part of the monitor that is free for thumbnails.
         static Rect Area(MonitorInfo m, List<IntPtr> own)
         {
-            RECT a = m.Work, r; IntPtr dock = DockModule.LowestWindow;
+            RECT a = m.Work, r; IntPtr dock = DockModule.BackOn(m);
             foreach (var h in own)
             {
                 if ((h != dock && Native.Text(h) != "MacShellBar") || !Native.GetWindowRect(h, out r)) continue;

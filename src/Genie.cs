@@ -321,6 +321,7 @@ namespace MacShell
         // Says where the window and the icon are.
         public void Aim(Genie.Place w, RECT icon)
         {
+            dock = DockModule.BackAt(icon);
             RECT f = w.Frame; area.Left = Math.Min(f.Left, icon.Left) - 2; area.Top = f.Top - 2; area.Right = Math.Max(f.Right, icon.Right) + 2; area.Bottom = Math.Max(f.Bottom, icon.Bottom) + 2;
             p.InsertScalar("T", f.Top - area.Top); p.InsertScalar("H", f.Height); p.InsertScalar("L", f.Left - area.Left); p.InsertScalar("W", f.Width);
             p.InsertScalar("D", (icon.Top + icon.Bottom) / 2f - area.Top); p.InsertScalar("IL", icon.Left + icon.Width * 0.1f - area.Left); p.InsertScalar("IW", icon.Width * 0.8f);
@@ -328,10 +329,10 @@ namespace MacShell
         static double Misfit(SIZE z, RECT r) { return Math.Abs(z.W / (double)r.Width - z.H / (double)r.Height) + 0.001 * Math.Abs(Math.Log(z.W / (double)r.Width)); }
 
         // Shows the picture at one end of the way and returns when it is on the screen.
+        IntPtr dock;
         public void Show(float at, bool visible)
         {
             p.StopAnimation("p"); root.StopAnimation("Opacity"); p.InsertScalar("p", at); root.Opacity = visible ? 1 : 0;
-            IntPtr dock = DockModule.LowestWindow;
             Native.SetWindowPos(plate.Handle, dock != IntPtr.Zero ? dock : Native.HWND_TOPMOST, area.Left, area.Top, area.Width, area.Height, Native.SWP_NOACTIVATE | Native.SWP_SHOWWINDOW);
             Commit(); if (!visible) return;
             device.WaitForCommitCompletion(); // not DwmFlush: it would wait for the answer that Windows waits for

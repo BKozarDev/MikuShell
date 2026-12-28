@@ -1,5 +1,5 @@
 // A missing media session or RPC connection says nothing about a client running in the tray.
-// Only visible islands subscribe. They share one background check, even when the Dock reappears.
+// While the Dock is visible, even a crowded-out widget can shrink. All share one background check.
 using System;
 using System.Runtime.InteropServices;
 using System.Threading.Tasks;

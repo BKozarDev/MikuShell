@@ -60,7 +60,7 @@ namespace MacShell
                 }
                 TaskbarSpace();
                 LauncherGeometry();
-                MonitorChecks(); PowerChecks();
+                MonitorChecks(); PowerChecks(); DesktopChecks();
                 if (args.Contains("spotify")) { SpotifyChecks(); Console.WriteLine("PASS"); return 0; }
                 if (pictures || quick) SpotifyChecks();
                 if (args.Contains("power")) { LivePower(); Console.WriteLine("PASS"); return 0; }
@@ -311,8 +311,12 @@ namespace MacShell
             Set(island, "small", small); Set(island, "there", running);
             var type = island.GetType();
             var content = (FrameworkElement)type.GetMethod("Build", Fields).Invoke(island, null);
+#if CURRENT
             var width = (double)type.GetMethod("Span", Fields).Invoke(island, new object[] { small });
             Check(running || width == 72, "a closed program keeps only its icon");
+#else
+            var width = (double)type.GetMethod("Wide", Fields).Invoke(island, new object[] { small });
+#endif
             if (!running) Check(content is Button && AutomationProperties.GetName(content).Contains("не запущен. Запустить "), "no launch action");
             else Check(!AutomationProperties.GetName(content).Contains("не запущен"), "tray client marked closed");
             return new Border { Width = width, Height = 72, Child = content, Background = Theme.DockSolid, CornerRadius = new CornerRadius(20),
@@ -443,8 +447,13 @@ namespace MacShell
                 }
                 Layout(root, 710, 420); Snapshot(root, "widgets-" + theme);
                 var labels = Children<MacText>(root).ToArray();
+#if CURRENT
                 var closed = Children<Button>(root).Where(b => AutomationProperties.GetName(b).Contains("не запущен. Запустить ")).ToArray();
                 Check(closed.Length == 6 && closed.All(b => b.ActualWidth > 0 && b.ActualWidth <= 72 && (b.ToolTip as string ?? "").StartsWith("Запустить ")), "closed program without a small launch button");
+#else
+                var status = labels.Where(t => t.Text == "Не запущен").ToArray();
+                Check(status.Length == 6 && status.All(t => t.ToolTip == null && t.ActualWidth > 0), "missing or truncated status");
+#endif
                 Check(labels.Any(t => t.Text == "Ничего не играет") && labels.Any(t => t.Text == "Нет связи с Discord") &&
                       labels.Any(t => t.Text == "Пауза"), "playback or connection state lost");
                 foreach (var b in Children<Button>(root).Where(b => AutomationProperties.GetName(b).Contains("не запущен")))

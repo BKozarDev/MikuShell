@@ -289,6 +289,18 @@ namespace MacShell
         readonly IntPtr hwnd; readonly uint edge; bool registered; IntPtr monitor; RECT granted;
         static readonly List<AppBar> live = new List<AppBar>(), pending = new List<AppBar>(); int wanted; static double lostAt = -1000, delay; static DateTime due = DateTime.MaxValue;
         public AppBar(IntPtr hwnd, uint edge) { this.hwnd = hwnd; this.edge = edge; }
+        // Only correct offsets on edges actually reserved by this shell.
+        internal static bool ReservesOrigin(MonitorInfo m)
+        {
+            bool left = m.Work.Left == m.Bounds.Left, top = m.Work.Top == m.Bounds.Top;
+            foreach (var b in live)
+            {
+                if (b.monitor != m.Handle) continue;
+                if (b.edge == Left && b.granted.Right == m.Work.Left) left = true;
+                if (b.edge == Top && b.granted.Bottom == m.Work.Top) top = true;
+            }
+            return left && top;
+        }
         // Physical pixels. Returns the rectangle granted by the shell. Safe to call again after changes.
         public RECT Reserve(MonitorInfo m, int thickness)
         {
@@ -411,7 +423,7 @@ namespace MacShell
         {
             foreach (IntPtr h in hooks) Native.UnhookWinEvent(h); hooks.Clear();
             if (coalesce != null) { coalesce.Stop(); slow.Stop(); display.Stop(); sink.Dispose(); coalesce = null; }
-            full.Clear(); unseen.Clear(); layoutChanged = false; Foreground = IntPtr.Zero;
+            full.Clear(); unseen.Clear(); layoutChanged = false; Foreground = aligned = IntPtr.Zero;
         }
         static DispatcherTimer Timer(int ms, EventHandler h) { var t = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(ms) }; t.Tick += h; return t; }
         // WINEVENT_OUTOFCONTEXT | SKIPOWNPROCESS: events are delivered to us, nothing is loaded elsewhere.
@@ -430,7 +442,7 @@ namespace MacShell
         }
         static void OnEvent(IntPtr hook, uint ev, IntPtr hwnd, int obj, int child, uint thread, uint time)
         {
-            if (ev == 3) { unseen.Remove(hwnd); Update(hwnd); CheckFullscreen(); return; }
+            if (ev == 3) { if (hwnd != aligned) aligned = IntPtr.Zero; unseen.Remove(hwnd); Update(hwnd); CheckFullscreen(); return; }
             if (ev >= 0x8000 && (obj != 0 || child != 0 || hwnd == IntPtr.Zero)) return;
             if (ev == 0x8000 && !Native.IsWindowVisible(hwnd))
             {
@@ -455,7 +467,7 @@ namespace MacShell
             var now = new HashSet<string>();
             IntPtr f = Native.GetForegroundWindow(); uint pid; Native.GetWindowThreadProcessId(f, out pid);
             var mons = monitors ?? MonitorInfo.All();
-            mons.RemoveAll(m => { if (!Covers(f, pid, m)) return false; now.Add(m.Device); return true; });
+            mons.RemoveAll(m => { if (!Covers(f, pid, m, true)) return false; now.Add(m.Device); return true; });
             // Check the first app on each remaining monitor in one pass, without opening processes or asking for shell properties.
             if (mons.Count != 0) Native.EnumWindows(delegate (IntPtr h, IntPtr l)
             {
@@ -470,11 +482,51 @@ namespace MacShell
             }, IntPtr.Zero);
             if (!now.SetEquals(full)) { full = now; Raise(FullscreenChanged); }
         }
-        static bool Covers(IntPtr h, uint pid, MonitorInfo m)
+        // Some games request a monitor-sized popup at rcWork's origin. The
+        // right/bottom edges then cross into the next screen, and neither
+        // Shell nor the game recognises that this is a full-screen window.
+        static IntPtr aligned;
+        static uint alignedPid;
+        internal static bool AtWorkOrigin(RECT window, MonitorInfo screen)
+        {
+            return window.Left == screen.Work.Left && window.Top == screen.Work.Top &&
+                (window.Left != screen.Bounds.Left || window.Top != screen.Bounds.Top) &&
+                window.Width == screen.Bounds.Width && window.Height == screen.Bounds.Height;
+        }
+        internal static bool BorderlessPopup(long style, long ex, RECT client, MonitorInfo m)
+        {
+            const long Popup = 0x80000000, Child = 0x40000000, Caption = 0x00C00000, Thick = 0x00040000, Maximise = 0x01000000;
+            return (style & (Popup | Child | Caption | Thick | Maximise)) == Popup &&
+                (ex & (Native.WS_EX_APPWINDOW | Native.WS_EX_TRANSPARENT | Native.WS_EX_TOOLWINDOW | Native.WS_EX_NOACTIVATE)) == Native.WS_EX_APPWINDOW &&
+                client.Width == m.Bounds.Width && client.Height == m.Bounds.Height;
+        }
+        static void AlignPopup(IntPtr h, uint pid, MonitorInfo m)
+        {
+            // One attempt per foreground window. Never fight a program that
+            // insists on a position of its own, or interfere with a drag.
+            if ((aligned == h && alignedPid == pid) || !AppBar.ReservesOrigin(m) ||
+                Native.GetWindow(h, 4) != IntPtr.Zero || Cloaked(h) || Native.MonitorFromWindow(h, 0) != m.Handle) return;
+            RECT client;
+            if (!MissionNative.GetClientRect(h, out client) ||
+                !BorderlessPopup(Native.GetWindowLongPtr(h, -16).ToInt64(), Native.GetWindowLongPtr(h, Native.GWL_EXSTYLE).ToInt64(), client, m) ||
+                (DockNative.GetAsyncKeyState(1) & 0x8000) != 0 || Native.GetForegroundWindow() != h) return;
+            aligned = h; alignedPid = pid;
+            const uint NoOwnerZOrder = 0x0200, Async = 0x4000;
+            if (!Native.SetWindowPos(h, IntPtr.Zero, m.Bounds.Left, m.Bounds.Top, 0, 0,
+                Native.SWP_NOSIZE | Native.SWP_NOZORDER | Native.SWP_NOACTIVATE | NoOwnerZOrder | Async)) return;
+            // Recheck the actual new rectangle before hiding either panel.
+            layoutChanged = true;
+            if (coalesce != null && !coalesce.IsEnabled) coalesce.Start();
+        }
+        static bool Covers(IntPtr h, uint pid, MonitorInfo m, bool foreground = false)
         {
             if (h == IntPtr.Zero || pid == myPid || !Native.IsWindowVisible(h) || Native.IsIconic(h)) return false;
             RECT r; if (!Native.GetWindowRect(h, out r)) return false;
-            if (r.Left > m.Bounds.Left || r.Top > m.Bounds.Top || r.Right < m.Bounds.Right || r.Bottom < m.Bounds.Bottom) return false;
+            if (r.Left > m.Bounds.Left || r.Top > m.Bounds.Top || r.Right < m.Bounds.Right || r.Bottom < m.Bounds.Bottom)
+            {
+                if (foreground && AtWorkOrigin(r, m)) AlignPopup(h, pid, m);
+                return false;
+            }
             // An ordinary maximised window also covers the monitor when nothing reserves space there.
             long style = Native.GetWindowLongPtr(h, -16).ToInt64();
             if ((style & 0x01000000) != 0 && (style & 0x00040000) != 0) return false; // WS_MAXIMIZE + WS_THICKFRAME
