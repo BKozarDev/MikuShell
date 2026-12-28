@@ -9,7 +9,7 @@ namespace MacShell
 {
     struct ClientPresence
     {
-        public bool Spotify, Discord, Telegram;
+        public bool Spotify, Yandex, Discord, Telegram;
     }
 
     static class WidgetClients
@@ -44,15 +44,19 @@ namespace MacShell
         {
             const StringComparison ignore = StringComparison.OrdinalIgnoreCase;
             bool player = !apps.Spotify && string.Equals(file, "Spotify.exe", ignore);
+            bool yandex = !apps.Yandex && string.Equals(file, YandexModule.Exe + ".exe", ignore);
             bool chat = !apps.Telegram && string.Equals(file, "Telegram.exe", ignore);
-            if (!player && !chat && (apps.Discord || (!string.Equals(file, "Discord.exe", ignore) &&
+            if (!player && !yandex && !chat && (apps.Discord || (!string.Equals(file, "Discord.exe", ignore) &&
                 !string.Equals(file, "DiscordPTB.exe", ignore) && !string.Equals(file, "DiscordCanary.exe", ignore)))) return;
             uint id;
             if (!ProcessIdToSessionId(pid, out id) || session != id) return;
             if (player) apps.Spotify = true;
+            else if (yandex) apps.Yandex = true;
             else if (chat) apps.Telegram = true;
             else apps.Discord = true;
         }
+        // The first letters of the programs we look for. Other names are skipped.
+        static bool Known(char c) { return c == 's' || c == 'S' || c == 'd' || c == 'D' || c == 't' || c == 'T' || c == 'я' || c == 'Я'; }
         // SystemBasicProcessInformation is available starting with Windows 11 26100.4770.
         // This x64 list contains no threads or timings. Fall back to Toolhelp on older systems,
         // unexpected record layouts or a larger list. Never open handles to the clients.
@@ -82,7 +86,7 @@ namespace MacShell
                         long pos = name.ToInt64() - buffer.ToInt64();
                         if (pos < 0 || pos > bytes - length) return false;
                         char c = (char)Marshal.ReadInt16(name);
-                        if (c == 's' || c == 'S' || c == 'd' || c == 'D' || c == 't' || c == 'T')
+                        if (Known(c))
                             Match(Marshal.PtrToStringUni(name, length / 2), pid, session, ref apps);
                     }
                     if (next == 0) return foundSelf;
@@ -132,9 +136,9 @@ namespace MacShell
                 do
                 {
                     char c = (char)Marshal.ReadInt16(name);
-                    if (c != 's' && c != 'S' && c != 'd' && c != 'D' && c != 't' && c != 'T') continue;
+                    if (!Known(c)) continue;
                     Match(Marshal.PtrToStringUni(name), (uint)Marshal.ReadInt32(buffer, pidOffset), session, ref apps);
-                    if (apps.Spotify && apps.Discord && apps.Telegram) return true;
+                    if (apps.Spotify && apps.Yandex && apps.Discord && apps.Telegram) return true;
                 } while (Process32NextW(snapshot, buffer));
                 return Marshal.GetLastWin32Error() == 18; // ERROR_NO_MORE_FILES
             }

@@ -35,8 +35,8 @@ namespace MacShell
 
     public class Config
     {
-        public static readonly string[] Ids = { "bar", "dock", "tray", "batteries", "mini", "wins", "gaps", "notes", "icons", "cc", "spot", "start", "startFull", "barOnWin", "shot", "record", "captureWindow", "mission", "switch", "spaces", "stage", "hide", "hot", "spotify", "discord", "telegram", "look", "cursors" }; // in the order of starting
-        static readonly HashSet<string> Quiet = new HashSet<string> { "hide", "stage", "spotify", "discord", "telegram", "captureWindow" }; // off until the user chooses them, as on a Mac
+        public static readonly string[] Ids = { "bar", "dock", "tray", "batteries", "mini", "wins", "gaps", "notes", "icons", "cc", "spot", "start", "startFull", "barOnWin", "shot", "record", "captureWindow", "mission", "switch", "spaces", "stage", "hide", "hot", "spotify", "yandex", "discord", "telegram", "look", "cursors" }; // in the order of starting
+        static readonly HashSet<string> Quiet = new HashSet<string> { "hide", "stage", "spotify", "yandex", "discord", "telegram", "captureWindow" }; // off until the user chooses them, as on a Mac
         public static readonly string[] Acts = { "none", "mission", "app", "desktop", "notes", "pad", "spot", "lock" }; // what a hot corner can do
         public static string Only;                                  // --only: tests, settings.json is not used
         readonly Dictionary<string, bool> on = new Dictionary<string, bool>();
@@ -68,7 +68,7 @@ namespace MacShell
             if (Only != null) return new string[0]; // a test starts exactly what it names
             if (id == "barOnWin") return new[] { "bar", "start" };
             if (id == "captureWindow") return new[] { "shot", "record" };
-            return id == "mini" || id == "hide" || id == "spotify" || id == "discord" || id == "telegram" ? new[] { "dock" } : id == "spaces" ? new[] { "mission" } : id == "cc" || id == "spot" || id == "tray" || id == "batteries" ? new[] { "bar" } : id == "startFull" ? new[] { "start" } : id == "mission" ? new[] { "dock", "bar" }
+            return id == "mini" || id == "hide" || id == "spotify" || id == "yandex" || id == "discord" || id == "telegram" ? new[] { "dock" } : id == "spaces" ? new[] { "mission" } : id == "cc" || id == "spot" || id == "tray" || id == "batteries" ? new[] { "bar" } : id == "startFull" ? new[] { "start" } : id == "mission" ? new[] { "dock", "bar" }
                 : id == "icons" ? new[] { "dock", "spot", "start", "switch" } : new string[0];
         }
         // On, and what it needs is on too.
@@ -207,6 +207,7 @@ namespace MacShell
                 case "stage": return new StageModule();
                 case "hot": return new HotCornersModule();
                 case "spotify": return new SpotifyModule();
+                case "yandex": return new YandexModule();
                 case "discord": return new DiscordModule();
                 case "telegram": return new TelegramModule();
                 default: return null;                               // display preferences and dependent switches have no module of their own

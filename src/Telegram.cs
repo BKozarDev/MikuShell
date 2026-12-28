@@ -26,8 +26,9 @@ namespace MacShell
         protected override string Id { get { return "telegram"; } }
         protected override string Title { get { return "Telegram"; } }
         protected override bool OnLeft { get { return false; } }
-        protected override int Rank { get { return 1; } }           // outside of Spotify
+        protected override int Rank { get { return 2; } }           // outside of the players
         protected override double Wide(bool small) { return small ? 72 : 206; }
+        protected override bool Off { get { return mode == TelegramMode.Closed; } }
 
         TelegramWindow window; DispatcherTimer look; BannerWindow card; int since, tries; int unread = -1, web = -1; bool wanted; // unread: -1 when nobody says
         bool? there;

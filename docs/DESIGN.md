@@ -17,7 +17,7 @@
 - Подготовка соседней страницы идёт на отдельном STA-потоке с собственным буфером пикселей. В работе не более одного задания. Графическое устройство и объекты композитора остаются в потоке интерфейса. Перед выводом проверяются актуальность страницы, её содержимое и состояние ввода. Скрытие Launchpad завершает работу фонового потока.
 - При повторном использовании строки поиска старый результат отвязывается до привязки нового. Фоновая миниатюра обновляет только свою строку. Попадание в строку до и после нажатия должно относиться к одному результату.
 - У меню приложений одна точка входа `StartModule.Toggle`. Страница, вкладка, поиск и открытая папка переносятся при смене размера. Первый запуск после 1.2.1 учитывает старые настройки `pad` и `start`. Переноса или перезаписи `start.txt` нет.
-- Видимые виджеты Discord, Telegram и Spotify вместе проверяют процессы своего сеанса Windows в фоне. Проверка после изменения набора программ отложена на 850 мс. Резервная проверка идёт раз в 12 с. Ошибка проверки сохраняет последнее известное состояние.
+- Видимые виджеты Discord, Telegram, Spotify и Яндекс Музыки вместе проверяют процессы своего сеанса Windows в фоне. Проверка после изменения набора программ отложена на 850 мс. Резервная проверка идёт раз в 12 с. Ошибка проверки сохраняет последнее известное состояние.
 - Интерфейс на русском, шрифты и цвета из `Theme`. Цвет это `Tone`, пара «тёмный, светлый» (`Theme.Duo`); при смене темы панели рисуются заново. У обзора окон тёмный фон. Оба размера Launchpad учитывают тему. Пиксели окон считать через `MonitorInfo.Scale`.
 - То, что открывается без щелчка (угол экрана), сначала зовёт `Shell.Claim`, иначе Windows не отдаст фокус.
 - C# не новее 7.3, интерфейс строится кодом, без XAML. Сборка: `build.ps1`, установка: `install.ps1`.
@@ -56,11 +56,11 @@
 | Banner.cs | ToastReader, BannerWindow | читает уведомление Windows через UI Automation и рисует баннер |
 | Start.cs | StartModule, WinKey, StartPins | сочетания клавиш и закреплённые программы в `start.txt` |
 | Launcher.cs, LauncherBrowse.cs | StartWindow | оба режима Launchpad, поиск, вкладки, папки и действия |
-| Widgets.cs, WidgetClients.cs, WidgetArt.cs | Island, WidgetClients, WidgetArt, SpotifyModule, DiscordModule | островки у Dock и проверка запущенных программ |
+| Widgets.cs, WidgetClients.cs, WidgetArt.cs | Island, WidgetClients, WidgetArt, PlayerModule, SpotifyModule, YandexModule, DiscordModule | островки у Dock и проверка запущенных программ |
 | DevicePower.cs, PeripheralHid.cs, PowerView.cs | DevicePower, BluetoothPower, PeripheralHid, PowerView | один опрос для всех мониторов, индикация и список заряда |
 | MonitorCapture.cs, SnippingTool.cs | MonitorCapture, SnippingTool | два RegisterHotKey, выбор экрана, UI Automation только для «Ножниц» |
 | SpotifyWindow.cs, SpotifyLibrary.cs | SpotifyWindow, SpotifyBrowser, SpotifyDesktop, SpotifyPage | интерфейс над Dock, команды и чтение загруженной медиатеки через UI Automation |
-| Volume.cs | AppVolume | громкость одной программы (Spotify), как в микшере Windows |
+| Volume.cs | AppVolume | громкость одной программы (Spotify или Яндекс Музыки), как в микшере Windows |
 | IslandWindow.cs | IslandWindow | окошко над островком: шапка, растягивание с памятью размера, возврат в игру; от него TelegramWindow, DiscordWindow и SpotifyWindow |
 | DiscordWindow.cs, DiscordRows.cs | DiscordWindow | серверы, каналы, участники и переписка через страницу Discord |
 | DiscordLink.cs, DiscordVoice.cs, DiscordFaces.cs | DiscordLink, DiscordMember, DiscordFaces | локальное соединение, события голоса и загрузка аватарок в память |
