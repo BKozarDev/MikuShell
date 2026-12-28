@@ -39,6 +39,7 @@
 | Dock.cs, DockScreens.cs | DockModule | Один обход окон и один список закреплений. На каждом экране отдельные AppBar, масштаб и анимации. Виртуальные экраны (`CcNative.VirtualScreens`: адаптер не видеокарта, а программный драйвер) пропускаются, если такой сам не основной. Плееры и чаты стоят у основной панели, с функцией `widgetsAll` у каждой. |
 | ShelfWindow.cs, ShelfBrowser.cs, ShelfCards.cs, ShelfEdit.cs | ShelfWindow | Геймпад и пейзаж входят в каждый Dock. Окно привязано к экрану вызова. Файловые наблюдатели и таймеры действуют только в открытом окне. |
 | ShelfFiles.cs, ShelfArt.cs | ShelfCatalog | Данные и настройки коллекции, фоновые превью. В сетке только видимые строки и по одной с каждого края. Кэш до 64 элементов и 28 МиБ декодированных пикселей. |
+| GameCovers.cs | GameCovers | Отложенный поиск постеров видимых карточек, до двух запросов одновременно. Таймаут 6 с на запрос. В `Games\Covers` до 64 МиБ и 512 записей, пропуски запоминаются на сутки. |
 | SteamFiles.cs, GameLibrary.cs | GameLibrary | Локальные манифесты, ярлыки, реестр и папки. Формат [Steam AppInfo](https://github.com/xPaw/SteamAppInfo) версий 39–42 и [протокол Epic](https://dev.epicgames.com/docs/epic-games-store/protocol-activation). |
 | WallpaperEngine.cs | WallpaperEngine | Обои из локальных проектов. Команда [openWallpaper](https://help.wallpaperengine.io/en/functionality/cli.html) с индексом активного дисплея. Перед применением повторно сверяются расположение и состав экранов. |
 | DesktopLayout.cs, QuickLook.cs | DesktopLayout, LookSelection | При смене рабочих областей сверяем позиции значков через IFolderView. При смене мониторов, размера значков, режима или окна Проводника и при автоупорядочивании пропускаем восстановление. Шаг сетки может измениться сам, поэтому проверяем [режим и размер значков](https://learn.microsoft.com/en-us/windows/win32/api/shobjidl_core/nf-shobjidl_core-ifolderview2-getviewmodeandiconsize). |
@@ -51,6 +52,7 @@
 | Gaps.cs | GapsModule | отступы у развёрнутых окон: рабочая область чуть меньше экрана |
 | Genie.cs | Genie | эффект джинна при сворачивании и возврате из Dock |
 | Features.cs | Config, Features, Startup, MacCursors | настройки, включение функций, автозапуск, курсоры |
+| SettingsFeedback.cs | FeedbackDraft | Локальная форма и предпросмотр. Переход в GitHub Issues с заполненными полями, без ключа доступа. Для длинного текста доступно явное копирование. |
 | Settings.cs, SettingsUpdates.cs | SettingsWindow, OffWindow | обычные настройки `--settings` и вкладка «Обновления» `--updates` |
 | UpdateRelease.cs, UpdateService.cs | UpdateClient, UpdateStore, UpdateService | [проверка GitHub Releases](UPDATES.md), подпись, кэш и уведомление |
 | UpdateInstaller.cs | UpdateInstaller, StagedUpdate | замена файлов, подтверждение запуска и откат |

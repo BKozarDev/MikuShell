@@ -66,18 +66,35 @@ namespace MacShell
             StopScroll(); scroll = scrollTo = 0; wheelFraction = 0;
             if (expandedPins || expandedUsed) { expandedPins = expandedUsed = false; Old = true; }
         }
+        static readonly Tone HistoryInk = Theme.Duo(0xFFFFC46A, 0xFF8B4D00), CatalogueInk = Theme.Duo(0xFFC2A9FF, 0xFF6140AD);
         void Heading(int section, string name, bool expanded)
         {
             var g = groups[section];
             var text = layout.Light ? Theme.Text.Light : Theme.Text.Dark;
             var dim = layout.Light ? Theme.SubText.Light : Theme.SubText.Dark;
-            double inset = Full ? 13 : 9;
-            var head = new Grid { Width = rail.Width - 2 * inset, Height = headerHeight / unit };
+            double inset = Full ? 6 : 1, height = headerHeight / unit;
+            var color = section == Pins ? Theme.AccentText : section == Frequent ? HistoryInk : CatalogueInk;
+            var ink = layout.Light ? color.Light : color.Dark;
+            var tint = ink.Color;
+            var head = new Grid { Margin = new Thickness(Full ? 14 : 11, 0, 5, 0) };
+            var band = new Border
+            {
+                Width = rail.Width - 2 * inset, Height = height - 4, CornerRadius = new CornerRadius(Full ? 13 : 11),
+                Background = Theme.Frozen((byte)(layout.Light ? 20 : 26), tint.R, tint.G, tint.B), Child = head
+            };
+            AutomationProperties.SetName(band, name + " · " + g.Total);
             var line = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            line.Children.Add(new MacText { Text = section == Pins ? "\uE718" : section == Frequent ? "\uE81C" : "\uE80A",
+                FontFamily = Theme.Icons, FontSize = Full ? 18 : 16, Foreground = ink, Margin = new Thickness(0, 0, 9, 0), VerticalAlignment = VerticalAlignment.Center });
             line.Children.Add(new MacText { Text = name, FontFamily = Theme.Font, FontSize = Full ? 19 : 16, FontWeight = FontWeights.SemiBold,
                 Foreground = text, VerticalAlignment = VerticalAlignment.Center });
-            if (g.Total > 0) line.Children.Add(new MacText { Text = g.Total.ToString(), FontFamily = Theme.Font, FontSize = Full ? 14 : 12.5,
-                Foreground = dim, Opacity = .82, Margin = new Thickness(9, 2, 0, 0), VerticalAlignment = VerticalAlignment.Center });
+            if (g.Total > 0) line.Children.Add(new Border
+            {
+                CornerRadius = new CornerRadius(10), Margin = new Thickness(9, 0, 0, 0), Padding = new Thickness(7, 1, 7, 1),
+                Background = Theme.Frozen(27, tint.R, tint.G, tint.B), VerticalAlignment = VerticalAlignment.Center,
+                Child = new MacText { Text = g.Total.ToString(), FontFamily = Theme.Font, FontSize = Full ? 14 : 12,
+                    FontWeight = FontWeights.SemiBold, Foreground = ink }
+            });
             head.Children.Add(line);
             if (g.More)
             {
@@ -97,11 +114,11 @@ namespace MacShell
                 more.Click += delegate { ToggleGroup(section); };
                 head.Children.Add(more);
             }
-            Canvas.SetLeft(head, inset); Canvas.SetTop(head, g.Top / unit); rail.Children.Add(head);
+            Canvas.SetLeft(band, inset); Canvas.SetTop(band, g.Top / unit + 2); rail.Children.Add(band);
             if (g.Count != 0) return;
             var empty = new MacText { Text = Empty(section), FontFamily = Theme.Font, FontSize = Full ? 14 : 13,
-                Foreground = dim, Width = head.Width, Height = 29 };
-            Canvas.SetLeft(empty, inset); Canvas.SetTop(empty, (g.Top + headerHeight) / unit + 2); rail.Children.Add(empty);
+                Foreground = dim, Width = band.Width - 24, Height = 29 };
+            Canvas.SetLeft(empty, inset + 12); Canvas.SetTop(empty, (g.Top + headerHeight) / unit + 2); rail.Children.Add(empty);
         }
         void AddGroup(int section, string name, List<Cell> entries, int rows, bool expanded)
         {

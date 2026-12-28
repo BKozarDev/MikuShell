@@ -161,17 +161,19 @@ namespace MacShell
             return new ShelfPrefs();
         }
         public string Serialize() { return new JavaScriptSerializer().Serialize(this); }
-        public List<ShelfEntry> Select(List<ShelfEntry> source, string query, bool hidden)
+        public List<ShelfEntry> Select(List<ShelfEntry> source, string query, bool hidden, bool wallpapers = false)
         {
             var comparer = StringComparer.CurrentCultureIgnoreCase;
             var words = query.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
-            var entries = source.Where(x => Get(x.Id).Hidden == hidden && (hidden || !StarsOnly || Get(x.Id).Star));
+            var entries = source.Where(x => Get(x.Id).Hidden == hidden && (hidden || !wallpapers || !StarsOnly || Get(x.Id).Star));
             if (words.Length != 0) entries = entries.Where(x =>
             {
                 string haystack = x.Label(this) + " " + x.Category(this) + " " + x.Source + " " + x.Tags;
                 return words.All(w => haystack.IndexOf(w, StringComparison.CurrentCultureIgnoreCase) >= 0);
             });
-            return entries.OrderBy(x => Order == 1 ? x.Source : Order == 2 ? x.Category(this) : "", comparer)
+            // The saved favorites-only filter from 1.6 remains meaningful only for wallpapers.
+            return entries.OrderByDescending(x => !wallpapers && !hidden && Get(x.Id).Star)
+                .ThenBy(x => Order == 1 ? x.Source : Order == 2 ? x.Category(this) : "", comparer)
                 .ThenBy(x => x.Label(this), comparer).ThenBy(x => x.Id, comparer).ToList();
         }
     }

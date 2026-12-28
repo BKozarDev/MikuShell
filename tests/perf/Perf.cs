@@ -20,7 +20,7 @@ namespace MacShell
     {
         static bool pictures, quick, pulse;
 #if CURRENT
-        const int SettingsTabs = 9;
+        const int SettingsTabs = 10;
 #else
         const int SettingsTabs = 8;
 #endif
@@ -40,6 +40,7 @@ namespace MacShell
 #if CURRENT
                 if (args.Contains("update-live") || args.Contains("update-download")) { UpdateLive(args.Contains("update-download")); Console.WriteLine("PASS"); return 0; }
                 if (args.Contains("update-package")) { UpdatePackage(args[1]); Console.WriteLine("PASS"); return 0; }
+                if (args.Contains("feedback")) { FeedbackChecks(); Console.WriteLine("PASS"); return 0; }
                 if (args.Contains("shelves")) { ShelfChecks(); Console.WriteLine("PASS"); return 0; }
                 if (args.Contains("shelves-live")) { ShelfLive(); Console.WriteLine("PASS"); return 0; }
                 UpdateChecks();
@@ -584,6 +585,7 @@ namespace MacShell
 #if CURRENT
             MonitorSettings(win, root);
             UpdateSettings(win, root);
+            FeedbackChecks();
 #endif
             win.Show(4); Layout(root, 684, 381);
             foreach (var name in new[] { "Светлая", "Как в Windows", "Тёмная" })

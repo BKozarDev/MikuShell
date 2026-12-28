@@ -20,7 +20,7 @@ using System.Windows.Threading;
 [assembly: AssemblyTitle("Настройки MacShell")] // the name that the Dock and the top bar show for the settings window
 [assembly: AssemblyProduct("MacShell")]
 [assembly: AssemblyCopyright("Copyright (c) 2026 fallenqwe (https://github.com/fallenqwe/MacShell)")]
-[assembly: AssemblyVersion("1.6.1.0")] // also in CHANGELOG.md
+[assembly: AssemblyVersion("1.7.0.0")] // also in CHANGELOG.md
 
 namespace MacShell
 {
@@ -85,13 +85,16 @@ namespace MacShell
                 R("cursors", "Курсоры Mac", "Чёрная стрелка и другие указатели macOS.", "Прежние курсоры."));
             Add("Виджеты", "\uE74C", 0x1DB954,
                 R("games", "Игровая библиотека", "Игры из лаунчеров и папок в одном окне. Откройте значок геймпада в Dock.", "Игровая библиотека скрыта."),
+                R("gameIcons", "Квадратные иконки игр", "Крупные значки в квадратной сетке. Вид также можно сменить в самой библиотеке.", "Игры показаны на вертикальных обложках."),
+                R("gameArt", "Обложки из интернета", "Если на ПК нет обложки, MacShell ищет её по названию игры или ID в Microsoft Store, Steam и Википедии. Результат сохраняется на диске.", "Используются только обложки и значки с компьютера."),
                 R("wallpapers", "Wallpaper Engine", "Выберите обои и нажмите номер экрана на карточке. Нужен запущенный Wallpaper Engine.", "Кнопка выбора обоев скрыта."),
                 R("spotify", "Spotify", "Нажмите на обложку или название, чтобы выбрать трек, плейлист или альбом. Правая кнопка открывает меню.", "Островка нет."),
                 R("yandex", "Яндекс Музыка", "Переключайте треки и меняйте громкость. Нажмите на обложку или название, чтобы открыть Яндекс Музыку.", "Островка нет."),
                 R("telegram", "Telegram", "Показывает непрочитанные сообщения. Если Telegram закрыт, нажмите для запуска. Чаты доступны по правой кнопке.", "Островка нет."),
-                R("discord", "Discord", "Слева от Dock видны участники голосового канала и кнопки микрофона и звука.", "Островка нет.")); sections[6].Extra = CountRow; sections[6].More = DiscordRow;
+                R("discord", "Discord", "В голосовом канале доступны микрофон, звук и показ экрана. Для показа Discord отдельно запросит разрешение.", "Островка нет.")); sections[6].Extra = CountRow; sections[6].More = DiscordRow;
             Add("Запуск", "\uE7E8", 0x8E8E93, R("auto", "Запускать вместе с Windows", "Режим macOS включается сам при входе.", "MacShell запускается только вручную."));
             Add("Обновления", "\uE895", 0x007AFF);
+            Add("Обратная связь", "\uE8F2", 0x00A394);
 
             var g = new Grid(); g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(218) }); g.ColumnDefinitions.Add(new ColumnDefinition());
             sidebar = new ScrollViewer { Content = side, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Focusable = false };
@@ -201,7 +204,7 @@ namespace MacShell
                 if (refresh) RefreshExtra();
             }
             target.Host.Visibility = Visibility.Visible;
-            if (n == UpdatesTab) sidebar.ScrollToBottom();
+            if (n >= UpdatesTab) sidebar.ScrollToBottom();
             else if (n == 0) sidebar.ScrollToTop();
             else if (changed && target.Button.IsVisible) target.Button.BringIntoView();
             if (changed) scroll.ScrollToTop();
@@ -237,7 +240,9 @@ namespace MacShell
         }
         void BuildPage(int n)
         {
-            var sec = sections[n]; var h = Label(sec.Title, 22, Theme.Text, FontWeights.Bold); h.Margin = new Thickness(2, 0, 0, 14); page.Children.Add(h);
+            var sec = sections[n]; var h = Label(sec.Title, 22, Theme.Text, FontWeights.Bold); h.Margin = new Thickness(2, 0, 0, 14);
+            if (n == FeedbackTab) { BuildFeedback(h); return; }
+            page.Children.Add(h);
             if (n == UpdatesTab)
             {
                 page.Children.Add(updatePanel = new StackPanel());
@@ -602,6 +607,7 @@ namespace MacShell
                 r.Knob.Show(want && !other); r.Knob.IsEnabled = can && !(busy && r.Id == "cursors");
                 r.Note.Foreground = !can ? Theme.Text : failed ? Theme.ErrorText : Theme.SubText;
                 r.Note.Text = !can && r.Id == "barOnWin" ? "Нужны верхняя полоса и Launchpad."
+                    : !can && (r.Id == "gameIcons" || r.Id == "gameArt") ? "Включите игровую библиотеку."
                     : !can && r.Id == "winDock" ? "Нужны Dock и Launchpad."
                     : !can && r.Id == "captureWindow" ? "Включите снимки или запись монитора."
                     : !can ? (Config.Needs(r.Id)[0] == "bar" ? "Нужна " : "Нужен ") + string.Join(" или ", Config.Needs(r.Id).Select(Needed)) + "." : failed && !fresh ? "Не запустилось: " + now.Substring(5).Trim() : busy ? (want ? "Включается…" : "Выключается…")

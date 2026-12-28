@@ -5,6 +5,9 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Text;
 using System.Web.Script.Serialization;
 using System.Windows;
 using System.Windows.Automation;
@@ -30,7 +33,13 @@ namespace MacShell
                     c.Set(name, true); Check(c.On("dock") && c.On(name), "needs Dock");
                     c.Set("dock", false); Check(!c.Wanted(name), "disabled with Dock");
                 }
+                var view = new Config();
+                Check(Config.Ids.Contains("gameIcons") && Config.Ids.Contains("gameArt") && !view.On("gameIcons") && view.On("gameArt"), "game art defaults");
+                Check(!view.Allowed("gameIcons") && !view.Allowed("gameArt"), "appearance without games");
+                view.Set("games", true); Check(view.Allowed("gameIcons") && view.Wanted("gameArt"), "appearance with games");
                 ShelfFilesCheck(dir);
+                CoverChecks(dir);
+                VisibleCovers(dir);
                 var chips = new StackPanel { Orientation = Orientation.Horizontal, Background = Theme.DockSolid };
                 foreach (bool wall in new[] { false, true })
                 foreach (var icon in ShelfArt.Icon(wall, 52, 84))
@@ -43,24 +52,135 @@ namespace MacShell
             }
             finally { Config.Only = only; Theme.Set("dark"); Directory.Delete(dir, true); }
         }
+        static void CoverChecks(string dir)
+        {
+            string store = Path.Combine(dir, "covers");
+            var calls = new List<Uri>();
+            var bytes = File.ReadAllBytes(FixtureArt(dir, false, "Aerial", 3));
+            object image = new { ImageType = "Poster", Url = "https://store-images.s-microsoft.com/image/apps.good" };
+            var ms = new { Payload = new { SearchResults = new object[] {
+                new { ProductFamilyName = "Games", Title = "Aerial 2", Images = new[] { image } },
+                new { ProductFamilyName = "Apps", Title = "Aerial", Images = new[] { image } },
+                new { ProductFamilyName = "games", Title = "Aerial® PC", Images = new[] {
+                    new { ImageType = "Poster", Url = "https://store-images.s-microsoft.com.example.org/image/apps.no" }, image } }
+            } } };
+            string data = new JavaScriptSerializer().Serialize(ms);
+            Func<Uri, CancellationToken, Task<byte[]>> source = (uri, token) =>
+            {
+                calls.Add(uri);
+                if (uri.Host == "storeedgefd.dsx.mp.microsoft.com") return Task.FromResult(Encoding.UTF8.GetBytes(data));
+                if (uri.Host == "store.steampowered.com") return Task.FromResult(Encoding.UTF8.GetBytes(
+                    "{\"items\":[{\"type\":\"app\",\"name\":\"Pilot II\",\"id\":3},{\"type\":\"app\",\"name\":\"Pilot\",\"id\":91}]}"));
+                if (uri.Host == "en.wikipedia.org") return Task.FromResult(Encoding.UTF8.GetBytes("{}"));
+                return Task.FromResult(bytes);
+            };
+            var covers = new GameCovers(store, source);
+            var item = new ShelfEntry { Id = @"file:C:\private\Aerial.exe", Target = @"C:\private\Aerial.exe", Title = "Aerial" };
+            Func<bool, BitmapSource> find = online => covers.Find(item, online, CancellationToken.None).GetAwaiter().GetResult();
+            Check(find(false) == null && calls.Count == 0, "online search not disabled");
+            var poster = find(true);
+            Check(poster != null && poster.IsFrozen && calls.Any(x => x.Host == "store-images.s-microsoft.com" && x.AbsolutePath == "/image/apps.good"), "exact Store poster");
+            Check(!calls.Any(x => x.ToString().Contains("private") || x.Host.EndsWith(".example.org")), "unsafe cover request");
+            calls.Clear(); covers = new GameCovers(store, source);
+            Check(find(false) != null && calls.Count == 0, "offline disk cache");
+            item.Title = "Pilot"; item.Id = "epic:pilot";
+            Check(find(true) != null && calls.Any(x => x.AbsolutePath.Contains("/91/")) && !calls.Any(x => x.AbsolutePath.Contains("/3/")), "exact Steam result");
+            calls.Clear(); item.Id = "steam:777";
+            Check(find(true) != null && calls.Count == 1 && calls[0].AbsolutePath.Contains("/777/"), "known Steam ID needs no title search");
+            calls.Clear(); item.Id = "file:x"; item.Title = @"C:\private\file.exe";
+            Check(find(true) == null && calls.Count == 0, "path leaked as title");
+            item.Title = "Unknown";
+            Check(find(true) == null && calls.Count > 0, "unrelated title got another game's art");
+            calls.Clear(); Check(find(true) == null && calls.Count == 0, "repeat request for missing art");
+            item.Title = "Broken"; item.Id = "steam:888"; bytes = Encoding.UTF8.GetBytes("<html>error</html>");
+            Check(find(true) == null, "HTML response accepted as a cover");
+            calls.Clear(); var cancel = new CancellationTokenSource(); cancel.Cancel();
+            try { covers.Find(item, true, cancel.Token).GetAwaiter().GetResult(); } catch (OperationCanceledException) { }
+            Check(calls.Count == 0, "network request after closing library"); cancel.Dispose();
+        }
+        static void VisibleCovers(string dir)
+        {
+            string art = FixtureArt(dir, false, "Pilot", 3), icon = FixtureIcon(dir, 1);
+            var data = File.ReadAllBytes(art); var calls = new System.Collections.Concurrent.ConcurrentQueue<string>();
+            var browser = new ShelfBrowser(false)
+            {
+                Save = () => { },
+                Covers = new GameCovers(Path.Combine(dir, "visible"), (uri, token) =>
+                {
+                    calls.Enqueue(uri.AbsolutePath); return Task.FromResult(data);
+                })
+            };
+            var items = new ShelfCatalog(() => false);
+            for (int i = 1; i < 80; i++) items.Items.Add(new ShelfEntry {
+                Id = "steam:" + i, Title = "Pilot " + i.ToString("D2"), Source = "Steam", Icon = icon, Art = i == 1 ? art : null });
+            var prefs = new ShelfPrefs(); prefs.Change("steam:2").Cover = art;
+            try
+            {
+                browser.Appearance(false, true); browser.Begin(); browser.Show(items, prefs);
+                Action draw = () => { Layout(browser, 546, 322); Pump(60); Layout(browser, 546, 322); };
+                draw(); draw(); Check(calls.Count == 0, "network on first paint");
+                var watch = Stopwatch.StartNew();
+                while (calls.Count == 0 && watch.ElapsedMilliseconds < 1500) Pump(30);
+                Pump(100);
+                Check(calls.Count == 1 && calls.Single().Contains("/3/"), "only missing art in viewport should be fetched: " + calls.Count);
+                Check(Children<Border>(browser).Count(x => x.Background is ImageBrush) >= 3, "downloaded poster did not replace icon");
+                string first; calls.TryDequeue(out first); browser.Appearance(true, true); draw(); Pump(420);
+                Check(calls.Count == 0, "network in icon mode");
+                browser.Appearance(false, false); draw(); Pump(420);
+                Check(calls.Count == 0, "network while offline");
+                browser.Appearance(false, true); browser.Search.Text = "Pilot 25"; Pump(140); draw();
+                browser.End(); Pump(400); Check(calls.Count == 0, "search remained active after closing");
+            }
+            finally { browser.End(); }
+        }
         static void ShelfFilesCheck(string dir)
         {
             var local = Path.Combine(dir, "Games"); Directory.CreateDirectory(local);
             string game = Path.Combine(local, "Game One"); Directory.CreateDirectory(game);
             string bin = Path.Combine(game, "bin", "x64"); Directory.CreateDirectory(bin);
             var exe = Path.Combine(bin, "GameOne.exe"); File.WriteAllBytes(exe, new byte[0]);
+            File.WriteAllText(Path.ChangeExtension(exe, ".pck"), "");
             File.WriteAllText(Path.Combine(game, "unins000.exe"), "");
+            string utility = Path.Combine(local, "Tools"); Directory.CreateDirectory(utility);
+            File.WriteAllText(Path.Combine(utility, "Tools.exe"), "");
+            File.WriteAllText(Path.Combine(local, "Player.exe"), "");
+            File.WriteAllText(Path.Combine(local, "Notes.lnk"), "");
+            var editor = Path.Combine(local, "EditorSuite");
+            Directory.CreateDirectory(Path.Combine(editor, @"Engine\Binaries\Win64"));
+            File.WriteAllText(Path.Combine(editor, @"Engine\Binaries\Win64\UnrealEditor.exe"), "");
+            File.WriteAllText(Path.Combine(editor, "EditorSuite.exe"), "");
             File.WriteAllText(Path.Combine(local, "setup.exe"), "");
             Directory.CreateDirectory(Path.Combine(local, "Support"));
             var cat = new ShelfCatalog(() => false);
-            var games = new GameLibrary(cat); games.Standalone(local); games.Manual(exe);
+            var games = new GameLibrary(cat); games.Standalone(local);
+            Check(cat.Items.Count == 1 && cat.Items[0].Target == exe, "folder name alone admitted ordinary software");
+            games.Manual(exe);
             Check(cat.Items.Count == 1 && cat.Items[0].Target == exe && cat.Items[0].Source == "Без лаунчера", "standalone / no duplicates / filters");
             Check(cat.Nested.Contains(local), "watch standalone folder");
             var next = Path.Combine(local, "Two.exe"); File.WriteAllText(next, "");
-            games.Standalone(local); Check(cat.Items.Count == 2, "discover new EXE");
+            File.WriteAllText(Path.Combine(local, "UnityPlayer.dll"), "");
+            Directory.CreateDirectory(Path.Combine(local, "Two_Data"));
+            games.Standalone(local); Check(cat.Items.Count == 2, "discover Unity EXE without admitting neighboring tools");
             File.Delete(next);
             cat = new ShelfCatalog(() => false); new GameLibrary(cat).Standalone(local);
             Check(cat.Items.Count == 1, "remove missing EXE");
+            var explicitGames = new ShelfCatalog(() => false);
+            new GameLibrary(explicitGames).Manual(Path.Combine(local, "Player.exe"));
+            Check(explicitGames.Items.Count == 1, "explicitly chosen standalone file ignored");
+            // A deliberately selected folder can contain portable games without any engine metadata.
+            var picked = Path.Combine(dir, "Chosen"); Directory.CreateDirectory(picked);
+            var portable = Path.Combine(picked, "Adventure.exe"); File.WriteAllText(portable, "");
+            File.WriteAllText(Path.Combine(picked, "unins000.exe"), "");
+            File.WriteAllText(Path.Combine(picked, "Discord.exe"), "");
+            var followed = new ShelfCatalog(() => false); var watcher = new GameLibrary(followed);
+            watcher.Standalone(picked);
+            Check(followed.Items.Count == 0, "generic applications auto-imported from a default folder");
+            watcher.Standalone(picked, true);
+            Check(followed.Items.Count == 1 && followed.Items[0].Target == portable, "explicitly watched portable game lost");
+            var added = Directory.CreateDirectory(Path.Combine(picked, "Runner")).FullName;
+            File.WriteAllText(Path.Combine(added, "Run.exe"), "");
+            watcher.Standalone(picked, true);
+            Check(followed.Items.Count == 2 && followed.Items[1].Title == "Runner", "portable game in watched subfolder lost");
             var prefs = new ShelfPrefs { Folders = { local }, Games = { exe }, Order = 2 };
             var id = cat.Items[0].Id;
             var info = prefs.Change(id); info.Star = true; info.Genre = "Стратегия"; info.Title = "Остров";
@@ -79,7 +199,12 @@ namespace MacShell
             Directory.CreateDirectory(home); Directory.CreateDirectory(Path.Combine(apps, "common", "Neon"));
             File.WriteAllText(Path.Combine(home, "libraryfolders.vdf"), "\"path\" \"" + second.Replace("\\", "\\\\") + "\"");
             string manifest = "\"name\" \"Neon\"\n\"installdir\" \"Neon\"\n\"StateFlags\" \"6\"\n\"appid\" \"51\"";
+            File.WriteAllText(Path.Combine(apps, "common", "Neon", "Neon.exe"), "");
+            File.WriteAllText(Path.Combine(apps, "common", "Neon", "steam_api64.dll"), "");
             File.WriteAllText(Path.Combine(apps, "appmanifest_51.acf"), manifest);
+            Directory.CreateDirectory(Path.Combine(apps, "common", "AudioStudio"));
+            File.WriteAllText(Path.Combine(apps, "common", "AudioStudio", "AudioStudio.exe"), "");
+            File.WriteAllText(Path.Combine(apps, "appmanifest_54.acf"), manifest.Replace("51", "54").Replace("Neon", "AudioStudio"));
             File.WriteAllText(Path.Combine(apps, "appmanifest_52.acf"), manifest.Replace("51", "52").Replace("\"6\"", "\"1\""));
             File.WriteAllText(Path.Combine(apps, "appmanifest_53.acf"), manifest.Replace("51", "53").Replace("Neon", ".."));
             var cover = Path.Combine(steam, @"appcache\librarycache\51\hash");
@@ -88,12 +213,15 @@ namespace MacShell
             File.WriteAllBytes(Path.Combine(vdf, "appinfo_00.vdf"), new byte[] { 42, 68, 86, 7, 1, 0, 0, 0 });
             var library = new ShelfCatalog(() => false); var scan = new GameLibrary(library); scan.Steam(steam);
             Check(library.Items.Count == 1 && library.Items[0].Art != null && library.Items[0].Target == "steam://rungameid/51", "Steam secondary drive + damaged cache");
+            Check(library.Items[0].Icon != null, "Steam cover should not suppress an available icon");
             SteamCacheCheck(steam);
             var data = new { InstallLocation = bin, LaunchExecutable = "GameOne.exe", AppName = "sky", CatalogNamespace = "studio",
                 CatalogItemId = "ref", DisplayName = "Sky", AppCategories = new[] { "games", "applications" } };
             var json = new JavaScriptSerializer().Serialize(data);
             File.WriteAllText(Path.Combine(dir, "game.item"), json);
             File.WriteAllText(Path.Combine(dir, "editor.item"), json.Replace("games", "engines").Replace("sky", "unreal"));
+            File.WriteAllText(Path.Combine(dir, "tool.item"), new JavaScriptSerializer().Serialize(new {
+                InstallLocation = utility, LaunchExecutable = "Tools.exe", AppName = "tools", DisplayName = "Tools", bIsApplication = true }));
             File.WriteAllText(Path.Combine(dir, "bad.item"), "{");
             scan.Epic(dir);
             Check(library.Items.Count == 2 && library.Items.Last().Target.Contains("studio%3Aref%3Asky?"), "Epic games only");
@@ -162,6 +290,7 @@ namespace MacShell
             string[] games = { "Aerial", "Borealis", "Copper Bay", "Drift", "Evergreen", "Highland", "Jetstream", "Korona", "Mirage", "Orbit" };
             string[] places = { "Алый рассвет", "Белые скалы", "Вечерний свет", "Горный перевал", "Далёкий берег", "Зелёная долина", "Млечный путь", "Полночь", "Штиль", "Янтарный лес" };
             string[] kinds = { "Стратегия", "Симулятор", "Приключение", "Гонки", "Экшен" };
+            var icons = walls ? null : Enumerable.Range(0, 10).Select(i => FixtureIcon(dir, i)).ToArray();
             var art = new List<string>();
             for (int i = 0; i < games.Length; i++) art.Add(FixtureArt(dir, walls, games[i], i));
             for (int i = 0; i < (walls ? 500 : 90); i++)
@@ -170,7 +299,7 @@ namespace MacShell
                 string prefix = i < 10 ? "" : (walls ? "Яркий пейзаж " : "Voyage ") + i + " ";
                 catalog.Items.Add(new ShelfEntry { Id = "sample" + i, Title = i < 10 ? (walls ? places : games)[k] : prefix.Trim(),
                     Source = walls ? "Workshop" : new[] { "Steam", "Xbox", "GOG", "Epic Games", "Без лаунчера" }[i % 5],
-                    Genre = walls ? (i % 2 == 0 ? "Сцена" : "Видео") : kinds[i % 5], Art = art[k], Wide = walls });
+                    Genre = walls ? (i % 2 == 0 ? "Сцена" : "Видео") : kinds[i % 5], Art = art[k], Icon = walls ? null : icons[k], Wide = walls });
             }
             foreach (var theme in new[] { "dark", "light" })
             {
@@ -178,7 +307,19 @@ namespace MacShell
                 var browser = new ShelfBrowser(walls) { Run = (entry, n) => { calls++; target = n; }, Save = () => { }, Refresh = () => { } };
                 try
                 {
-                    var prefs = new ShelfPrefs(); prefs.Change("sample1").Star = true;
+                    var prefs = new ShelfPrefs { StarsOnly = !walls }; prefs.Change("sample1").Star = true;
+                    if (!walls)
+                    {
+                        prefs.Change("sample8").Star = true;
+                        for (int i = 0; i < 3; i++)
+                        {
+                            prefs.Order = i;
+                            var sorted = prefs.Select(catalog.Items, "", false);
+                            Check(sorted.Count == 90 && sorted.Distinct().Count() == 90 && sorted.Take(2).All(item => prefs.Get(item.Id).Star), "favorites pinned across sort modes " + i);
+                            Check(prefs.Select(catalog.Items, "aerial", false).Single().Id == "sample0", "can find other games with legacy favorites filter");
+                        }
+                        prefs.Order = 0;
+                    }
                     browser.Begin(); browser.Show(catalog, prefs);
                     double w = walls ? 962 : 954;
                     Action<double, double> draw = (width, height) =>
@@ -231,14 +372,70 @@ namespace MacShell
                     browser.Search.Text = walls ? "Алый рассвет" : "Aerial"; Pump(135); draw(546, 368);
                     Check(shown.Count == 1, "instant search");
                     browser.Search.Clear(); Pump(135); draw(546, 368);
-                    Press(browser, "Только избранное"); draw(546, 368);
-                    Check(shown.Count == 1 && prefs.StarsOnly, "favorites");
+                    if (walls)
+                    {
+                        Press(browser, "Только избранное"); draw(546, 368);
+                        Check(shown.Count == 1 && prefs.StarsOnly, "wallpaper favorites");
+                    }
+                    else
+                    {
+                        Children<Button>(browser).First(x => AutomationProperties.GetName(x) == "Закрепить в избранном").RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent)); draw(546, 368);
+                        var list = (List<ShelfEntry>)Get(browser, "filtered");
+                        Check(list.Count == 90 && list.Take(3).All(item => prefs.Get(item.Id).Star), "pin keeps other games visible");
+                        Children<Button>(browser).First(x => AutomationProperties.GetName(x) == "Открепить из избранного").RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent)); draw(546, 368);
+                        Press(browser, "Квадратные иконки"); draw(w, 658); draw(w, 658);
+                        var launch = Children<Button>(browser).First(x => AutomationProperties.GetName(x).StartsWith("Играть в "));
+                        Check(launch.ActualWidth > 100 && Math.Abs(launch.ActualWidth - launch.ActualHeight) <= 1, "square game cards");
+                        var watch = Stopwatch.StartNew();
+                        while (Children<Image>(launch).All(x => x.Source == null) && watch.ElapsedMilliseconds < 1500) Pump(25);
+                        draw(w, 658);
+                        Check(Children<Image>(launch).Any(x => x.Source != null && x.ActualWidth >= launch.ActualWidth * .85), "card must use its local icon at full size");
+                        Snapshot(browser, "games-icons-" + theme);
+                        Press(browser, "Обложки игр"); draw(w, 658);
+                        launch = Children<Button>(browser).First(x => AutomationProperties.GetName(x).StartsWith("Играть в "));
+                        Check(launch.ActualHeight > launch.ActualWidth * 1.4, "return to cover view");
+                    }
                 }
                 finally { browser.End(); }
                 Check(((IDictionary)Get(browser, "cache")).Count == 0 && Get(browser, "worker") == null, "release previews");
             }
         }
         // Only original synthetic fixtures are rendered for published previews.
+        static string FixtureIcon(string folder, int i)
+        {
+            // A real PNG-backed .ico tests the Windows-specific decoder independently of cover art.
+            string[] marks = {
+                "M14 80 L50 12 86 80 50 62 Z M49 39 L40 57 60 57 Z",
+                "M16 45 L35 17 32 52 70 12 58 52 84 31 74 66 40 86 Z",
+                "M12 66 L24 50 35 60 50 32 61 47 76 25 92 66 53 84 Z",
+                "M10 42 L75 20 50 44 90 38 24 83 42 55 Z",
+                "M50 9 L73 44 64 44 83 66 57 66 57 84 43 84 43 66 17 66 36 44 27 44 Z",
+                "M9 76 L40 20 52 43 65 31 91 76 Z M41 40 L32 54 47 51 Z",
+                "M12 52 L43 38 80 11 62 56 25 82 38 59 Z M65 31 L51 44 56 49 Z",
+                "M13 26 L35 44 50 17 65 44 87 26 77 72 23 72 Z M25 78 H75 V84 H25 Z",
+                "M50 9 L89 50 50 91 11 50 Z M50 31 L68 50 50 69 32 50 Z",
+                "M12 56 A39 39 0 1 1 76 76 L63 66 A24 24 0 1 0 30 57 Z M17 76 L83 32 88 43 22 86 Z"
+            };
+            var v = new DrawingVisual();
+            using (var dc = v.RenderOpen())
+            {
+                dc.PushTransform(new ScaleTransform(2.56, 2.56));
+                var shape = Geometry.Parse(marks[i]);
+                var tone = Color.FromRgb((byte)(150 + i * 9), (byte)(224 - i * 8), (byte)(i % 2 == 1 ? 255 : 111));
+                dc.DrawGeometry(new LinearGradientBrush(Colors.White, tone, 80), new Pen(Theme.Frozen(165, 255, 255, 255), 1.2), shape);
+                dc.Pop();
+            }
+            var image = new RenderTargetBitmap(256, 256, 96, 96, PixelFormats.Pbgra32); image.Render(v);
+            var png = new PngBitmapEncoder(); png.Frames.Add(BitmapFrame.Create(image));
+            string file = Path.Combine(folder, "symbol" + i + ".ico");
+            using (var data = new MemoryStream())
+            using (var ico = new BinaryWriter(File.Create(file)))
+            {
+                png.Save(data); ico.Write(new byte[] { 0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 1, 0, 32, 0 });
+                ico.Write((int)data.Length); ico.Write(22); ico.Write(data.ToArray());
+            }
+            return file;
+        }
         static string FixtureArt(string folder, bool wide, string title, int i)
         {
             var file = Path.Combine(folder, (wide ? "wide" : "cover") + i + ".png");

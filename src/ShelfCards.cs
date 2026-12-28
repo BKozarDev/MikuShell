@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
@@ -20,7 +22,15 @@ namespace MacShell
         {
             public volatile bool Live;
             public volatile int Version;
-            public bool Starred;
+            public bool Starred, InView, NeedsCover;
+            public string Key;
+            public CancellationTokenSource Request;
+            public void Cancel()
+            {
+                InView = false;
+                var request = Request; Request = null;
+                if (request != null) request.Cancel();
+            }
             public Border Ground;
             public MacText Title, Meta, Type;
             public ButtonFace Launch, Star;
@@ -46,7 +56,7 @@ namespace MacShell
         int movedAt;
         void ClearCards()
         {
-            foreach (var card in visible.Values) card.Live = false;
+            foreach (var card in visible.Values) { card.Live = false; card.Cancel(); }
             canvas.Children.Clear(); canvas.Height = 0; visible.Clear();
         }
         // Canvas holds one viewport plus one row on each side. Scrolling within a
@@ -60,7 +70,7 @@ namespace MacShell
             const double gapX = 16, left = 20;
             int columns = Math.Max(1, (int)Math.Floor((view - 2 * left + gapX) / (walls ? 240 : 163)));
             double width = Math.Floor((view - 2 * left + gapX) / columns - gapX);
-            double art = Math.Round(width * (walls ? 9.0 / 16 : 1.48));
+            double art = Math.Round(width * (walls ? 9.0 / 16 : squares ? 1 : 1.48));
             int buttons = walls ? (Catalog.Engine?.Displays.Count ?? 0) : 0;
             int perRow = Math.Max(1, (int)(width / 78));
             int rows = (buttons + perRow - 1) / perRow;
@@ -77,7 +87,7 @@ namespace MacShell
             var reusable = new Stack<Card>();
             foreach (var index in visible.Keys.Where(i => i < first || i >= last).ToArray())
             {
-                var old = visible[index]; visible.Remove(index); old.Live = false;
+                var old = visible[index]; visible.Remove(index); old.Live = false; old.Cancel();
                 if (old.Root.IsMouseCaptureWithin || old.Root.IsKeyboardFocusWithin) canvas.Children.Remove(old.Root);
                 else reusable.Push(old);
             }
@@ -92,16 +102,26 @@ namespace MacShell
                 LoadArt(card, width);
             }
             foreach (var old in reusable) canvas.Children.Remove(old.Root);
+            if (Covers != null && !squares && !hidden)
+            foreach (var pair in visible)
+            {
+                // Local images prefetch one row. Online queries require an actual visible card.
+                double y = 6 + pair.Key / columns * pitch;
+                var card = pair.Value;
+                if (y + art <= offset || y >= offset + height) card.Cancel();
+                else { card.InView = true; RequestCover(card); }
+            }
         }
         void LoadArt(Card card, double width)
         {
             int version = card.Version;
             string file = card.Item.Cover(Prefs), icon = card.Item.Icon;
-            string key = file + "|" + icon;
+            bool square = squares;
+            string key = card.Key = (square ? "icon|" : "cover|") + file + "|" + icon + (walls ? "" : "|" + card.Item.Id);
             Picture previous;
             if (cache.TryGetValue(key, out previous))
             {
-                previous.Used = ++tick; Paint(card, previous, false); return;
+                previous.Used = ++tick; PaintLocal(card, previous, false); return;
             }
             int pixels = (int)Math.Ceiling(width * 1.7);
             var dispatcher = Dispatcher;
@@ -109,33 +129,77 @@ namespace MacShell
             {
                 if (!card.Live || version != card.Version) return;
                 var picture = new Picture();
-                picture.Image = ShelfArt.Read(file, icon, pixels, out picture.Symbol);
+                if (square && !string.IsNullOrEmpty(icon)) picture.Image = ShelfArt.Read(null, icon, pixels, out picture.Symbol);
+                if (picture.Image == null) picture.Image = ShelfArt.Read(file, square ? null : icon, pixels, out picture.Symbol);
                 if (!card.Live || version != card.Version) return;
                 dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(delegate
                 {
                     if (!card.Live || version != card.Version || !active) return;
-                    picture.Used = ++tick;
-                    if (!cache.ContainsKey(key) && picture.Image != null)
-                    {
-                        cache.Add(key, picture); bytes += picture.Bytes;
-                        while (cache.Count > 64 || bytes > 28 * 1024 * 1024)
-                        {
-                            var old = cache.OrderBy(x => x.Value.Used).First();
-                            cache.Remove(old.Key); bytes -= old.Value.Bytes;
-                        }
-                    }
-                    Paint(card, picture, true);
+                    Remember(key, picture);
+                    PaintLocal(card, picture, true);
                 }));
             });
+        }
+        void Remember(string key, Picture picture)
+        {
+            if (picture.Image == null) return;
+            Picture replaced;
+            if (cache.TryGetValue(key, out replaced)) bytes -= replaced.Bytes;
+            picture.Used = ++tick; cache[key] = picture; bytes += picture.Bytes;
+            while (cache.Count > 64 || bytes > 28 * 1024 * 1024)
+            {
+                var old = cache.OrderBy(x => x.Value.Used).First();
+                cache.Remove(old.Key); bytes -= old.Value.Bytes;
+            }
+        }
+        void PaintLocal(Card card, Picture picture, bool fade)
+        {
+            Paint(card, picture, fade);
+            card.NeedsCover = Covers != null && !squares && !hidden && !walls && Prefs.Get(card.Item.Id).Cover == null &&
+                (picture.Symbol || picture.Image == null);
+            RequestCover(card);
+        }
+        async void RequestCover(Card card)
+        {
+            if (!card.InView || !card.NeedsCover || card.Request != null) return;
+            var request = card.Request = new CancellationTokenSource();
+            var token = request.Token; var ui = Dispatcher; var item = card.Item;
+            bool download = online;
+            BitmapSource result = null;
+            try
+            {
+                // Never start network traffic for each passing row while scrolling.
+                await Task.Delay(260, token).ConfigureAwait(false);
+                result = await Covers.Find(item, download, token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception e) { Log.Write("covers: " + e.GetType().Name); }
+            if (token.IsCancellationRequested || ui.HasShutdownStarted) { request.Dispose(); return; }
+            _ = ui.BeginInvoke(DispatcherPriority.Background, new Action(delegate
+            {
+                request.Dispose();
+                if (card.Request != request) return;
+                card.Request = null; card.NeedsCover = false;
+                if (!active || !card.Live || card.Item != item || result == null) return;
+                var picture = new Picture { Image = result };
+                Remember(card.Key, picture); Paint(card, picture, true);
+            }));
         }
         void Paint(Card card, Picture picture, bool fade)
         {
             if (picture.Image == null) return;
             card.Placeholder.Visibility = Visibility.Collapsed;
-            if (picture.Symbol || (!walls && card.Item.Wide && Prefs.Get(card.Item.Id).Cover == null))
+            bool banner = !walls && !squares && !picture.Symbol && picture.Image.PixelWidth > picture.Image.PixelHeight;
+            if (squares || picture.Symbol || banner || (!walls && card.Item.Wide && Prefs.Get(card.Item.Id).Cover == null))
+            {
+                card.Symbol.Width = card.Root.Width * (squares ? .91 : banner ? .88 : .56);
                 card.Symbol.Source = picture.Image;
+            }
             else
+            {
+                card.Symbol.Source = null;
                 card.Poster.Background = new ImageBrush(picture.Image) { Stretch = Stretch.UniformToFill, AlignmentY = AlignmentY.Center };
+            }
             if (fade && unchecked(Environment.TickCount - movedAt) > 170 && Motion.Enabled && card.Poster.IsVisible)
                 card.Poster.BeginAnimation(OpacityProperty, Motion.Tween(0.4, 1, 140));
         }
@@ -156,10 +220,15 @@ namespace MacShell
                 HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Bottom,
                 Margin = new Thickness(9), Padding = new Thickness(8, 3, 8, 4) };
         }
+        string StarAction(bool star)
+        {
+            if (walls) return star ? "Убрать из избранного" : "В избранное";
+            return star ? "Открепить из избранного" : "Закрепить в избранном";
+        }
         void Bind(Card card, ShelfEntry item)
         {
             card.Version++;
-            card.Item = item;
+            card.Item = item; card.NeedsCover = false; card.InView = false;
             card.Live = true;
             card.Poster.BeginAnimation(OpacityProperty, null);
             card.Poster.Background = null; card.Symbol.Source = null;
@@ -180,7 +249,9 @@ namespace MacShell
                 AutomationProperties.SetName(card.Screens[i], label); card.Screens[i].ToolTip = label;
             }
             card.Starred = Prefs.Get(item.Id).Star;
-            string star = card.Starred ? "Убрать из избранного" : "В избранное";
+            card.Poster.BorderBrush = !walls && card.Starred ? gold : shine;
+            card.Poster.BorderThickness = new Thickness(!walls && card.Starred ? 2 : 1);
+            string star = StarAction(card.Starred);
             AutomationProperties.SetName(card.Star, star); card.Star.ToolTip = star;
             var glyph = (MacText)((Border)card.Star.Content).Child;
             glyph.Text = card.Starred ? "\uE735" : "\uE734";
@@ -202,7 +273,7 @@ namespace MacShell
             var ghost = Glyph(walls ? "\uE91B" : "\uE7FC", 46);
             ghost.Foreground = Brushes.White; ghost.Opacity = 0.55; ghost.HorizontalAlignment = HorizontalAlignment.Center;
             card.Placeholder = ghost; emptyArt.Children.Add(ghost);
-            card.Symbol = new Image { Width = width * 0.56, Height = artHeight * 0.57, Stretch = Stretch.Uniform };
+            card.Symbol = new Image { Width = width * (squares ? .91 : .56), Height = artHeight * (squares ? .91 : .57), Stretch = Stretch.Uniform };
             RenderOptions.SetBitmapScalingMode(card.Symbol, BitmapScalingMode.HighQuality);
             emptyArt.Children.Add(card.Symbol);
             card.Ground = new Border { CornerRadius = radius, Child = emptyArt };

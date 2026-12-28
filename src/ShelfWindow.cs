@@ -39,6 +39,11 @@ namespace MacShell
             logo.Margin = new Thickness(13, 0, 0, 0);
             reload = refresh; reload.Click += delegate { Refresh(); };
             browser = new ShelfBrowser(walls);
+            if (!walls)
+            {
+                browser.Covers = new GameCovers(Path.Combine(Folder, "Covers"));
+                browser.ViewChanged = icons => Features.Change(c => c.Set("gameIcons", icons));
+            }
             browser.Save = Save; browser.Run = Run; browser.Refresh = Refresh;
             room.Child = browser;
             debounce = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(850) };
@@ -63,9 +68,11 @@ namespace MacShell
             };
         }
         protected override void Focus() { if (!browser.Editing) browser.Search.Focus(); }
+        void Appearance() { browser.Appearance(Features.Config.On("gameIcons"), Features.Config.On("gameArt")); }
         protected override void Opening()
         {
             worker = new DockWorker();
+            if (!Wallpapers) { Appearance(); Features.Changed += Appearance; }
             browser.Begin();
             Shell.DisplaysChanged += ScreensChanged;
         }
@@ -81,6 +88,7 @@ namespace MacShell
         }
         void Cancel()
         {
+            Features.Changed -= Appearance;
             Shell.DisplaysChanged -= ScreensChanged;
             Interlocked.Increment(ref generation);
             StopWatching(); debounce.Stop(); rescan.Stop();
@@ -152,7 +160,11 @@ namespace MacShell
             if (change != WatcherChangeTypes.Changed && !leaf.Contains(".")) return true;
             if (Wallpapers) return leaf == "project.json";
             return leaf.EndsWith(".acf") || leaf.EndsWith(".item") || leaf == "libraryfolders.vdf" ||
-                leaf.EndsWith(".exe") || leaf.EndsWith(".lnk") || leaf == "microsoftgame.config";
+                leaf.EndsWith(".exe") || leaf.EndsWith(".lnk") || leaf == "microsoftgame.config" ||
+                leaf.EndsWith(".pck") || leaf == "unityplayer.dll" || leaf == "gameassembly.dll" || leaf == "data.win" ||
+                leaf == "steam_api.dll" || leaf == "steam_api64.dll" || leaf == "galaxy64.dll" || leaf == "galaxy.dll" ||
+                leaf == "installerdata.xml" || leaf == "game.ini" || leaf == "fna.dll" || leaf == "goggame.dll" ||
+                leaf.StartsWith("goggame-") && leaf.EndsWith(".info");
         }
         int scheduled;
         void QueueRefresh()

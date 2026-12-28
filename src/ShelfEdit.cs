@@ -20,7 +20,7 @@ namespace MacShell
         void Star(ShelfEntry item)
         {
             var info = Prefs.Change(item.Id); info.Star = !info.Star;
-            SaveAndRender();
+            SaveAndRender(!walls && !hidden && info.Star);
         }
         void ToggleHidden(ShelfEntry item)
         {
@@ -71,7 +71,7 @@ namespace MacShell
             var panel = Sheet("Добавить в библиотеку");
             panel.Children.Add(Row("Выбрать игру или ярлык…", PickGame));
             panel.Children.Add(Row("Следить за папкой с играми…", PickFolder));
-            var info = Label("В сетку игр можно перетащить папки, EXE и ярлыки. Удаление из списка не затрагивает файлы.", 12);
+            var info = Label("Перетащите EXE или ярлык в библиотеку. Для автоматического добавления выберите папку только с играми. Удаление из списка не затрагивает файлы.", 12);
             info.TextWrapping = TextWrapping.Wrap; info.Foreground = Theme.SubText; info.Margin = new Thickness(1, 12, 0, 8);
             panel.Children.Add(info);
             foreach (var path in Prefs.Folders.Concat(Prefs.Games).Where(p => !string.IsNullOrWhiteSpace(p)))
@@ -142,7 +142,7 @@ namespace MacShell
             if (Editing) return;
             var current = Prefs.Get(item.Id);
             var panel = Sheet(item.Label(Prefs));
-            panel.Children.Add(Row(current.Star ? "Убрать из избранного" : "В избранное", () => Star(item)));
+            panel.Children.Add(Row(StarAction(current.Star), () => Star(item)));
             panel.Children.Add(Row(hidden ? "Вернуть в коллекцию" : "Скрыть карточку", () => ToggleHidden(item)));
             if (walls) return;
             var title = Input(panel, "Название", item.Label(Prefs));

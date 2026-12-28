@@ -34,7 +34,15 @@ namespace MacShell
         public Action Refresh, Save;
         public bool Dialog { get; private set; }
         public bool Editing { get { return modal.Visibility == Visibility.Visible; } }
-        bool hidden, active;
+        bool hidden, active, squares, online;
+        public Action<bool> ViewChanged;
+        public GameCovers Covers;
+        public void Appearance(bool icons, bool download)
+        {
+            if (walls || (icons == squares && online == download)) return;
+            squares = icons; online = download;
+            if (active && Prefs != null) { Toolbar(); Filter(true); }
+        }
         List<ShelfEntry> filtered = new List<ShelfEntry>();
         static readonly Thickness gap = new Thickness(0, 0, 6, 0);
         public ShelfBrowser(bool wallpapers)
@@ -131,11 +139,19 @@ namespace MacShell
                 order.Children.Add(Control(Label(labels[i], 13, FontWeights.Medium), names[i], delegate
                 { Prefs.Order = mode; Save(); Toolbar(); Filter(true); }, Prefs.Order == i));
             }
-            var star = Tool(Prefs.StarsOnly ? "\uE735" : "\uE734", "Только избранное", delegate
-            { hidden = false; Prefs.StarsOnly = !Prefs.StarsOnly; Save(); Toolbar(); Filter(true); }, Prefs.StarsOnly && !hidden);
-            star.Margin = gap; tools.Children.Add(star);
-            if (!walls)
+            if (walls)
             {
+                var star = Tool(Prefs.StarsOnly ? "\uE735" : "\uE734", "Только избранное", delegate
+                { hidden = false; Prefs.StarsOnly = !Prefs.StarsOnly; Save(); Toolbar(); Filter(true); }, Prefs.StarsOnly && !hidden);
+                star.Margin = gap; tools.Children.Add(star);
+            }
+            else
+            {
+                var view = Tool(squares ? "\uE91B" : "\uECA5", squares ? "Обложки игр" : "Квадратные иконки", delegate
+                {
+                    if (ViewChanged != null) ViewChanged(!squares); else Appearance(!squares, online);
+                });
+                view.Margin = gap; tools.Children.Add(view);
                 var add = Tool("\uE710", "Добавить игру или папку", AddOptions); add.Margin = gap; tools.Children.Add(add);
             }
             tools.Children.Add(Tool(hidden ? "\uE890" : "\uE712", hidden ? "Вернуться к коллекции" : "Скрытые и настройки", Options, hidden));
@@ -169,15 +185,20 @@ namespace MacShell
         {
             filter.Stop();
             if (!active || Catalog == null || Prefs == null) return;
-            filtered = Prefs.Select(Catalog.Items, search.Text, hidden);
+            filtered = Prefs.Select(Catalog.Items, search.Text, hidden, walls);
             var total = Catalog.Items.Count(x => Prefs.Get(x.Id).Hidden == hidden);
             string num = filtered.Count == total ? total.ToString() : filtered.Count + " из " + total;
-            count.Text = (hidden ? "Скрытые" : Prefs.StarsOnly ? "Избранное" : walls ? "Обои" : "Игры") + "  ·  " + num;
+            count.Text = (hidden ? "Скрытые" : walls && Prefs.StarsOnly ? "Избранное" : walls ? "Обои" : "Игры") + "  ·  " + num;
             if (!string.IsNullOrEmpty(Catalog.Message)) Note(Catalog.Message, true);
             else if (walls && Catalog.Engine != null)
                 Note(string.Join("     ", Catalog.Engine.Displays.Select((m, i) => "Экран " + WallpaperEngine.ScreenName(m, i) + "   " +
                     m.Bounds.Width + " × " + m.Bounds.Height + (m.Primary ? "   основной" : ""))));
-            else Note(hidden ? "Щёлкните по карточке, чтобы вернуть её" : "Правая кнопка мыши открывает настройки игры");
+            else if (hidden) Note("Щёлкните по карточке, чтобы вернуть её");
+            else
+            {
+                int pinned = filtered.TakeWhile(item => Prefs.Get(item.Id).Star).Count();
+                Note(pinned == 0 ? "Звезда закрепляет игру в начале списка" : "Закреплено  ·  " + pinned + "     Настройки игры по правому клику");
+            }
             if (top) scroll.ScrollToTop();
             ClearCards(); empty.Child = null;
             if (filtered.Count == 0 || walls && Catalog.Engine?.Running == false)
@@ -185,7 +206,7 @@ namespace MacShell
                 bool query = search.Text.Length > 0;
                 if (walls && Catalog.Engine?.Running == false) Empty("Wallpaper Engine закрыт", "Запустить", () => Run(null, -1));
                 else if (query) Empty("Ничего не найдено", "Сбросить поиск", () => search.Clear());
-                else if (hidden || Prefs.StarsOnly) Empty(hidden ? "Нет скрытых карточек" : "В избранном пока пусто",
+                else if (hidden || walls && Prefs.StarsOnly) Empty(hidden ? "Нет скрытых карточек" : "В избранном пока пусто",
                     "Показать все", delegate { hidden = Prefs.StarsOnly = false; Save(); Toolbar(); Filter(true); });
                 else if (walls) Empty(Catalog.Message ?? "Нет установленных обоев", "Обновить", Refresh);
                 else Empty("Выберите игру или папку с играми", "Добавить", AddOptions);

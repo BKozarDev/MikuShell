@@ -240,6 +240,15 @@ namespace MacShell
             check(cells[groups[Frequent].First].Where == "used" && cells[groups[All].First].Where == "all" &&
                 groups[All].First + groups[All].Count == cells.Count && groups[All].Count == 74, "one ordered catalogue");
             check(groups[All].Top + headerHeight + layout.CellH < layout.Grid.Height, "all sections visible initially");
+            var headings = rail.Children.OfType<Border>().Where(band => !string.IsNullOrEmpty(AutomationProperties.GetName(band))).ToArray();
+            check(headings.Select(band => AutomationProperties.GetName(band)).SequenceEqual(new[] {
+                "Закреплённые · 23", "Частые · 9", "Все программы · 74" }), "named Start sections with totals");
+            for (int i = 0; i < headings.Length; i++)
+            {
+                var band = headings[i]; var section = groups[new[] { Pins, Frequent, All }[i]];
+                check(band.Background != null && band.ActualWidth >= rail.Width * .9, "visible section band");
+                check(Canvas.GetTop(band) * unit >= section.Top && (Canvas.GetTop(band) + band.ActualHeight) * unit <= section.Top + headerHeight + .5, "section overlaps icons");
+            }
             check(At(new Point(Place(cells[1]).X + 30, Place(cells[1]).Y + 15)) == cells[1], "click on app");
             check(At(new Point(width / 2, layout.Grid.Y / unit + 5)) == null, "heading is not a tile");
             if (!gpu) snapshot(panel, pre);
