@@ -45,6 +45,23 @@ namespace MacShell
             if (m == null) { Windows_(); return; }
             m.Request();
         }
+        // The Windows key. With "winDock" the Dock comes alone over a full-screen program, which keeps the focus: a game that loses it leaves full screen.
+        void Pressed()
+        {
+            var m = IsOpen || !Features.Active("winDock") ? null : InFront();
+            if (m != null && (IslandWindow.BackToGame() || DockModule.Peek(m))) return;
+            Request();
+        }
+        // The monitor that the program in front covers.
+        static MonitorInfo InFront()
+        {
+            var front = Native.GetForegroundWindow();
+            IntPtr on = Native.MonitorFromWindow(front, 0); uint pid;
+            Native.GetWindowThreadProcessId(front, out pid);
+            // A flyout or a newly focused window can be on the same screen as a
+            // full-screen game. Only lend the Dock to the foreground game itself.
+            return MonitorInfo.All().FirstOrDefault(m => m.Handle == on && Shell.IsFullscreen(m) && Shell.Covers(front, pid, m));
+        }
         void Request()
         {
             Shell.Claim(); failed = false; Guard(ToggleNow); if (failed) Windows_();
@@ -62,7 +79,7 @@ namespace MacShell
                 int at = Environment.TickCount; ui.BeginInvoke(DispatcherPriority.Send, new Action(delegate
                 {
                     key.Taken(); if (stopped || unchecked(Environment.TickCount - at) > 1500) return; // the user has long given up
-                    Request();
+                    Pressed();
                 }));
             }); key.Arm(true); listen = new DispatcherTimer { Interval = TimeSpan.FromSeconds(10) }; listen.Tick += delegate { Listen(); }; Shell.ExplorerRestarted += Listen; Listen();
         }
@@ -96,6 +113,8 @@ namespace MacShell
         // Over a game the panel itself may have caused the change: the game gave up the focus and with it its own resolution.
         void OnDisplays()
         {
+            // Nothing but that: closed, the panel would give the focus back, the game would become full-screen again, and so on without end.
+            if (IsOpen && window.Above && MonitorInfo.All().Any(window.Monitor.Same)) { window.Old = true; return; }
             bool again = IsOpen && window.Above; if (window != null) Guard(delegate { window.Close(false); }); if (window != null) window.Old = true; Later();
             if (again) { Shell.Claim(); Guard(ToggleNow); }
         }

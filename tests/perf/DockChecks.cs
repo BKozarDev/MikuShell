@@ -15,9 +15,64 @@ namespace MacShell
         static MonitorInfo Display(string name, int left, bool first) { return new MonitorInfo { Device = name, Scale = 1, Primary = first, Bounds = new RECT { Left = left, Right = left + 1920, Bottom = 1080 } }; }
         static void DockChecks()
         {
-            Screens(); Plates(); StackedScreens();
+            Screens(); Plates(); StackedScreens(); OverGame(); Sheet();
             var c = new Config(); c.Set("dockAll", true); Check(Config.Ids.Contains("widgetsAll") && !c.On("widgetsAll"), "the widgets stay on the main monitor");
             c.Set("widgetsAll", true); Check(c.Wanted("widgetsAll"), "widgets on every monitor stay off"); c.Set("dockAll", false); Check(!c.Wanted("widgetsAll"), "widgets without a Dock");
+        }
+        [System.Runtime.InteropServices.DllImport("user32.dll", EntryPoint = "SendMessageW")] static extern IntPtr Send(IntPtr h, int m, IntPtr w, IntPtr l);
+        [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool GetLayeredWindowAttributes(IntPtr h, out uint key, out byte alpha, out uint flags);
+        // The sheet between a game and the Dock, out of sight here.
+        static void Sheet()
+        {
+            int pressed = 0; var veil = new Veil(delegate { pressed++; }); var made = new List<System.Windows.Forms.NativeWindow>(); IntPtr front = Native.GetForegroundWindow();
+            Func<int, IntPtr> window = ex => { var w = new System.Windows.Forms.NativeWindow(); w.CreateHandle(new System.Windows.Forms.CreateParams { X = -30000, Y = -30000, Width = 300, Height = 200, Style = unchecked((int)0x90000000), ExStyle = 0x08000080 | ex }); made.Add(w); return w.Handle; };
+            Func<IntPtr, IntPtr, bool> above = (a, b) => { for (IntPtr h = Native.GetWindow(a, 2); h != IntPtr.Zero; h = Native.GetWindow(h, 2)) if (h == b) return true; return false; };
+            try
+            {
+                var at = new RECT { Left = -30000, Top = -30000, Right = -29700, Bottom = -29800 }; IntPtr dock = window(8), high = window(8), game = window(0);
+                Native.SetWindowPos(dock, Native.HWND_TOPMOST, 0, 0, 0, 0, Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE);
+                foreach (var g in new[] { game, high, game })
+                {
+                    veil.Show(dock, at); string which = g == high ? "topmost game" : "game"; RECT r; Native.GetWindowRect(veil.Handle, out r);
+                    Check(Native.IsWindowVisible(veil.Handle) && r.Left == at.Left && r.Top == at.Top && r.Width == at.Width && r.Height == at.Height, "the sheet does not cover the " + which);
+                    Check(above(veil.Handle, g), "the sheet is under the " + which); Check(above(dock, veil.Handle), "the sheet is over the Dock, " + which);
+                    veil.Hide(); Check(!Native.IsWindowVisible(veil.Handle), "the sheet stays over the " + which);
+                }
+                uint key, flags; byte alpha; Check(GetLayeredWindowAttributes(veil.Handle, out key, out alpha, out flags) && alpha == 1, "the sheet can be seen, or the mouse goes through it");
+                Check(Send(veil.Handle, 0x20, veil.Handle, new IntPtr(1)) == new IntPtr(1), "no arrow over the game"); Check(Send(veil.Handle, 0x21, IntPtr.Zero, IntPtr.Zero) == new IntPtr(3), "a press takes the focus from the game");
+                Send(veil.Handle, 0x200, IntPtr.Zero, IntPtr.Zero); Check(pressed == 0, "a move taken for a press"); foreach (int m in new[] { 0x201, 0x204, 0x207 }) Send(veil.Handle, m, IntPtr.Zero, IntPtr.Zero); Check(pressed == 3, "a press beside the Dock is lost");
+                Check(Native.GetForegroundWindow() == front || !made.Any(w => w.Handle == Native.GetForegroundWindow()) && Native.GetForegroundWindow() != veil.Handle, "the sheet took the focus");
+            }
+            finally { veil.DestroyHandle(); foreach (var w in made) w.DestroyHandle(); }
+        }
+        // The Windows key over a full-screen game.
+        static void OverGame()
+        {
+            var at = Display("a", 0, true); at.Work = at.Bounds; var now = Display("a", 0, true); now.Work.Bottom = 900;
+            var other = Display("b", 1920, false); now.Handle = new IntPtr(7);
+            Check(MonitorInfo.Same(new List<MonitorInfo> { at, other }, new List<MonitorInfo> { other, now }), "a game that gives up full screen has the bars made anew and the menu closed");
+            Check(!MonitorInfo.Same(new List<MonitorInfo> { at }, new List<MonitorInfo> { now, other }) && !MonitorInfo.Same(new List<MonitorInfo> { at, other }, new List<MonitorInfo> { now }), "no bar on a new monitor, or one on a monitor that has gone");
+            now.Bounds.Right = 1280; Check(!at.Same(now), "the bar keeps the size of another resolution");
+            now.Bounds.Right = at.Bounds.Right; now.Scale = 1.25; Check(!at.Same(now), "the bar keeps another scale"); now.Scale = at.Scale; now.Primary = false; Check(!at.Same(now), "the tray icons stay on the former main monitor");
+
+            var c = new Config(); Check(Config.Ids.Contains("winDock") && !c.On("winDock"), "the menu over a game is still the default"); c.Set("winDock", true); Check(c.Wanted("winDock"), "the Dock alone stays off");
+            c.Set("start", false); Check(!c.Wanted("winDock"), "the Windows key is not ours"); c.Set("start", true); c.Set("dock", false); Check(!c.Wanted("winDock"), "no Dock to show");
+
+            Check(DockModule.Stays(false, false, true, false), "the Dock goes by itself"); Check(DockModule.Stays(true, true, true, false), "a press on the Dock closes it"); Check(!DockModule.Stays(true, false, true, false), "a press in the game leaves the Dock there");
+            Check(!DockModule.Stays(false, true, false, false), "the Dock stays after another program has come to the front"); Check(DockModule.Stays(true, false, false, true), "the Dock goes while its own menu is in front");
+
+            var slot = typeof(DockModule).GetField("current", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic); var before = slot.GetValue(null);
+            var d = new DockModule(); at.Handle = new IntPtr(1); Set(d, "mon", at); Set(d, "visible", true); Set(d, "callTimer", new DispatcherTimer()); Func<string> state = () => (bool)Get(d, "called") + " " + (bool)Get(d, "peek");
+            try
+            {
+                slot.SetValue(null, d);
+                Check(DockModule.Peek(at) && state() == "True True", "the key does not bring the Dock: " + state()); DockModule.Call(at); Check(state() == "True False", "the menu opened from the Dock goes with it: " + state());
+                Check(DockModule.Peek(at), "second peek");
+                typeof(DockModule).GetMethod("OnFullscreen", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic).Invoke(d, null);
+                Check(state() == "False False", "Dock and pointer overlay survived the game leaving full screen");
+                Set(d, "called", false); Check(!DockModule.Peek(Display("c", 9000, false)), "a Dock on a monitor that has none");
+            }
+            finally { ((DispatcherTimer)Get(d, "callTimer")).Stop(); slot.SetValue(null, before); }
         }
         static void Screens()
         {

@@ -102,7 +102,51 @@ namespace MacShell
         public static void Call(MonitorInfo m)
         {
             var d = OnScreen(m); if (d == null) return;
-            d.called = true; d.callTimer.Stop(); d.SetVisible(true); if (d.hide) d.Show(true);
+            d.called = true; d.peek = false; d.Cover(false); d.callTimer.Stop(); d.SetVisible(true); if (d.hide) d.Show(true);
+        }
+        // The Dock without the menu, over a full-screen program that stays in front. The same key sends it away, and so does a press anywhere else.
+        bool peek; IntPtr below; Veil veil;
+        public static bool Peek(MonitorInfo m)
+        {
+            var d = OnScreen(m); if (d == null) return false;
+            if (d.peek) { d.Unpeek(false); return true; }
+            d.below = Native.GetForegroundWindow();
+            Call(m); d.peek = true; Pressing(); d.callTimer.Start();
+            try { d.Cover(true); }
+            catch (Exception e) { d.Unpeek(false); Log.Error("game pointer", e); return false; }
+            return true;
+        }
+        static bool Pressing() { bool any = false; foreach (int k in new[] { 1, 2, 4 }) any |= (DockNative.GetAsyncKeyState(k) & 0x8001) != 0; return any; } // also a short one since the last look
+        void Unpeek(bool allowClick = true)
+        {
+            peek = false; below = IntPtr.Zero; Cover(false);
+            if (allowClick) LeaveCalled();
+            else { calledFrom = false; Uncall(); }
+        }
+        // The arrow over the game while its Dock is out (Veil.cs).
+        void Cover(bool on)
+        {
+            if (!on) { if (veil != null) veil.Hide(); return; }
+            if (win == null || back == null || below == IntPtr.Zero) return;
+            if (veil == null) veil = new Veil(Outside);
+            veil.Show(back.Handle, mon.Bounds);
+        }
+        // A press beside the Dock is not one in the game. A window or a menu of ours that has the focus gives it back.
+        void Outside()
+        {
+            var front = Native.GetForegroundWindow(); uint pid;
+            Native.GetWindowThreadProcessId(front, out pid);
+            if (peek && front != below && pid == GapsNative.GetCurrentProcessId() && !IslandWindow.BackToGame() &&
+                Native.IsWindowVisible(below) && !Native.IsIconic(below)) { Shell.Claim(); Native.SetForegroundWindow(below); }
+            if (peek) Unpeek(); else Cover(false);
+        }
+        internal static bool Stays(bool pressed, bool near, bool same, bool ours) { return ours || same && (!pressed || near); }
+        void Peeking()
+        {
+            if (!Native.IsWindowVisible(below) || Native.IsIconic(below) || !Shell.IsFullscreen(mon))
+            { Unpeek(false); return; }
+            POINT p; Native.GetCursorPos(out p); IntPtr f = Native.GetForegroundWindow(); uint pid; Native.GetWindowThreadProcessId(f, out pid);
+            if (!Stays(Pressing(), Near(p) || IslandWindow.Holds(mon, p), f == below || f == IntPtr.Zero, pid == GapsNative.GetCurrentProcessId())) Unpeek();
         }
         // Where this Dock is now, for the islands beside it (Widgets.cs). Pixels; Down: how far it has slid out of sight; RestLeft, RestRight: not magnified.
         public class Place_ { public bool Visible; public double Left, Right, RestLeft, RestRight, Down, Unit = 1; public int Bottom; public MonitorInfo Monitor; }
@@ -221,6 +265,7 @@ namespace MacShell
             Try(delegate { if (win != null) win.Close(); });
             Try(delegate { if (glass != null) glass.Dispose(); });
             Try(delegate { if (back != null) back.DestroyHandle(); });
+            Try(delegate { if (veil != null) veil.DestroyHandle(); });
             if (owner == null) { Try(delegate { if (worker != null) worker.Stop(); }); Try(DockPins.Flush); }
         }
         static void Try(Action a) { try { a(); } catch (Exception e) { Log.Error("dock stop", e); } }
@@ -229,6 +274,7 @@ namespace MacShell
         void ApplySettings()
         {
             bool l = Features.Active("start"), m = Features.Active("icons"); if (stopped) return;
+            if (peek && !Features.Active("winDock")) Unpeek(false);
             if (l != launchpad || m != macIcons) { launchpad = l; macIcons = m; start.Name = l ? "Launchpad" : "Пуск"; ReloadIcons(); }
             if (hovered == overview || hovered == games || hovered == wallpapers) hovered = null;
             if (shelf != null && (shelf.Light != Theme.Light || !Features.Active(shelf.Wallpapers ? "wallpapers" : "games")))
@@ -278,6 +324,7 @@ namespace MacShell
         void Uncall()
         {
             if (stopped || !called) { callTimer.Stop(); return; }
+            if (peek) { Peeking(); return; }
             bool click = calledFrom && (unchecked(Environment.TickCount - calledAt) < 700 || new[] { 1, 2, 4 }.Any(k => (DockNative.GetAsyncKeyState(k) & 0x8000) != 0));
             if (click || shelf?.Using == true || Island.Busy(this) || Island.Used(this) || dragging || sizing || menu != null || notice != null) return;
             callTimer.Stop(); called = false; SetVisible(!Covered()); if (hide && !visible) { shown = false; away = 1; edge = 0; } // else it would come out when the game ends
@@ -297,6 +344,7 @@ namespace MacShell
         }
         void PlaceOn(MonitorInfo display)
         {
+            if (peek && !mon.Same(display)) Unpeek(false);
             mon = display;
             GapsModule.ForDock(mon);
             int px = Reservation(mon, hide, size, AppBar.Gap);
@@ -347,7 +395,12 @@ namespace MacShell
             }
             Tell();
         }
-        void OnFullscreen() { if (!stopped) SetVisible(!Covered()); }
+        void OnFullscreen()
+        {
+            if (stopped) return;
+            if (peek && !Shell.IsFullscreen(mon)) Unpeek(false);
+            SetVisible(!Covered());
+        }
         bool Covered() { return !called && Shell.IsFullscreen(mon); }
         void OnExplorer() { if (stopped) return; bar.Forget(); foreach (var d in mirrors) d.bar.Forget(); SyncScreens(); RegisterBin(); }
 

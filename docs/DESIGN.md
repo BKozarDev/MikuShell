@@ -6,7 +6,7 @@
 - Не встраиваться в чужие процессы, не читать чужую память, не открывать процессы с правами шире PROCESS_QUERY_LIMITED_INFORMATION. На компьютере стоит Riot Vanguard.
 - Клавиатурных хуков два: быстрый просмотр (только пока активен Проводник или он сам) и `WinKey` в Start.cs. Второй стоит, пока включено меню, на своём потоке, смотрит только на клавишу Windows и работает также поверх полноэкранных программ и игр (просьба пользователя 26.12): отпускание клавиши задерживается и отправляется заново через SendInput. С античитами в настоящей игре не проверено.
 - Настройки меняются только через `Config.Edit`: пишут и окно настроек, и сама оболочка.
-- На мониторе с полноэкранной программой Dock и полоса скрываются (`Shell.IsFullscreen`). При открытом Launchpad на том же мониторе возвращается Dock (`DockModule.Call`) и по настройке `barOnWin` верхняя полоса. `MenuBarModule.OwnsInput` учитывает её меню, захват мыши, поиск и уведомления. Временный показ сохраняет рабочую область.
+- На мониторе с полноэкранной программой Dock и полоса скрываются (`Shell.IsFullscreen`). При открытом Launchpad на том же мониторе возвращается Dock (`DockModule.Call`) и по настройке `barOnWin` верхняя полоса. `MenuBarModule.OwnsInput` учитывает её меню, захват мыши, поиск и уведомления. Временный показ сохраняет рабочую область. С функцией `winDock` клавиша Windows выводит один Dock (`DockModule.Peek`) и не забирает фокус: игра, потерявшая его, выходит из полного экрана. По той же причине Launchpad не открывается заново, если после `WM_DISPLAYCHANGE` его монитор прежний. Полосы тоже остаются (`MenuBarModule.OnDisplays`): пересозданные, они на миг возвращают рабочую область, и игра оказывается на другом мониторе.
 - Панель задач Windows возвращается при выходе, при падении (сторожевой процесс) и по команде `--quit`.
 - Окна не забирают фокус (`Native.MakeOverlay`), не попадают в Alt+Tab. Исключения: поиск, Launchpad, обзор окон (фокус нужен для клавиатуры и возвращается назад) и окно настроек (отдельный процесс, обычная программа).
 - Функции включаются и выключаются на ходу (`Features`): `Start` и `Stop` модуля зовутся много раз, каждый раз с новым объектом. Работает ли функция, говорит `Features.Active(id)`, о переменах сообщает `Features.Changed`.
@@ -62,6 +62,7 @@
 | Banner.cs | ToastReader, BannerWindow | читает уведомление Windows через UI Automation и рисует баннер |
 | Start.cs | StartModule, WinKey, StartPins | сочетания клавиш и закреплённые программы в `start.txt` |
 | Launcher.cs, LauncherList.cs, LauncherBrowse.cs | StartWindow | оба режима Launchpad, список программ, прокрутка, поиск, папки и действия |
+| Veil.cs | Veil | слой между игрой и Dock для видимого курсора без смены фокуса |
 | Widgets.cs, WidgetClients.cs, WidgetArt.cs | Island, IslandPlate, WidgetClients, WidgetArt, PlayerModule, SpotifyModule, YandexModule, DiscordModule | островки у Dock и проверка запущенных программ. У островка одно подключение к своей программе и `IslandPlate` возле каждой панели, окошко одно и открывается над той плашкой, на которую нажали |
 | DevicePower.cs, PeripheralHid.cs, PowerView.cs | DevicePower, BluetoothPower, PeripheralHid, PowerView | один опрос для всех мониторов, индикация и список заряда |
 | MonitorCapture.cs, SnippingTool.cs | MonitorCapture, SnippingTool | два RegisterHotKey, выбор экрана, UI Automation только для «Ножниц» |

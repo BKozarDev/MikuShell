@@ -61,7 +61,7 @@ namespace MacShell
 
             Shell.ForegroundChanged += OnForeground;
             Shell.WindowsChanged += OnWindows;
-            Shell.DisplaysChanged += Rebuild;
+            Shell.DisplaysChanged += OnDisplays;
             Shell.ExplorerRestarted += OnExplorer;
             Shell.FullscreenChanged += OnFullscreen;
             Features.Changed += OnFeatures; Taskbar.PeekChanged += OnFeatures; current = this;
@@ -80,7 +80,7 @@ namespace MacShell
             running = false; if (current == this) current = null;
             Shell.ForegroundChanged -= OnForeground;
             Shell.WindowsChanged -= OnWindows;
-            Shell.DisplaysChanged -= Rebuild;
+            Shell.DisplaysChanged -= OnDisplays;
             Shell.ExplorerRestarted -= OnExplorer;
             Shell.FullscreenChanged -= OnFullscreen;
             Features.Changed -= OnFeatures; Taskbar.PeekChanged -= OnFeatures;
@@ -101,6 +101,14 @@ namespace MacShell
 
         // ---------------------------------------------------------------- events
 
+        // A game reports a change of the displays each time it goes to full screen or back, with every monitor as it was. The bars stay then: made anew, they give
+        // their room back for a moment, the other screens flicker, and a game that finds its monitor by the work area comes up on another one.
+        void OnDisplays()
+        {
+            var now = MonitorInfo.All(); if (!MonitorInfo.Same(bars.Select(b => b.Monitor).ToList(), now)) { Rebuild(); return; }
+            foreach (var b in bars) b.Stay(now.First(b.Monitor.Same));
+            Front();
+        }
         void Rebuild()
         {
             CloseFlyout();
@@ -801,7 +809,7 @@ namespace MacShell
                     if (p.Children.IndexOf(b) != i) { p.Children.Remove(b); p.Children.Insert(i, b); }
                 }
             }
-            public readonly MonitorInfo Monitor; public bool Visible { get; private set; }
+            public MonitorInfo Monitor { get; private set; } public bool Visible { get; private set; }
             public readonly MacText AppLabel, LayoutLabel, ClockLabel, VolumeIcon, NetIcon, BatteryIcon, BatteryLabel, ChevronIcon;
             public readonly BarButton App, Volume, Network, Centre; public readonly FrameworkElement Battery;
             readonly StackPanel readings = new StackPanel { Orientation = Orientation.Horizontal };
@@ -879,6 +887,8 @@ namespace MacShell
                 rect = r;
                 Native.SetWindowPos(source.Handle, Native.HWND_TOPMOST, r.Left, r.Top, r.Width, r.Height, Native.SWP_NOACTIVATE);
             }
+            // The displays were reported anew, this one is as it was.
+            public void Stay(MonitorInfo m) { Monitor = m; Active.On = m.Handle; rect = new RECT(); Place(); ApplyVisibility(); }
             public void Reregister()
             {
                 // TaskbarCreated also comes without a restart; releasing first keeps Core's "registered" flag true to life.
@@ -974,8 +984,8 @@ namespace MacShell
         {
             public event Action Changed;
             public string Name = "Проводник"; public IntPtr Window; // zero for the desktop
-            readonly IntPtr monitor; IntPtr last; int seq;
-            public ActiveApp(IntPtr monitor) { this.monitor = monitor; }
+            public IntPtr On; IntPtr last; int seq; // On: the monitor
+            public ActiveApp(IntPtr monitor) { On = monitor; }
             static readonly Dictionary<string, string> names = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             // Shell surfaces that take focus for a moment; the app below stays "active", as on macOS.
             static readonly HashSet<string> Hosts = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "StartMenuExperienceHost.exe", "SearchHost.exe", "ShellExperienceHost.exe", "ShellHost.exe", "TextInputHost.exe", "LockApp.exe" };
@@ -985,7 +995,7 @@ namespace MacShell
             {
                 if (Transient.Contains(cls)) return true; uint pid; Native.GetWindowThreadProcessId(h, out pid); string path = Native.ProcessPath(pid); return path != null && Hosts.Contains(System.IO.Path.GetFileName(path));
             }
-            bool Here(IntPtr h) { return h != IntPtr.Zero && Native.IsWindowVisible(h) && !Native.IsIconic(h) && !Shell.Cloaked(h) && Native.MonitorFromWindow(h, 2) == monitor; }
+            bool Here(IntPtr h) { return h != IntPtr.Zero && Native.IsWindowVisible(h) && !Native.IsIconic(h) && !Shell.Cloaked(h) && Native.MonitorFromWindow(h, 2) == On; }
             // The first window here that has a place in the taskbar; the rules of Shell.Windows without asking for its program.
             IntPtr Topmost()
             {
