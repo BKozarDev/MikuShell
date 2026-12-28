@@ -1,0 +1,178 @@
+// Shared by the two Dock collections. Only local files, never a crawl of the
+// whole disk. A broken shortcut or half-written manifest is just one missing card.
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Web.Script.Serialization;
+
+namespace MacShell
+{
+    static class ShelfFiles
+    {
+        public static bool Local(string path)
+        {
+            if (string.IsNullOrWhiteSpace(path) || path.Length < 3 || path[1] != ':' || !char.IsLetter(path[0]) ||
+                (path[2] != '/' && path[2] != '\\') || path.IndexOfAny(Path.GetInvalidPathChars()) >= 0 || path.IndexOf(':', 2) >= 0) return false;
+            try { return new DriveInfo(path.Substring(0, 1)).DriveType == DriveType.Fixed && Path.GetFullPath(path).Length >= 3; }
+            catch { return false; }
+        }
+        public static string Under(string dir, string relative)
+        {
+            if (string.IsNullOrWhiteSpace(relative)) return null;
+            try
+            {
+                if (Path.IsPathRooted(relative) || relative.Contains(":") || relative.Contains("\"")) return null;
+                var prefix = Path.GetFullPath(dir).TrimEnd('\\') + "\\";
+                var path = Path.GetFullPath(Path.Combine(prefix, relative));
+                return path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) && File.Exists(path) ? path : null;
+            }
+            catch { return null; }
+        }
+        public static string Text(string path, int max = 2097152)
+        {
+            try
+            {
+                using (var s = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                {
+                    if (s.Length > max) return null;
+                    using (var r = new StreamReader(s)) return r.ReadToEnd();
+                }
+            }
+            catch { return null; }
+        }
+        public static Dictionary<string, object> Json(string path, int max = 2097152)
+        {
+            var text = Text(path, max);
+            if (text == null) return null;
+            try { return new JavaScriptSerializer { MaxJsonLength = max }.DeserializeObject(text) as Dictionary<string, object>; }
+            catch { return null; }
+        }
+        public static object Value(Dictionary<string, object> obj, string key)
+        {
+            object value; return obj != null && obj.TryGetValue(key, out value) ? value : null;
+        }
+        public static string Get(Dictionary<string, object> obj, string key)
+        {
+            return Value(obj, key) as string ?? "";
+        }
+        public static string[] Files(string dir, string pattern)
+        {
+            try { return Directory.GetFiles(dir, pattern); } catch { return new string[0]; }
+        }
+        public static bool Folder(string path)
+        {
+            try { return Directory.Exists(path) && (File.GetAttributes(path) & FileAttributes.ReparsePoint) == 0; }
+            catch { return false; }
+        }
+        public static IEnumerable<string> Dirs(string dir)
+        {
+            try { return Directory.GetDirectories(dir).Where(Folder); } catch { return new string[0]; }
+        }
+        public static string Title(string label, string fallback)
+        {
+            if (string.IsNullOrWhiteSpace(label)) return fallback;
+            label = label.Trim().Replace('\t', ' ').Replace('\n', ' ').Replace('\r', ' ');
+            return label.Length > 140 ? label.Substring(0, 140) : label;
+        }
+    }
+
+    sealed class ShelfEntry
+    {
+        public string Id, Title, Source, Genre, Art, Icon, Target, Directory;
+        public string Type, Tags; // wallpaper project type and searchable tags
+        public bool Wide;
+        public string Label(ShelfPrefs p) { return p.Get(Id).Title ?? Title; }
+        public string Category(ShelfPrefs p) { return p.Get(Id).Genre ?? Genre ?? "Без жанра"; }
+        public string Cover(ShelfPrefs p) { return p.Get(Id).Cover ?? Art; }
+    }
+
+    sealed class ShelfCatalog
+    {
+        public readonly List<ShelfEntry> Items = new List<ShelfEntry>();
+        public readonly HashSet<string> Watch = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        public readonly HashSet<string> Nested = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        public readonly Func<bool> Stop;
+        public string Message;
+        public WallpaperEngine Engine;
+        public ShelfCatalog(Func<bool> stop) { Stop = stop; }
+        // The registry fallback should not interrupt keyboard focus or rebuild
+        // the viewport every minute if nothing was installed or removed.
+        public bool SameItems(ShelfCatalog old)
+        {
+            if (old == null || Message != old.Message || Items.Count != old.Items.Count || Engine?.Running != old.Engine?.Running) return false;
+            if (Engine != null && !Engine.SameScreens(old.Engine.Displays)) return false;
+            for (int i = 0; i < Items.Count; i++)
+            {
+                var a = Items[i]; var b = old.Items[i];
+                if (a.Id != b.Id || a.Title != b.Title || a.Source != b.Source || a.Genre != b.Genre ||
+                    a.Art != b.Art || a.Icon != b.Icon || a.Target != b.Target || a.Directory != b.Directory ||
+                    a.Type != b.Type || a.Tags != b.Tags || a.Wide != b.Wide) return false;
+            }
+            return true;
+        }
+        public bool Observe(string folder, bool subfolders = false)
+        {
+            if (!ShelfFiles.Folder(folder)) return false;
+            if (Watch.Count < 64 && Watch.Add(folder) && subfolders) Nested.Add(folder);
+            return true;
+        }
+    }
+
+    // Preferences contain overrides and user-picked paths, never launch commands.
+    sealed class ShelfPrefs
+    {
+        public sealed class Edit
+        {
+            public string Title { get; set; }
+            public string Genre { get; set; }
+            public string Cover { get; set; }
+            public bool Star { get; set; }
+            public bool Hidden { get; set; }
+        }
+        public List<string> Games { get; set; } = new List<string>();
+        public List<string> Folders { get; set; } = new List<string>();
+        public Dictionary<string, Edit> Entries { get; set; } = new Dictionary<string, Edit>(StringComparer.OrdinalIgnoreCase);
+        public int Order { get; set; }
+        public bool StarsOnly { get; set; }
+        static readonly Edit plain = new Edit();
+        public Edit Get(string id) { Edit e; return Entries.TryGetValue(id, out e) ? e : plain; }
+        public Edit Change(string id)
+        {
+            Edit e; if (!Entries.TryGetValue(id, out e)) Entries[id] = e = new Edit();
+            return e;
+        }
+        public static ShelfPrefs Load(string path)
+        {
+            foreach (var file in new[] { path, path + ".bak" })
+            {
+                var data = ShelfFiles.Text(file);
+                if (data == null) continue;
+                try
+                {
+                    var prefs = new JavaScriptSerializer().Deserialize<ShelfPrefs>(data);
+                    if (prefs == null || prefs.Games == null || prefs.Folders == null || prefs.Entries == null) continue;
+                    prefs.Entries = prefs.Entries.Where(p => p.Value != null).ToDictionary(p => p.Key, p => p.Value, StringComparer.OrdinalIgnoreCase);
+                    if (prefs.Order < 0 || prefs.Order > 2) prefs.Order = 0;
+                    return prefs;
+                }
+                catch { }
+            }
+            return new ShelfPrefs();
+        }
+        public string Serialize() { return new JavaScriptSerializer().Serialize(this); }
+        public List<ShelfEntry> Select(List<ShelfEntry> source, string query, bool hidden)
+        {
+            var comparer = StringComparer.CurrentCultureIgnoreCase;
+            var words = query.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+            var entries = source.Where(x => Get(x.Id).Hidden == hidden && (hidden || !StarsOnly || Get(x.Id).Star));
+            if (words.Length != 0) entries = entries.Where(x =>
+            {
+                string haystack = x.Label(this) + " " + x.Category(this) + " " + x.Source + " " + x.Tags;
+                return words.All(w => haystack.IndexOf(w, StringComparison.CurrentCultureIgnoreCase) >= 0);
+            });
+            return entries.OrderBy(x => Order == 1 ? x.Source : Order == 2 ? x.Category(this) : "", comparer)
+                .ThenBy(x => x.Label(this), comparer).ThenBy(x => x.Id, comparer).ToList();
+        }
+    }
+}

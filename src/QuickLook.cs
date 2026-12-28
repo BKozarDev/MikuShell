@@ -583,6 +583,8 @@ namespace MacShell
                 [In, MarshalAs(UnmanagedType.LPArray, SizeParamIndex = 0)] POINT[] positions, uint flags);
             void SetGroupBy(); void GetGroupBy(); void SetProp(); void GetProp(); void SetTile(); void SetTileEx(); void SetText(); void SetFlags(); void GetFlags(); void SortCount(); void SetSort(); void GetSort();
             [PreserveSig] int GetItem(int i, ref Guid iid, [MarshalAs(UnmanagedType.IUnknown)] out object o);
+            void VisibleItem(); void SelectedItem(); void Selection(); void SelectionState(); void InvokeSelection(); void SetModeAndSize();
+            [PreserveSig] int GetViewModeAndIconSize(out int mode, out int pixels);
         }
         [ComImport, Guid("b63ea76d-1f85-456f-a19c-48159efa858b"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
         interface IShellItemArray

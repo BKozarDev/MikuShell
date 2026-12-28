@@ -18,6 +18,7 @@ namespace MacShell
             internal IntPtr View;
             internal bool Restored;
             internal POINT Origin, Cell;
+            internal int Mode, IconSize;
             internal readonly Dictionary<string, POINT> Positions = new Dictionary<string, POINT>();
         }
 
@@ -100,6 +101,7 @@ namespace MacShell
             int count;
             if (view.GetAutoArrange() != 1 || view.ItemCount(AllItems, out count) != 0 || count < 1 || count > 4096) return null;
             var now = new Snapshot { View = DesktopIcons.List(), Screens = MonitorInfo.All() };
+            if (view.GetViewModeAndIconSize(out now.Mode, out now.IconSize) != 0) now.Mode = now.IconSize = 0;
             if (now.Screens.Count < 2 || now.View == IntPtr.Zero || !Native.IsWindowVisible(now.View) ||
                 !ClientToScreen(now.View, ref now.Origin) || view.GetSpacing(ref now.Cell) != 0 ||
                 now.Cell.X <= 0 || now.Cell.Y <= 0 || (source != null && !Compatible(source, now))) return null;
@@ -141,7 +143,11 @@ namespace MacShell
 
         static bool Compatible(Snapshot before, Snapshot after)
         {
-            return before.View == after.View && before.Origin.Equals(after.Origin) && before.Cell.Equals(after.Cell) &&
+            // Explorer adjusts grid spacing when the work area changes, even
+            // without a zoom. Compare the view mode and actual icon size instead.
+            return before.View == after.View && before.Origin.Equals(after.Origin) &&
+                before.Mode == after.Mode && before.IconSize == after.IconSize &&
+                (before.IconSize > 0 || before.Cell.Equals(after.Cell)) &&
                 before.Screens.Count == after.Screens.Count && before.Screens.All(a => after.Screens.Any(b =>
                     a.Device == b.Device && a.Primary == b.Primary && a.Scale == b.Scale && a.Bounds.Equals(b.Bounds)));
         }
@@ -153,6 +159,7 @@ namespace MacShell
             var moves = new Dictionary<string, POINT>();
             if (!Compatible(before, after) || before.Screens.All(a => after.Screens.Any(b =>
                 a.Device == b.Device && a.Work.Equals(b.Work)))) return moves;
+            int oldX = before.Origin.X + before.Cell.X / 2, oldY = before.Origin.Y + before.Cell.Y / 2;
             int dx = after.Origin.X + after.Cell.X / 2, dy = after.Origin.Y + after.Cell.Y / 2;
             var taken = new HashSet<POINT>();
             var displaced = new Dictionary<string, MonitorInfo>();
@@ -161,7 +168,7 @@ namespace MacShell
                 var p = entry.Value; POINT was;
                 if (before.Positions.TryGetValue(entry.Key, out was) && !p.Equals(was))
                 {
-                    var dest = after.Screens.FirstOrDefault(m => Contains(m.Bounds, was.X + dx, was.Y + dy));
+                    var dest = after.Screens.FirstOrDefault(m => Contains(m.Bounds, was.X + oldX, was.Y + oldY));
                     if (dest != null && !Contains(dest.Bounds, p.X + dx, p.Y + dy) &&
                         after.Screens.Any(m => Contains(m.Bounds, p.X + dx, p.Y + dy)))
                     {

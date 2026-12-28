@@ -1,5 +1,29 @@
 ﻿# Puts the built program (build\base, see build.ps1) into E:\MacShell\Program, keeps the previous one in backup\programs and starts it.
 # The user's settings and sign-ins are not in that folder and are not touched: %LOCALAPPDATA%\MacShell\app.
+# The watchdog can hold the old image briefly after --quit returns. Stage a
+# full copy first and retry only the replacement, leaving the original intact.
+function Install-MacShellBinary {
+    param([string]$Source, [string]$Destination)
+    $pending = $Destination + '.' + [guid]::NewGuid().ToString('N') + '.tmp'
+    [IO.File]::Copy($Source, $pending)
+    try {
+        if (!(Test-Path -LiteralPath $Destination)) {
+            [IO.File]::Move($pending, $Destination)
+            return
+        }
+        for ($attempt = 0; ; $attempt++) {
+            try {
+                [IO.File]::Replace($pending, $Destination, [System.Management.Automation.Language.NullString]::Value)
+                return
+            } catch [IO.IOException], [UnauthorizedAccessException] {
+                if ($attempt -ge 35 -or !(Test-Path -LiteralPath $pending)) { throw }
+                Start-Sleep -Milliseconds 200
+            }
+        }
+    } finally {
+        if (Test-Path -LiteralPath $pending) { Remove-Item -LiteralPath $pending -ErrorAction SilentlyContinue }
+    }
+}
 $r = $PSScriptRoot; $to = Join-Path (Split-Path $r) 'Program'; $exe = "$to\MacShell.exe"; $data = "$env:LOCALAPPDATA\MacShell\app"
 $ErrorActionPreference = 'Stop'; $new = "$r\build\base\MacShell.exe"; $v = [Diagnostics.FileVersionInfo]::GetVersionInfo($new).FileVersion
 $log = [IO.File]::ReadAllText("$r\CHANGELOG.md"); if (-not $log.Contains("## $($v -replace '(\.0){1,2}$', '') ")) { throw "CHANGELOG.md says nothing about $v" }
@@ -14,7 +38,8 @@ if (Test-Path $exe) {
     if ($quit.ExitCode -ne 0) { throw "MacShell could not restore the taskbar. The previous files are in $old" }
 }
 Copy-Item -LiteralPath "$r\LICENSE" -Destination "$to\LICENSE.txt" -Force
-Copy-Item $new $to -Force; Copy-Item "$r\docs\friend.txt" "$to\Прочитай меня.txt" -Force; Copy-Item "$r\CHANGELOG.md" "$to\Что нового.txt" -Force
+Install-MacShellBinary -Source $new -Destination $exe
+Copy-Item "$r\docs\friend.txt" "$to\Прочитай меня.txt" -Force; Copy-Item "$r\CHANGELOG.md" "$to\Что нового.txt" -Force
 Start-Process -FilePath explorer.exe -ArgumentList $exe -WindowStyle Hidden; Start-Sleep 9
 $p = Get-Process -Id ([int](Get-Content "$data\macshell.pid")); $c = $p.TotalProcessorTime; Start-Sleep 10; $p.Refresh()
 "$v from $($p.Path), responding $($p.Responding), cpu 10 s $(($p.TotalProcessorTime-$c).TotalMilliseconds) ms, $([int]($p.PrivateMemorySize64/1MB)) MB"

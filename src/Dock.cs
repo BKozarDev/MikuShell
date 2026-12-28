@@ -29,7 +29,7 @@ namespace MacShell
         const double Overflow = (Peak - 1) / 2 * Reach; // how far one end can move out while magnified
         const double BouncePeriod = 0.62, BounceHeight = 30, BounceMax = 8;
 
-        enum Kind { Start, View, App, Sep, Bin }
+        enum Kind { Start, View, Games, Wallpapers, App, Sep, Bin }
 
         class Item
         {
@@ -58,6 +58,9 @@ namespace MacShell
 
         readonly Item start = new Item { Kind = Kind.Start, Name = "Launchpad" };
         readonly Item overview = new Item { Kind = Kind.View, Name = "Все окна" };
+        readonly Item games = new Item { Kind = Kind.Games, Name = "Игровая библиотека" };
+        readonly Item wallpapers = new Item { Kind = Kind.Wallpapers, Name = "Wallpaper Engine" };
+        ShelfWindow shelf;
         readonly Item sep = new Item { Kind = Kind.Sep };
         readonly Item bin = new Item { Kind = Kind.Bin, Name = "Корзина" };
         readonly List<Item> apps = new List<Item>();            // pinned first, then running
@@ -186,11 +189,12 @@ namespace MacShell
             worker.Post(delegate
             {
                 var s = launchpad ? DockIcons.Launchpad(rest, big) : DockIcons.StartButton(rest, big); var o = DockIcons.Overview(rest, big);
+                var gamesIcon = ShelfArt.Icon(false, rest, big); var wallsIcon = ShelfArt.Icon(true, rest, big);
                 var e = DockIcons.Stock(31, rest, big); var f = DockIcons.Stock(32, rest, big);
                 var pins = DockPins.Load(); bool full = DockShell.BinHasFiles();
                 Post(delegate
                 {
-                    start.Rest = s[0]; start.Big = s[1]; overview.Rest = o[0]; overview.Big = o[1]; binEmpty = e; binFull = f; binHasFiles = full; SetBinIcon();
+                    start.Rest = s[0]; start.Big = s[1]; overview.Rest = o[0]; overview.Big = o[1]; SetShelfIcons(gamesIcon, wallsIcon); binEmpty = e; binFull = f; binHasFiles = full; SetBinIcon();
                     foreach (var p in pins) apps.Add(NewItem(p));
                     loaded = true; Relayout(); Scan();
                     if (Features.Active("dockAll")) SyncScreens();
@@ -209,6 +213,7 @@ namespace MacShell
             foreach (var t in new[] { scanTimer, binTimer, hoverTimer, placeTimer, noticeTimer, iconTimer, callTimer }) if (t != null) t.Stop();
             Rest();
             // Each step on its own: a failure must not leave a window or reserved space behind.
+            Try(delegate { if (shelf != null) { shelf.Dispose(); shelf = null; } });
             Try(delegate { if (menu != null) menu.Dismiss(); });
             Try(delegate { if (binNotify != 0) DockNative.SHChangeNotifyDeregister(binNotify); if (shellHook != 0 && back != null) DockNative.DeregisterShellHookWindow(back.Handle); });
             Try(delegate { if (bar != null) bar.Release(); });
@@ -224,7 +229,9 @@ namespace MacShell
         {
             bool l = Features.Active("start"), m = Features.Active("icons"); if (stopped) return;
             if (l != launchpad || m != macIcons) { launchpad = l; macIcons = m; start.Name = l ? "Launchpad" : "Пуск"; ReloadIcons(); }
-            if (hovered == overview) hovered = null;
+            if (hovered == overview || hovered == games || hovered == wallpapers) hovered = null;
+            if (shelf != null && (shelf.Light != Theme.Light || !Features.Active(shelf.Wallpapers ? "wallpapers" : "games")))
+            { shelf.Dispose(); shelf = null; }
             bool h = Features.Active("hide"); double z = Features.Config.DockSize / 100.0;
             if (h != hide && Features.Config.On("dock")) { hide = h; if (!sizing) size = z; // while the Dock itself is being switched off it stays as it is
                 Show(!h); Look(h && visible); if (h) leftAt = Environment.TickCount; Place(); return; }
@@ -271,7 +278,7 @@ namespace MacShell
         {
             if (stopped || !called) { callTimer.Stop(); return; }
             bool click = calledFrom && (unchecked(Environment.TickCount - calledAt) < 700 || new[] { 1, 2, 4 }.Any(k => (DockNative.GetAsyncKeyState(k) & 0x8000) != 0));
-            if (click || (owner == null && (Island.Busy || Island.Used)) || dragging || sizing || menu != null || notice != null) return;
+            if (click || shelf?.Using == true || (owner == null && (Island.Busy || Island.Used)) || dragging || sizing || menu != null || notice != null) return;
             callTimer.Stop(); called = false; SetVisible(!Covered()); if (hide && !visible) { shown = false; away = 1; edge = 0; } // else it would come out when the game ends
         }
         bool Kept() { return called || (owner == null && Island.Busy) || dragging || sizing || menu != null || notice != null || MissionModule.IsOpen; }
@@ -363,6 +370,8 @@ namespace MacShell
         void Relayout()
         {
             cells.Clear(); cells.Add(start); if (Features.Active("mission")) cells.Add(overview);
+            if (Features.Active("games")) cells.Add(games);
+            if (Features.Active("wallpapers")) cells.Add(wallpapers);
             cells.AddRange(apps); cells.Add(sep); cells.Add(bin);
             double w = (cells.Count - 1) * Cell + SepCell;
             Fit(w + 2 * PadX);
@@ -503,8 +512,9 @@ namespace MacShell
             foreach (var i in apps) AskIcon(i);
             worker.Post(delegate
             {
-                var s = launchpad ? DockIcons.Launchpad(rest, big) : DockIcons.StartButton(rest, big); var o = DockIcons.Overview(rest, big); var e = DockIcons.Stock(31, rest, big); var f = DockIcons.Stock(32, rest, big);
-                Post(delegate { start.Rest = s[0]; start.Big = s[1]; overview.Rest = o[0]; overview.Big = o[1]; binEmpty = e; binFull = f; SetBinIcon(); });
+                var s = launchpad ? DockIcons.Launchpad(rest, big) : DockIcons.StartButton(rest, big); var o = DockIcons.Overview(rest, big);
+                var gamesIcon = ShelfArt.Icon(false, rest, big); var wallsIcon = ShelfArt.Icon(true, rest, big); var e = DockIcons.Stock(31, rest, big); var f = DockIcons.Stock(32, rest, big);
+                Post(delegate { start.Rest = s[0]; start.Big = s[1]; overview.Rest = o[0]; overview.Big = o[1]; SetShelfIcons(gamesIcon, wallsIcon); binEmpty = e; binFull = f; SetBinIcon(); });
             });
         }
 
@@ -836,10 +846,30 @@ namespace MacShell
         void Save() { if (stopped) return; BroadcastPins(); DockPins.Queue(apps.Where(i => i.Pin != null).Select(i => i.Pin).ToList()); }
 
         // ---------------------------------------------------------------- actions
+        void SetShelfIcons(BitmapSource[] pad, BitmapSource[] landscape)
+        {
+            games.Rest = pad[0]; games.Big = pad[1];
+            wallpapers.Rest = landscape[0]; wallpapers.Big = landscape[1];
+        }
+        void OpenShelf(Item i)
+        {
+            bool walls = i == wallpapers;
+            if (!Features.Active(walls ? "wallpapers" : "games")) return;
+            var root = owner ?? this;
+            foreach (var d in root.mirrors.Concat(new[] { root }))
+                if (d != this && d.shelf != null) d.shelf.Close();
+            if (shelf != null && shelf.Wallpapers != walls) { shelf.Dispose(); shelf = null; }
+            if (shelf == null) shelf = new ShelfWindow(walls);
+            if (shelf.IsOpen) { shelf.Close(); return; }
+            var place = new RECT { Left = winX + (int)((winW / 2 + i.Target) * unitPx),
+                Top = winBottom - (int)((PanelH + Margin) * unitPx) };
+            shelf.Open(new IslandSpot { At = place, Monitor = mon }, true);
+        }
         void Click(Item i)
         {
             if (i.Kind == Kind.Start) { if (launchpad) StartModule.Toggle(); else StartModule.Windows_(); return; }
             if (i.Kind == Kind.View) { MissionModule.Toggle(); return; }
+            if (i == games || i == wallpapers) { OpenShelf(i); return; }
             if (i.Kind == Kind.Bin) { OpenBin(); return; }
             i.Wins.RemoveAll(w => !Native.IsWindow(w.Handle));
             if (i.Wins.Count == 0) { Launch(i); return; }
@@ -923,7 +953,7 @@ namespace MacShell
         void OnDrag(object s, DragEventArgs e)
         {
             Item i = e.Data.GetDataPresent(DataFormats.FileDrop) ? Hit(CursorUnits().X) : null;
-            if (i != null && (i.Kind == Kind.Start || i.Kind == Kind.View)) i = null;
+            if (i != null && (i.Kind == Kind.Start || i.Kind == Kind.View || i == games || i == wallpapers)) i = null;
             SetDrop(i); e.Handled = true;
             if (i == null) e.Effects = DragDropEffects.None;
             else if (i.Kind == Kind.Bin) e.Effects = DragDropEffects.Move & e.AllowedEffects;
@@ -958,7 +988,7 @@ namespace MacShell
                 m.Add(null);
                 m.Add(new DockMenu.Entry("Настройки Dock…", delegate { Program.Open("--settings"); }));
             }
-            else if (i.Kind == Kind.Start || i.Kind == Kind.View)
+            else if (i.Kind == Kind.Start || i.Kind == Kind.View || i == games || i == wallpapers)
             {
                 m.Add(new DockMenu.Entry("Открыть", delegate { Click(i); }));
                 m.Add(null);

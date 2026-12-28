@@ -55,7 +55,7 @@ namespace MacShell
             this.signal = signal; Title = Name_; Width = 800; Height = 600; MinWidth = 700; MinHeight = 420; WindowStartupLocation = WindowStartupLocation.CenterScreen;
             FontFamily = Theme.Font; FontSize = 13; UseLayoutRounding = true;
             Add("Dock", "\uE90E", 0x0A84FF, R("dock", "Dock", "Панель со значками программ внизу экрана.", "Снова работает панель задач Windows."),
-                R("dockAll", "Dock на всех мониторах", "Закрепления общие. Виджеты остаются на основном экране.", "Dock только на основном мониторе."),
+                R("dockAll", "Dock на всех мониторах", "Закрепления, игры и обои общие. Чаты и плееры остаются на основном экране.", "Dock только на основном мониторе."),
                 R("hide", "Скрывать Dock", "Для показа подведите указатель к нижнему краю экрана.", "Dock виден всегда."),
                 R("mini", "Сворачивание в значок", "Окно улетает в значок своей программы и вылетает из него.", "Обычная анимация Windows."),
                 R("wins", "Окна как на Mac", "Щелчок в Dock показывает все окна программы. Подсказки макетов Windows скрыты.", "Щелчок в Dock и подсказки как в Windows."),
@@ -81,7 +81,10 @@ namespace MacShell
             Add("Оформление", "\uE790", 0xBF5AF2); sections[4].Extra = ThemeRow;
             Add("Проводник и курсоры", "\uE8B7", 0x30D158, R("look", "Быстрый просмотр по пробелу", "Пробел показывает выбранный в Проводнике файл.", "Пробел работает как обычно."),
                 R("cursors", "Курсоры Mac", "Чёрная стрелка и другие указатели macOS.", "Прежние курсоры."));
-            Add("Виджеты", "\uE74C", 0x1DB954, R("spotify", "Spotify", "Нажмите на обложку или название, чтобы выбрать трек, плейлист или альбом. Правая кнопка открывает меню.", "Островка нет."),
+            Add("Виджеты", "\uE74C", 0x1DB954,
+                R("games", "Игровая библиотека", "Игры из лаунчеров и папок в одном окне. Откройте значок геймпада в Dock.", "Игровая библиотека скрыта."),
+                R("wallpapers", "Wallpaper Engine", "Выберите обои и нажмите номер экрана на карточке. Нужен запущенный Wallpaper Engine.", "Кнопка выбора обоев скрыта."),
+                R("spotify", "Spotify", "Нажмите на обложку или название, чтобы выбрать трек, плейлист или альбом. Правая кнопка открывает меню.", "Островка нет."),
                 R("yandex", "Яндекс Музыка", "Переключайте треки и меняйте громкость. Нажмите на обложку или название, чтобы открыть Яндекс Музыку.", "Островка нет."),
                 R("telegram", "Telegram", "Показывает непрочитанные сообщения. Если Telegram закрыт, нажмите для запуска. Чаты доступны по правой кнопке.", "Островка нет."),
                 R("discord", "Discord", "Слева от Dock видны участники голосового канала и кнопки микрофона и звука.", "Островка нет.")); sections[6].Extra = CountRow; sections[6].More = DiscordRow;
@@ -204,7 +207,7 @@ namespace MacShell
             if (changed && IsVisible) (forward ? Motion.Next : Motion.Previous).Play(target.Host);
         }
         // Keep the native ScrollViewer's thumb, page clicks and keyboard behaviour, without a white rail in dark mode.
-        static Style ScrollStyle()
+        internal static Style ScrollStyle()
         {
             var track = new FrameworkElementFactory(typeof(ScrollTrack), "PART_Track");
             var template = new ControlTemplate(typeof(ScrollBar)) { VisualTree = track };

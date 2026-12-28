@@ -76,7 +76,13 @@ namespace MacShell
             Check(DesktopLayout.Plan(a, b).Count == 0, "changed DPI");
             b.Screens[0].Scale = 1.5; b.Cell.Y++;
             Check(DesktopLayout.Plan(a, b).Count == 0, "changed spacing");
-            b.Cell.Y--; b.View = new IntPtr(99);
+            a.IconSize = b.IconSize = 48;
+            Check(DesktopLayout.Plan(a, b).Count == 1, "automatic grid spacing changed at the same icon size");
+            b.IconSize = 64;
+            Check(DesktopLayout.Plan(a, b).Count == 0, "manual icon zoom");
+            b.IconSize = 48; b.Mode = 2;
+            Check(DesktopLayout.Plan(a, b).Count == 0, "view mode changed");
+            b.Mode = a.Mode; b.Cell.Y--; b.View = new IntPtr(99);
             Check(DesktopLayout.Plan(a, b).Count == 0, "new desktop view");
             b.View = a.View; b.Screens[0].Work = second.Work;
             Check(DesktopLayout.Plan(a, b).Count == 0, "same work areas");

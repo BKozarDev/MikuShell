@@ -89,6 +89,8 @@ namespace MacShell
                         next.binEmpty = binEmpty; next.binFull = binFull; next.SetBinIcon();
                         next.start.Rest = start.Rest; next.start.Big = start.Big;
                         next.overview.Rest = overview.Rest; next.overview.Big = overview.Big;
+                        next.games.Rest = games.Rest; next.games.Big = games.Big;
+                        next.wallpapers.Rest = wallpapers.Rest; next.wallpapers.Big = wallpapers.Big;
                         foreach (var app in next.apps) if (!app.IconAsked) next.AskIcon(app);
                     }
                     else next.ReloadIcons();

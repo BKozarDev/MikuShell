@@ -14,6 +14,7 @@
 # never: settings, pins, sign-ins, logs, screenshots
 device-power.txt
 settings.json*
+collection.json*
 start.txt*
 dock.json
 discord.dat

@@ -40,6 +40,8 @@ namespace MacShell
 #if CURRENT
                 if (args.Contains("update-live") || args.Contains("update-download")) { UpdateLive(args.Contains("update-download")); Console.WriteLine("PASS"); return 0; }
                 if (args.Contains("update-package")) { UpdatePackage(args[1]); Console.WriteLine("PASS"); return 0; }
+                if (args.Contains("shelves")) { ShelfChecks(); Console.WriteLine("PASS"); return 0; }
+                if (args.Contains("shelves-live")) { ShelfLive(); Console.WriteLine("PASS"); return 0; }
                 UpdateChecks();
                 if (args.Contains("bar-above")) { BarChecks(); Console.WriteLine("PASS"); return 0; }
                 if (args.Contains("spotify-uia")) { SpotifyProviderChecks(); Console.WriteLine("PASS"); return 0; }
@@ -62,7 +64,7 @@ namespace MacShell
                 LauncherGeometry();
                 MonitorChecks(); PowerChecks(); DesktopChecks();
                 if (args.Contains("spotify")) { SpotifyChecks(); Console.WriteLine("PASS"); return 0; }
-                if (pictures || quick) SpotifyChecks();
+                if (pictures || quick) { SpotifyChecks(); ShelfChecks(); }
                 if (args.Contains("power")) { LivePower(); Console.WriteLine("PASS"); return 0; }
                 if (args.Contains("avatar")) { PublicAvatar(); Console.WriteLine("PASS"); return 0; }
                 if (args.Contains("chats")) { ChatChecks(); Console.WriteLine("PASS"); return 0; }

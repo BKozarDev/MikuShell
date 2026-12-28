@@ -36,8 +36,12 @@
 | Core.cs, Program.cs | общие | окна, мониторы, значки, панель задач, запуск |
 | Motion.cs | Motion | переходы панелей, нажатия, подсветка, движение Dock |
 | Core.cs | Shell, AppBar | Окно без рамки размером с монитор выравнивается только в фокусе и только при точном совпадении смещения с зарезервированными краями MacShell. После переноса проверяем геометрию заново. |
-| Dock.cs, DockScreens.cs | DockModule | Один обход окон и один список закреплений. На каждом экране отдельные AppBar, масштаб и анимации. Виджеты привязаны к основной панели. |
-| DesktopLayout.cs, QuickLook.cs | DesktopLayout, LookSelection | При смене рабочих областей сверяем позиции значков через IFolderView. При смене мониторов, сетки, окна Проводника или включённом автоупорядочивании пропускаем восстановление. |
+| Dock.cs, DockScreens.cs | DockModule | Один обход окон и один список закреплений. На каждом экране отдельные AppBar, масштаб и анимации. Плееры и чаты привязаны к основной панели. |
+| ShelfWindow.cs, ShelfBrowser.cs, ShelfCards.cs, ShelfEdit.cs | ShelfWindow | Геймпад и пейзаж входят в каждый Dock. Окно привязано к экрану вызова. Файловые наблюдатели и таймеры действуют только в открытом окне. |
+| ShelfFiles.cs, ShelfArt.cs | ShelfCatalog | Данные и настройки коллекции, фоновые превью. В сетке только видимые строки и по одной с каждого края. Кэш до 64 элементов и 28 МиБ декодированных пикселей. |
+| SteamFiles.cs, GameLibrary.cs | GameLibrary | Локальные манифесты, ярлыки, реестр и папки. Формат [Steam AppInfo](https://github.com/xPaw/SteamAppInfo) версий 39–42 и [протокол Epic](https://dev.epicgames.com/docs/epic-games-store/protocol-activation). |
+| WallpaperEngine.cs | WallpaperEngine | Обои из локальных проектов. Команда [openWallpaper](https://help.wallpaperengine.io/en/functionality/cli.html) с индексом активного дисплея. Перед применением повторно сверяются расположение и состав экранов. |
+| DesktopLayout.cs, QuickLook.cs | DesktopLayout, LookSelection | При смене рабочих областей сверяем позиции значков через IFolderView. При смене мониторов, размера значков, режима или окна Проводника и при автоупорядочивании пропускаем восстановление. Шаг сетки может измениться сам, поэтому проверяем [режим и размер значков](https://learn.microsoft.com/en-us/windows/win32/api/shobjidl_core/nf-shobjidl_core-ifolderview2-getviewmodeandiconsize). |
 | MenuBar.cs | MenuBarModule | верхняя полоса |
 | QuickLook.cs | QuickLookModule | просмотр файла по пробелу |
 | tools/cursors | отдельно | курсоры `.cur`/`.ani`, установка и возврат |
