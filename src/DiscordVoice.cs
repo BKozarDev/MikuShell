@@ -25,12 +25,14 @@ namespace MacShell
         public DiscordStage Stage = DiscordStage.Off;
         public string Channel, ChannelId, Guild, GuildId, Icon, Error;
         public bool InChannel, Mute, Deaf;
+        public bool CanShare, Sharing, NoShare; // Discord lets us show the screen; it is being shown; the answer to its question about that was no
         public List<DiscordMember> Members;
         public DiscordState Copy() { return (DiscordState)MemberwiseClone(); }
         public bool SameCard(DiscordState s)
         {
             return Stage == s.Stage && Channel == s.Channel && ChannelId == s.ChannelId && GuildId == s.GuildId && Guild == s.Guild &&
-                Icon == s.Icon && Error == s.Error && InChannel == s.InChannel && Mute == s.Mute && Deaf == s.Deaf;
+                Icon == s.Icon && Error == s.Error && InChannel == s.InChannel && Mute == s.Mute && Deaf == s.Deaf &&
+                CanShare == s.CanShare && Sharing == s.Sharing && NoShare == s.NoShare;
         }
         public bool Same(DiscordState s)
         {

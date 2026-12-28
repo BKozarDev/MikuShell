@@ -503,7 +503,8 @@ namespace MacShell
         protected override string Id { get { return "discord"; } }
         protected override string Title { get { return "Discord"; } }
         protected override bool OnLeft { get { return true; } }
-        protected override double Wide(bool small) { return small ? 177 : Features.Config.DiscordIcon ? 333 : 275; }
+        protected override double Wide(bool small) { return small ? 177 : (Features.Config.DiscordIcon ? 333 : 275) + (Screen ? 50 : 0); }
+        bool Screen { get { return now.Stage == DiscordStage.Ready && now.InChannel; } } // room for the button that shows the screen
         protected override bool Off { get { return there == false; } }
 
         DiscordLink link; DiscordState now = new DiscordState(); string id; internal static DiscordState Fake; // for the tests
@@ -517,12 +518,12 @@ namespace MacShell
                 s = Fake ?? s;
                 if (s.Stage == DiscordStage.Ready && Fake == null) there = true;
                 if (now.Same(s)) return;
-                bool membersOnly = now.SameCard(s);
+                bool membersOnly = now.SameCard(s), screen = Screen;
                 now = s;
                 if (now.Stage == DiscordStage.Off || there == false) WidgetClients.ProgramsChanged();
                 if (window != null) window.State(now);
                 if (membersOnly) { RefreshStrip(); return; }
-                Fill();
+                Fill(); if (screen != Screen) Reflow();
             })));
         }
         protected override void End() { Drop(); link.Stop(); AppIndex.Release(); }
@@ -539,6 +540,31 @@ namespace MacShell
             else if (link != null) link.Wake();
             ClientChanged();
         }
+        // Shows the screen in the channel, or ends that. A game in front is named to Discord, which takes one that it knows at once, and the game keeps the
+        // focus. For anything else Discord asks in its own window what to show, so that window comes to the front: over a game only at a second click.
+        void Share()
+        {
+            if (link == null || !Screen || sharing != null) return;
+            if (!now.CanShare) { link.AllowShare(); return; }
+            if (now.Sharing) { Await(3000, null); link.Share(0); return; }
+            uint game = 0; if (StartModule.InFront() != null) Native.GetWindowThreadProcessId(Native.GetForegroundWindow(), out game);
+            if (game == 0 || game == strange) { strange = 0; Await(900, OpenApp); link.Share(0); return; }
+            Await(5000, delegate { strange = game; Fill(); }); link.Share(game, delegate { refused = true; });
+        }
+        uint strange; volatile bool refused; // the game in front that Discord did not take; its answer to the last press was no
+        // One command begins and ends it: until Discord has told what came of the last press, another one would undo it.
+        DispatcherTimer sharing;
+        void Await(int ms, Action late)
+        {
+            bool was = now.Sharing; int at = Environment.TickCount; refused = false; sharing = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) };
+            sharing.Tick += delegate
+            {
+                bool over = stopped || !Screen || now.Sharing != was; if (!over && !refused && unchecked(Environment.TickCount - at) < ms) return;
+                sharing.Stop(); sharing = null; if (!over && late != null) late();
+            };
+            sharing.Start();
+        }
+        string ShareName { get { return now.Sharing ? "Остановить показ экрана" : now.NoShare ? "Показать экран. Discord не дал разрешения, нажмите, чтобы спросить ещё раз" : strange != 0 ? "Показать экран. Discord не узнал игру, нажмите ещё раз и выберите окно" : now.CanShare ? "Показать экран" : "Показать экран. Discord один раз спросит разрешение"; } }
         DiscordWindow window; bool wanted, icon = Features.Config.DiscordIcon;
         void Drop() { var w = window; window = null; if (w != null) w.Dispose(); }
         protected override bool Using { get { return window != null && window.Using; } }
@@ -554,7 +580,7 @@ namespace MacShell
         }
         protected override void Changed() { if (window != null && window.Light != Theme.Light) { bool open = window.IsOpen; Drop(); if (open) List(false); } if (icon != Features.Config.DiscordIcon) { icon = !icon; Fill(); Reflow(); } if (Features.Config.DiscordId == id) return; id = Features.Config.DiscordId; link.Use(id); }
         protected override void OpenApp() { Bring("Discord", delegate { StartApp("Discord", "discord:"); }); }
-        protected override void More(List<DockMenu.Entry> l) { if (there != false && now.Stage == DiscordStage.Ready) l.Add(new DockMenu.Entry(window != null && window.IsOpen && !Elsewhere ? "Скрыть каналы" : "Показать каналы", delegate { List(true); })); l.Add(new DockMenu.Entry("Настройка…", delegate { Program.Open("--settings"); })); }
+        protected override void More(List<DockMenu.Entry> l) { if (there != false && now.Stage == DiscordStage.Ready) l.Add(new DockMenu.Entry(window != null && window.IsOpen && !Elsewhere ? "Скрыть каналы" : "Показать каналы", delegate { List(true); })); if (there != false && Screen) l.Add(new DockMenu.Entry(now.Sharing ? "Остановить показ экрана" : "Показать экран", Share)); l.Add(new DockMenu.Entry("Настройка…", delegate { Program.Open("--settings"); })); }
 
         void Click()
         {
@@ -598,7 +624,10 @@ namespace MacShell
             RefreshStrip(card);
             bool off = s.Mute || s.Deaf;
             row.Children.Add(Toggle(off ? "Включить микрофон" : "Выключить микрофон", "\uE720", ready && off, ready, delegate { if (s.Deaf) link.Set(false, false); else link.Set(!s.Mute, null); }));
-            var ear = Toggle(s.Deaf ? "Включить звук" : "Выключить звук", "\uE7F6", ready && s.Deaf, ready, delegate { link.Set(null, !s.Deaf); }); ear.Margin = new Thickness(8, 0, 0, 0); row.Children.Add(ear); return row;
+            var ear = Toggle(s.Deaf ? "Включить звук" : "Выключить звук", "\uE7F6", ready && s.Deaf, ready, delegate { link.Set(null, !s.Deaf); }); ear.Margin = new Thickness(8, 0, 0, 0); row.Children.Add(ear);
+            if (small || !Screen) return row;
+            var tv = Round(ShareName, Sign("\uE7F4", 18, s.Sharing ? Theme.OnAccent : null), 42, Share); tv.NormalBrush = s.Sharing ? (Brush)Theme.Accent : Theme.Duo(0x1FFFFFFF, 0x12000000); if (s.Sharing) tv.HoverBrush = MenuBarModule.FlatButton.Deeper(tv.NormalBrush);
+            tv.Margin = new Thickness(8, 0, 0, 0); row.Children.Add(tv); return row;
         }
         sealed class Card { public DockPanel Strip; public MenuBarModule.FlatButton Quick; }
         void RefreshStrip() { foreach (var c in plates.Select(p => p.Parts).OfType<Card>()) RefreshStrip(c); }

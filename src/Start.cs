@@ -53,7 +53,7 @@ namespace MacShell
             Request();
         }
         // The monitor that the program in front covers.
-        static MonitorInfo InFront()
+        internal static MonitorInfo InFront()
         {
             IntPtr on = Native.MonitorFromWindow(Native.GetForegroundWindow(), 0);
             return MonitorInfo.All().FirstOrDefault(m => m.Handle == on && Shell.IsFullscreen(m));

@@ -52,6 +52,9 @@ namespace MacShell
             Check(urlMember.Deaf && urlMember.Icon == "https://cdn.discordapp.com/avatars/123/x.png?size=128", "voice URL in avatar field");
             var departed = DiscordLink.Person(User(@"{""voice_state"":{""user_id"":""80""}}"), "1");
             Check(DiscordLink.ChangeMember(roster, departed, true).Count == 4, "partial voice leave");
+            Check(DiscordLink.MayShare(User(@"{""scopes"":[""rpc"",""rpc.screenshare.write"",""rpc.voice.read"",""rpc.screenshare.read""]}")), "permission to show the screen not seen");
+            foreach (var none in new[] { "{}", @"{""scopes"":null}", @"{""scopes"":[""rpc"",""rpc.voice.write""]}", @"{""scopes"":[""rpc"",""rpc.screenshare.read""]}" }) Check(!DiscordLink.MayShare(User(none)), "screen without permission: " + none);
+            Check(DiscordLink.Shares(User(@"{""active"":true,""pid"":1}")) == true && DiscordLink.Shares(User(@"{""active"":false}")) == false && DiscordLink.Shares(User(@"{""active"":""yes""}")) == null && DiscordLink.Shares(null) == null, "state of the screen");
             var requests = new DiscordLink.PendingReplies();
             using (var expired = new ManualResetEvent(false))
             {
@@ -171,9 +174,65 @@ namespace MacShell
                 Check((int)unread.GetValue(this) == 0, "no messages not distinguished from unknown");
             }
         }
+        // Our side of the talk with Discord, with a pipe of our own instead of the real one.
+        static void ScreenTalk()
+        {
+            string file = System.IO.Path.Combine(Log.Dir, "discord.dat"), name = "macshell-test-" + Guid.NewGuid().ToString("N"); const string id = "123456789012345678", old = "[\"rpc\",\"rpc.voice.read\",\"rpc.voice.write\"]";
+            Check(!Log.Dir.StartsWith(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData) + "\\MacShell", StringComparison.OrdinalIgnoreCase) && !System.IO.File.Exists(file), "the test would touch the user's own consent");
+            DiscordState last = null; var link = new DiscordLink("", s => last = s);
+            using (var server = new System.IO.Pipes.NamedPipeServerStream(name, System.IO.Pipes.PipeDirection.InOut, 1, System.IO.Pipes.PipeTransmissionMode.Byte, System.IO.Pipes.PipeOptions.Asynchronous, 65536, 65536))
+            using (var ours = new System.IO.Pipes.NamedPipeClientStream(".", name, System.IO.Pipes.PipeDirection.InOut, System.IO.Pipes.PipeOptions.Asynchronous))
+            try
+            {
+                for (int i = 0; i < 200 && (last == null || last.Stage != DiscordStage.NoId); i++) Thread.Sleep(10);
+                ours.Connect(2000); server.WaitForConnection(); Set(link, "client", id); Set(link, "pipe", ours);
+                System.IO.File.WriteAllBytes(file, System.Security.Cryptography.ProtectedData.Protect(System.Text.Encoding.UTF8.GetBytes("{\"access\":\"before\",\"refresh\":\"r\",\"id\":\"" + id + "\",\"until\":\"" + DateTime.UtcNow.AddDays(5).Ticks + "\"}"), null, System.Security.Cryptography.DataProtectionScope.CurrentUser));
+                var handle = (Action<Dictionary<string, object>>)Delegate.CreateDelegate(typeof(Action<Dictionary<string, object>>), link, typeof(DiscordLink).GetMethod("Handle", Fields));
+                Func<int, byte[]> bytes = n => { var b = new byte[n]; for (int at = 0; at < n;) { var r = server.ReadAsync(b, at, n - at); if (!r.Wait(3000) || r.Result == 0) return null; at += r.Result; } return b; };
+                Func<string> sent = () => { var h = bytes(8); return h == null ? "nothing" : System.Text.Encoding.UTF8.GetString(bytes(BitConverter.ToInt32(h, 4))); };
+                Action<string, string> next = (what, wrong) => { string s = sent(); Check(s.Contains(what), wrong + ": " + s); };
+                const string ready = "{\"cmd\":\"DISPATCH\",\"evt\":\"READY\",\"data\":{}}";
+
+                handle(User(ready)); next("\"AUTHENTICATE\"", "Discord asks by itself");
+                Set(link, "wantedAt", Environment.TickCount); Set(link, "wanted", true); handle(User(ready)); string ask = sent();
+                Check(ask.Contains("\"AUTHORIZE\"") && ask.Contains("rpc.voice.write") && ask.Contains("rpc.screenshare.read") && ask.Contains("rpc.screenshare.write") && last.Stage == DiscordStage.Asking, "the question does not come before signing in: " + ask);
+                handle(User("{\"cmd\":\"AUTHORIZE\",\"evt\":\"ERROR\",\"data\":{\"code\":5000}}")); next("\"before\"", "a refusal costs the microphone");
+                handle(User("{\"cmd\":\"AUTHENTICATE\",\"data\":{\"scopes\":" + old + "}}")); Check(last.Stage == DiscordStage.Ready && last.NoShare && !last.CanShare, "a refusal is not told"); for (int i = 0; i < 4; i++) { string s = sent(); Check(!s.Contains("SCREENSHARE"), "listens to the screen without permission"); }
+
+                handle(User(ready)); next("\"AUTHENTICATE\"", "asked again without a click");
+                handle(User("{\"cmd\":\"AUTHENTICATE\",\"data\":{\"scopes\":" + old.Replace("]", ",\"rpc.screenshare.read\",\"rpc.screenshare.write\"]") + "}}")); Check(last.CanShare && !last.NoShare && !last.Sharing, "the permission is not seen");
+                for (int i = 0; i < 4; i++) sent(); next("SCREENSHARE_STATE_UPDATE", "does not listen to the screen");
+                handle(User("{\"cmd\":\"DISPATCH\",\"evt\":\"SCREENSHARE_STATE_UPDATE\",\"data\":{\"active\":true,\"pid\":7}}")); Check(last.Sharing, "the screen being shown is not seen");
+                handle(User("{\"cmd\":\"DISPATCH\",\"evt\":\"SCREENSHARE_STATE_UPDATE\",\"data\":{\"active\":false}}")); Check(!last.Sharing, "the end is not seen");
+                link.Share(77); string go = sent(); Check(go.Contains("TOGGLE_SCREENSHARE") && go.Contains("\"pid\":77"), "the game is not named: " + go); link.Share(0); go = sent(); Check(go.Contains("TOGGLE_SCREENSHARE") && !go.Contains("pid"), "no choice left to Discord: " + go);
+                link.AllowShare(); go = sent(); Check(go == "nothing", "asks on a connection that is signed in: " + go);
+            }
+            finally { link.Stop(); try { System.IO.File.Delete(file); } catch (System.IO.IOException) { } }
+        }
+        static void ScreenButton(DiscordState state, string theme)
+        {
+            var root = new StackPanel { Background = Theme.Pick(Brushes.DimGray, Brushes.LightSteelBlue) }; TextElementFontForTiles(root);
+            for (int i = 0; i < 6; i++)
+            {
+                var s = state.Copy(); s.CanShare = i > 0; s.Sharing = i == 2; s.InChannel = i != 3 && i != 4; if (i == 4) s.Stage = DiscordStage.Joining;
+                var chat = new DiscordModule(); Set(chat, "now", s); var tile = Tile(chat, i == 5, true); root.Children.Add(tile); Layout(root, 480, 90 * (i + 1));
+                var buttons = Children<Button>(tile).Where(b => AutomationProperties.GetName(b).Contains("экран")).ToList();
+                Check(buttons.Count == (i < 3 ? 1 : 0), "button for the screen, case " + i);
+                if (i < 3) { var b = buttons[0]; Check(AutomationProperties.GetName(b).StartsWith(i == 2 ? "Остановить" : "Показать"), "name of the button, case " + i); Check(b.TranslatePoint(new Point(b.ActualWidth, 0), tile).X <= tile.ActualWidth - 6, "button beyond the plate, case " + i); }
+                Check(tile.ActualWidth <= (i < 3 ? 383 : i == 5 ? 177 : 333) + 1, "a wide plate without need, case " + i);
+            }
+            Layout(root, 480, 540); SettleEmoji(); Layout(root, 480, 540);
+            foreach (var b in Children<Button>(root)) b.RaiseEvent(new RoutedEventArgs(FrameworkElement.LoadedEvent)); // no window here: buttons paint their plates on this
+            var on = Children<Button>(root).Single(b => AutomationProperties.GetName(b).StartsWith("Остановить"));
+            Check(Children<Border>(on).Any(p => p.Background == (Brush)Theme.Accent) && Children<MacText>(on).All(t => t.Foreground == Theme.OnAccent), "the screen being shown is not marked");
+            var said = new DiscordModule(); var no = state.Copy(); no.NoShare = true; Set(said, "now", no);
+            Check(Children<Button>(Tile(said, false, true)).Any(b => AutomationProperties.GetName(b).Contains("не дал разрешения")), "a refusal is not told");
+            Layout(root, 480, 540); Snapshot(root, "discord-screen-" + theme, 1.5);
+            var other = state.Copy(); Check(other.SameCard(state), "copy differs"); other.Sharing = true; Check(!other.SameCard(state), "the button would not follow Discord");
+        }
         static void ChatChecks()
         {
-            ChatModels();
+            ChatModels(); ScreenTalk();
             new TestTelegram().CheckStates();
             foreach (var theme in new[] { "dark", "light" })
             {
@@ -207,6 +266,7 @@ namespace MacShell
                 Snapshot(root, "chat-widgets-" + theme, 1.5);
                 Check(Children<MacText>(root).Any(t => t.Text == "Telegram Web") && Children<MacText>(root).Any(t => t.Text == "Нет новых"), "Telegram source lost");
                 Check(Children<Border>(root).Count(v => v.Background is ImageBrush) >= 3, "island members missing");
+                ScreenButton(state, theme);
             }
             Theme.Set("dark");
         }
