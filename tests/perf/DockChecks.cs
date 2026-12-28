@@ -15,9 +15,17 @@ namespace MacShell
         static MonitorInfo Display(string name, int left, bool first) { return new MonitorInfo { Device = name, Scale = 1, Primary = first, Bounds = new RECT { Left = left, Right = left + 1920, Bottom = 1080 } }; }
         static void DockChecks()
         {
-            Screens(); Plates();
+            Screens(); Plates(); OverGame();
             var c = new Config(); c.Set("dockAll", true); Check(Config.Ids.Contains("widgetsAll") && !c.On("widgetsAll"), "the widgets stay on the main monitor");
             c.Set("widgetsAll", true); Check(c.Wanted("widgetsAll"), "widgets on every monitor stay off"); c.Set("dockAll", false); Check(!c.Wanted("widgetsAll"), "widgets without a Dock");
+        }
+        // The Windows key over a full-screen game.
+        static void OverGame()
+        {
+            var at = Display("a", 0, true); at.Work = at.Bounds; var now = Display("a", 0, true); now.Work.Bottom = 900;
+            Check(StartModule.Same(at, new List<MonitorInfo> { Display("b", 1920, false), now }), "a game that gives up full screen closes the menu and opens it again");
+            now.Bounds.Right = 1280; Check(!StartModule.Same(at, new List<MonitorInfo> { now }), "the menu keeps the size of another resolution");
+            now.Bounds.Right = at.Bounds.Right; now.Scale = 1.25; Check(!StartModule.Same(at, new List<MonitorInfo> { now }), "the menu keeps another scale"); Check(!StartModule.Same(at, new List<MonitorInfo>()), "a menu on a monitor that has gone");
         }
         static void Screens()
         {

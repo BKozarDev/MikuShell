@@ -96,8 +96,15 @@ namespace MacShell
         // Over a game the panel itself may have caused the change: the game gave up the focus and with it its own resolution.
         void OnDisplays()
         {
+            // Nothing but that: closed, the panel would give the focus back, the game would become full-screen again, and so on without end.
+            if (IsOpen && window.Above && Same(window.Monitor, MonitorInfo.All())) { window.Old = true; return; }
             bool again = IsOpen && window.Above; if (window != null) Guard(delegate { window.Close(false); }); if (window != null) window.Old = true; Later();
             if (again) { Shell.Claim(); Guard(ToggleNow); }
+        }
+        // The work area does not count: the bars are made anew at every change.
+        internal static bool Same(MonitorInfo m, List<MonitorInfo> now)
+        {
+            return now.Any(n => n.Device == m.Device && n.Scale == m.Scale && n.Bounds.Left == m.Bounds.Left && n.Bounds.Top == m.Bounds.Top && n.Bounds.Right == m.Bounds.Right && n.Bounds.Bottom == m.Bounds.Bottom);
         }
         // A program that has become full-screen under the panel closes it; over one that already was, the panel was asked for.
         void OnFullscreen() { if (IsOpen && !window.Above && Shell.IsFullscreen(window.Monitor)) Guard(delegate { window.Close(false); }); }
