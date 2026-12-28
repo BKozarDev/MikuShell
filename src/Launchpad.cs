@@ -41,7 +41,13 @@ namespace MacShell
     class PadLayout
     {
         public readonly MonitorInfo Monitor; public readonly double K; public readonly int Width, Height, Icon, Cols, Rows, CellW, CellH; public readonly Int32Rect Grid, Search; public readonly double DotsY;
-        public int PerPage { get { return Cols * Rows; } }
+        // The continuous launcher caches one strip per row. The full-page renderer also
+        // serves the standalone compositor and gesture tests.
+        public bool Continuous { get { return Footer.Width != 0; } }
+        public int PerPage { get { return Continuous ? Cols : Cols * Rows; } }
+        public int SurfaceHeight { get { return Continuous ? CellH : Grid.Height; } }
+        public int HeadingHeight { get { return Px(Compact ? 38 : 44); } }
+        public int SectionGap { get { return Px(Compact ? 9 : 14); } }
 
         public static int IconFor(MonitorInfo m) { return (int)Math.Round(Math.Max(44 * m.Scale, Math.Min(128 * m.Scale, Math.Min(m.Bounds.Height * 0.086, m.Bounds.Width * 0.075)))); }
         // top, bottom: the free part, on the screen.
@@ -58,7 +64,7 @@ namespace MacShell
         // The same physical-pixel grid for both launcher sizes. The monitor passed here
         // is the window's rectangle; top and bottom exclude the menu bar and Dock.
         public readonly bool Compact, Light;
-        public readonly Int32Rect Tabs, Footer;
+        public readonly Int32Rect Footer;
         public PadLayout(MonitorInfo m, int top, int bottom, bool compact)
         {
             Monitor = m; K = m.Scale; Width = m.Bounds.Width; Height = m.Bounds.Height;
@@ -69,20 +75,22 @@ namespace MacShell
             int sw = Math.Min(Width - Px(38), Px(compact ? 404 : 452)), sh = Px(shortPanel ? 36 : compact ? 40 : 44);
             int sy = top + Px(shortPanel ? 10 : compact ? 18 : Math.Min(46, space * 0.032));
             Search = new Int32Rect((Width - sw) / 2, sy, sw, sh);
-            int tw = Math.Min(Width - Px(32), Px(394));
-            Tabs = new Int32Rect((Width - tw) / 2, sy + sh + Px(shortPanel ? 6 : 12), tw, Px(34));
             int fw = Math.Min(Width - Px(20), Px(compact ? 702 : 578)), fh = Px(shortPanel ? 44 : 52);
             Footer = new Int32Rect((Width - fw) / 2, bottom - fh - Px(shortPanel ? 6 : compact ? 10 : 18), fw, fh);
-            DotsY = Footer.Y - Px(shortPanel ? 14 : compact ? 18 : 24);
-            int y0 = Tabs.Y + Tabs.Height + Px(shortPanel ? 4 : compact ? 8 : 12);
-            int h = (int)DotsY - Px(13) - y0;
-            int room = compact ? Width - Px(32) : (int)Math.Floor(Width * 0.86);
-            Icon = Math.Max(Px(34), Math.Min(compact ? Px(50) : IconFor(m), h - Px(52)));
-            Cols = Math.Max(2, Math.Min(7, room / Math.Max(Px(compact ? 88 : 108), (int)(Icon * 1.35))));
-            Rows = Math.Max(1, Math.Min(Height > Width ? 7 : 5, h / (Icon + Px(compact ? 46 : 54))));
-            CellW = Math.Min(room / Cols, (int)(Icon * 2.35));
-            CellH = Math.Min(h / Rows, Icon + Px(compact ? 56 : 64) + (compact ? 0 : Icon / 4));
-            Grid = new Int32Rect((Width - CellW * Cols) / 2, y0 + (h - CellH * Rows) / 2, CellW * Cols, CellH * Rows);
+            int y0 = sy + sh + Px(shortPanel ? 6 : compact ? 10 : 16);
+            int h = Footer.Y - Px(shortPanel ? 6 : compact ? 10 : 16) - y0;
+            int room = compact ? Width - Px(44) : Math.Min(Px(1580), (int)(Width * .82));
+            Icon = Px(compact ? (shortPanel ? 40 : 48) : Math.Max(44, Math.Min(88, space * .07)));
+            Cols = Math.Max(2, Math.Min(compact ? 7 : 10, room / Math.Max(Px(compact ? 87 : 112), (int)(Icon * 1.6))));
+            CellW = Math.Min(room / Cols, compact ? Px(102) : (int)(Icon * 2.28));
+            // Fit whole rows under the three headings in the initial view. At smaller
+            // heights the list scrolls instead of compressing the two-line labels.
+            int roomForRows = h - HeadingHeight * 3 - SectionGap * 2;
+            int preferred = Icon + Px(compact ? 48 : 55);
+            int fit = Math.Min(roomForRows / (Icon + Px(compact ? 45 : 47)), (int)Math.Round(roomForRows / (double)preferred));
+            CellH = fit < 3 ? preferred : Math.Min(roomForRows / fit, preferred + Px(18));
+            Rows = Math.Max(1, (h + CellH - 1) / CellH);
+            Grid = new Int32Rect((Width - CellW * Cols) / 2, y0, CellW * Cols, h);
         }
         int Px(double value) { return (int)Math.Round(value * K); }
         // Inside the grid.
@@ -131,10 +139,12 @@ namespace MacShell
             if (items.Count == 0) { var t = Text(note, (l.Compact ? 15 : 19) * k, ink, FontWeights.Medium, l.Grid.Width - 28 * k, k); t.Draw(dc, new Point(Math.Round((l.Grid.Width - t.Width) / 2), Math.Round(l.Grid.Height * 0.4))); return; }
             for (int s = 0; s < l.PerPage && page * l.PerPage + s < items.Count; s++)
             {
-                var a = items[page * l.PerPage + s]; var r = l.IconAt(s); var b = a.Big ?? a.Small;
+                var a = items[page * l.PerPage + s];
+                if (a.Name == null) continue; // Unoccupied slot at the end of a section.
+                var r = l.IconAt(s); var b = a.Big ?? a.Small;
                 if (b != null) dc.DrawImage(b, r); else { var e = r; e.Inflate(-r.Width * 0.035, -r.Width * 0.035); dc.DrawRoundedRectangle(l.Light ? Theme.Hover.Light : Empty, null, e, r.Width * 0.21, r.Width * 0.21); }
                 double cx = r.X + r.Width / 2, y = Math.Round(r.Bottom + (l.Compact ? 5 : 7) * k), max = l.CellW - (l.Compact ? 10 : 20) * k;
-                Label(dc, a.Name, (l.Compact ? 12.5 : 13.5) * k, ink, cx, y, max, k, l.Light, l.Compact && a.Note == null);
+                Label(dc, a.Name, (l.Compact ? 12.5 : 13.5) * k, ink, cx, y, max, k, l.Light, l.Continuous && a.Note == null);
                 if (a.Note != null) Label(dc, a.Note, 11.5 * k, ink, cx, y + Math.Round((l.Compact ? 15 : 18) * k), max, k, l.Light);
             }
         }
@@ -212,7 +222,7 @@ namespace MacShell
         public PadPainter(PadLayout layout) { this.layout = layout; }
         public void Raster(List<AppEntry> snapshot)
         {
-            int w = layout.Grid.Width, h = layout.Grid.Height;
+            int w = layout.Grid.Width, h = layout.SurfaceHeight;
             if (image == null)
             {
                 image = new RenderTargetBitmap(w, h, 96, 96, PixelFormats.Pbgra32);
@@ -227,15 +237,15 @@ namespace MacShell
             int stride = layout.Grid.Width * 4;
             if (pitch < stride) throw new ArgumentOutOfRangeException("pitch");
             if (pitch == stride) Marshal.Copy(pixels, 0, address, pixels.Length);
-            else for (int row = 0; row < layout.Grid.Height; row++)
+            else for (int row = 0; row < layout.SurfaceHeight; row++)
                 Marshal.Copy(pixels, row * stride, IntPtr.Add(address, row * pitch), stride);
         }
     }
 
     // ==================================================================== the three windows and what the compositor shows in them
-    class PadStage : IDisposable
+    partial class PadStage : IDisposable
     {
-        class Page { public dynamic Box, Sprite; public PadSurface Pic; public bool Drawn; public PadContents Contents = new PadContents(); }
+        class Page { public int At = -1; public dynamic Box, Sprite; public PadSurface Pic; public bool Drawn; public PadContents Contents = new PadContents(); }
         readonly MissionPlate back; readonly PadWindow front; MissionGlass blur; IntPtr desktop; bool shown;
         readonly object target; readonly dynamic root, dim, body, strip, top, search, caretBox, dots, sel, press; PadSurface searchPic, dotsPic, pressPic;
         static PadGpu gpu; // one for all starts, like the compositor: the driver leaves 7-9 MB behind for every device that is closed
@@ -245,8 +255,16 @@ namespace MacShell
         PadPainter painter;
         bool warmFailed;
         internal bool Warming { get; private set; }
-        // Budget for raw BGRA page pixels. Keep at least two visible pages and one destination.
-        internal int SurfaceLimit { get { return Math.Max(3, Math.Min(6, (int)((48L << 20) / Math.Max(1, 4L * L.Grid.Width * L.Grid.Height)))); } }
+        int firstVisible, lastVisible = -1;
+        // Always keep the visible rows plus room for a partially visible row and prefetch.
+        internal int SurfaceLimit
+        {
+            get
+            {
+                int budget = (int)((48L << 20) / Math.Max(1, 4L * L.Grid.Width * L.SurfaceHeight));
+                return L.Continuous ? Math.Max(L.Rows + 3, Math.Min(L.Rows + 10, budget)) : Math.Max(3, Math.Min(6, budget));
+            }
+        }
         internal bool Turning { get { return turning.IsRunning && turning.Elapsed.TotalMilliseconds < turnMs; } }
         public PadLayout L { get; private set; }
         public IntPtr Handle { get { return front.Handle; } }
@@ -282,7 +300,7 @@ namespace MacShell
         {
             bool same = L != null && L.Grid.Equals(l.Grid) && L.Search.Equals(l.Search) && L.DotsY == l.DotsY &&
                 L.Width == l.Width && L.Height == l.Height && L.K == l.K && L.Icon == l.Icon && L.PerPage == l.PerPage &&
-                L.Compact == l.Compact && L.Light == l.Light;
+                L.Compact == l.Compact && L.Light == l.Light && L.CellH == l.CellH && L.Continuous == l.Continuous;
             if (gpu != null && gpu.Lost) { Log.Write("launchpad: the graphics device was restarted"); Cool(); gpu.Dispose(); gpu = null; }
             if (gpu == null) gpu = new PadGpu(); if (L == null) same = false;
             L = l; if (same) return; StopPainter(); key = null; foreach (var p in pages) Drop(p); pages.Clear(); resident = 0;
@@ -293,33 +311,54 @@ namespace MacShell
             root.Size = PadComp.V2(l.Width, l.Height); dim.Size = PadComp.V2(l.Width, l.Height); body.Size = PadComp.V2(l.Width, l.Height); body.CenterPoint = PadComp.V3(l.Width / 2.0, l.Grid.Y + l.Grid.Height / 2.0);
             if (searchPic != null) searchPic.Dispose(); if (dotsPic != null) dotsPic.Dispose(); if (pressPic != null) pressPic.Dispose();
             drawnSearch = null; dotCount = 0; dotPage = -1;
-            search.IsVisible = l.Tabs.Width == 0; caretBox.IsVisible = false;
-            searchPic = gpu.Surface(l.Search.Width, l.Search.Height); Put(search, searchPic, l.Search.X, l.Search.Y);
-            dotsPic = gpu.Surface(DotsW, DotsH); Put(dots, dotsPic, (l.Width - DotsW) / 2, (int)l.DotsY - DotsH / 2);
+            searchPic = dotsPic = null;
+            search.IsVisible = dots.IsVisible = !l.Continuous; caretBox.IsVisible = false;
+            body.Clip = l.Continuous ? PadComp.C.CreateInsetClip((float)l.Grid.X, (float)l.Grid.Y,
+                (float)(l.Width - l.Grid.X - l.Grid.Width), (float)(l.Height - l.Grid.Y - l.Grid.Height)) : null;
+            if (!l.Continuous)
+            {
+                searchPic = gpu.Surface(l.Search.Width, l.Search.Height); Put(search, searchPic, l.Search.X, l.Search.Y);
+                dotsPic = gpu.Surface(DotsW, DotsH); Put(dots, dotsPic, (l.Width - DotsW) / 2, (int)l.DotsY - DotsH / 2);
+            }
             pressPic = gpu.Surface(l.Icon, l.Icon); Put(press, pressPic, 0, 0); pressed = -1;
             caretBox.Size = PadComp.V2(Math.Max(1, Math.Round(1.5 * l.K)), Math.Round(18 * l.K));
             sel.Size = PadComp.V2(l.CellAt(0).Width, l.CellAt(0).Height); sel.Clip = PadComp.Round(l.CellAt(0).Width, l.CellAt(0).Height, 16 * l.K);
         }
         int DotsW { get { return Math.Min(L.Width, (int)(420 * L.K)) & ~1; } } int DotsH { get { return (int)(20 * L.K) & ~1; } }
         static void Put(dynamic v, PadSurface s, double x, double y) { v.Brush = s.Brush; v.Size = PadComp.V2(s.W, s.H); v.Offset = PadComp.V3(x, y); }
-        public void SetItems(List<AppEntry> l, string query, bool ready, int version, string emptyMessage = null)
+        public void SetItems(List<AppEntry> l, string query, bool ready, int version, string emptyMessage = null, IList<int> rowTops = null)
         {
             string k = version + "|" + ready + "|" + query; if (k == key) return; key = k; items = l; note = ready ? (emptyMessage ?? "Программы не найдены") : "Загрузка программ…"; pressed = -1;
-            int n = Math.Max(1, (l.Count + L.PerPage - 1) / L.PerPage);
-            while (pages.Count < n) { var p = new Page { Box = PadComp.C.CreateContainerVisual(), Sprite = PadComp.C.CreateSpriteVisual() }; p.Box.IsVisible = false; p.Box.Offset = PadComp.V3((double)pages.Count * L.Width, 0); p.Box.Children.InsertAtTop(p.Sprite); strip.Children.InsertAtTop(p.Box); pages.Add(p); }
+            int n = rowTops == null ? Math.Max(1, (l.Count + L.PerPage - 1) / L.PerPage) : rowTops.Count;
+            while (pages.Count < n)
+            {
+                var p = new Page { Box = PadComp.C.CreateContainerVisual(), Sprite = PadComp.C.CreateSpriteVisual() };
+                p.Box.IsVisible = false; p.Box.Children.InsertAtTop(p.Sprite); strip.Children.InsertAtTop(p.Box); pages.Add(p);
+            }
             for (int i = 0; i < pages.Count; i++)
             {
                 var p = pages[i];
+                if (i < n)
+                {
+                    int at = rowTops == null ? i * L.Width : rowTops[i];
+                    if (at != p.At) { p.Box.Offset = rowTops == null ? PadComp.V3(at, 0) : PadComp.V3(0, at); p.At = at; }
+                }
                 bool reuse = i < n && p.Pic != null && p.Contents.Matches(items, i, L.PerPage, note);
                 if (p.Drawn != reuse) p.Box.IsVisible = reuse;
                 p.Drawn = reuse;
             }
         }
+        public void ScrollRows(int y, int first, int last)
+        {
+            firstVisible = first; lastVisible = last;
+            for (int i = first; i <= last; i++) Draw(i);
+            strip.Offset = PadComp.V3(0, -y);
+        }
         PadSurface Acquire(int near)
         {
             if (resident < SurfaceLimit)
             {
-                var s = gpu.Surface(L.Grid.Width, L.Grid.Height); resident++; return s;
+                var s = gpu.Surface(L.Grid.Width, L.SurfaceHeight); resident++; return s;
             }
             // During a reversal both halves of the old viewport must survive until the new frame.
             double visible = Position / L.Width;
@@ -327,7 +366,7 @@ namespace MacShell
             Page victim = null; int best = -1;
             for (int i = 0; i < pages.Count; i++)
             {
-                var p = pages[i]; if (p.Pic == null || i == left || i == right) continue;
+                var p = pages[i]; if (p.Pic == null || (L.Continuous ? i >= firstVisible && i <= lastVisible : i == left || i == right)) continue;
                 int score = Math.Abs(i - near) + (p.Drawn ? 0 : pages.Count);
                 if (score > best) { best = score; victim = p; }
             }

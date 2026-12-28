@@ -24,27 +24,21 @@ namespace MacShell
         const double Wide = 750, Tall = 760, Radius = Theme.PanelRadius, Pad = 44;
         static readonly Brush InputSurface = Theme.Frozen(1, 0, 0, 0);
         static readonly int[] Buttons = { 1, 2, 4 };
-        static readonly string[] TabNames = { "Все программы", "Закреплено", "Частые" };
         readonly Window win;
         readonly IntPtr hwnd;
         readonly SpotPlate plate;
         readonly DockGlass glass;
         readonly SpotShadow shadow;
         readonly ScaleTransform zoom = new ScaleTransform(1, 1);
-        readonly Border panel, field, tabs, foot, answer;
+        readonly Border panel, field, foot, answer;
         readonly Canvas middle = new Canvas { ClipToBounds = true }, layer = new Canvas { IsHitTestVisible = false };
-        readonly Grid plane = new Grid { Background = Brushes.Transparent };
-        readonly Image fallback = new Image { IsHitTestVisible = false, Stretch = Stretch.Fill };
+        readonly Canvas plane = new Canvas { Background = Brushes.Transparent };
         readonly Border mark, drop;
         readonly TextBox box;
         readonly MacText hint;
         readonly ScrollViewer results;
         readonly SpotRows list;
         readonly MenuBarModule.FlatButton clear;
-        readonly MenuBarModule.FlatButton[] tab = new MenuBarModule.FlatButton[3];
-        readonly MacText[] captions = new MacText[3];
-        readonly Border highlight;
-        readonly TranslateTransform pill = new TranslateTransform();
         readonly DispatcherTimer watch, cool;
         readonly Stopwatch opening = new Stopwatch();
         readonly bool preview, hardware;
@@ -96,28 +90,11 @@ namespace MacShell
             Grid.SetColumn(expand, 3); entry.Children.Add(expand);
             field = ShellBorder(entry, 13);
             field.MouseLeftButtonDown += delegate { box.Focus(); };
-            var navigation = new Grid { Margin = new Thickness(3) };
-            highlight = new Border { HorizontalAlignment = HorizontalAlignment.Left, CornerRadius = new CornerRadius(9),
-                Background = Theme.Duo(0x43FFFFFF, 0xFFFFFFFF), RenderTransform = pill, IsHitTestVisible = false };
-            navigation.Children.Add(highlight);
-            var choices = new UniformGrid { Columns = 3 };
-            for (int i = 0; i < tab.Length; ++i)
-            {
-                int target = i;
-                captions[i] = new MacText { Text = TabNames[i], FontFamily = Theme.Font, FontWeight = FontWeights.SemiBold, FontSize = 13,
-                    HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, Foreground = Theme.Text };
-                tab[i] = new MenuBarModule.FlatButton(captions[i], new Thickness(0), 9);
-                AutomationProperties.SetName(tab[i], TabNames[i]);
-                tab[i].Click += delegate { Browse(target); }; choices.Children.Add(tab[i]);
-            }
-            navigation.Children.Add(choices);
-            tabs = ShellBorder(navigation, 13);
             foot = ShellBorder(Footer(), 17);
             if (!full)
             {
                 field.Background = Theme.Duo(0x1CFFFFFF, 0xBCFFFFFF);
-                tabs.Background = Theme.Duo(0x0DFFFFFF, 0x12000000);
-                field.BorderBrush = tabs.BorderBrush = foot.BorderBrush = Theme.CardStroke;
+                field.BorderBrush = foot.BorderBrush = Theme.CardStroke;
                 foot.Background = Theme.Duo(0x37000000, 0x78FFFFFF);
             }
             results = new ScrollViewer { Content = list, VerticalScrollBarVisibility = ScrollBarVisibility.Hidden, Focusable = false };
@@ -128,8 +105,8 @@ namespace MacShell
             drop = new Border { CornerRadius = new CornerRadius(16), Background = Theme.FocusFill, BorderBrush = Theme.AccentText,
                 BorderThickness = new Thickness(1.5), Visibility = Visibility.Collapsed };
             layer.Children.Add(drop); layer.Children.Add(mark);
-            plane.Children.Add(fallback);
-            foreach (var child in new FrameworkElement[] { plane, field, tabs, foot, answer, cover, layer }) middle.Children.Add(child);
+            InitCatalogue();
+            foreach (var child in new FrameworkElement[] { plane, field, foot, answer, cover, layer }) middle.Children.Add(child);
             panel = new Border { Child = middle, Background = InputSurface, CornerRadius = new CornerRadius(Full ? 0 : Radius) };
             var root = new Grid { Margin = new Thickness(Full ? 0 : Pad), HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top };
             if (shadow != null) root.Children.Add(shadow);
@@ -174,20 +151,19 @@ namespace MacShell
             }));
         }
         // Settings can recreate the chrome for a different theme or view while it is open.
-        // Save an item position (not just a page number), as the page capacity may change.
+        // Anchor the first visible item when a change of size redistributes the rows.
         internal Action<StartWindow> Reopen()
         {
-            int tabIndex = section, per = layout.PerPage;
-            var marks = bookmarks.ToArray(); marks[tabIndex] = page;
             string query = box.Text; var folder = open; var previous = before;
-            var recent = usedList; var source = shown;
+            var recent = usedList; var source = shown; var anchor = Anchor();
+            bool pins = expandedPins, used = expandedUsed;
             return delegate (StartWindow w)
             {
                 if (!w.IsOpen) return;
                 w.before = previous;
                 if (w.shown == source) w.usedList = recent;
-                for (int i = 0; i < marks.Length; i++) w.bookmarks[i] = marks[i] * per / w.layout.PerPage;
-                w.section = tabIndex; w.page = w.bookmarks[tabIndex]; w.RefreshGrid(false);
+                w.expandedPins = pins; w.expandedUsed = used; w.RefreshGrid(false);
+                w.Restore(anchor);
                 if (query.Length != 0) { w.box.Text = query; w.box.CaretIndex = query.Length; }
                 else if (folder != null && StartPins.List != null && StartPins.List.Contains(folder)) w.Folder(folder);
             };
@@ -231,12 +207,11 @@ namespace MacShell
         {
             Monitor = mon;
             var next = Arrange(mon, Full, preview ? 0 : DockModule.Room(mon));
-            if (layout == null || next.Icon != layout.Icon || next.PerPage != layout.PerPage) Old = true;
+            if (layout == null || next.Icon != layout.Icon || next.K != layout.K || !next.Grid.Equals(layout.Grid)) Old = true;
             layout = next; unit = layout.K; width = layout.Width / unit; height = layout.Height / unit;
             foreach (var part in new FrameworkElement[] { panel, plane, middle, cover, layer }) { part.Width = width; part.Height = height; }
             if (shadow != null) shadow.Fit(width, height);
-            Fit(field, layout.Search); Fit(tabs, layout.Tabs); Fit(foot, layout.Footer);
-            highlight.Width = (tabs.Width - 8) / 3;
+            Fit(field, layout.Search); Fit(foot, layout.Footer); FitCatalogue();
             double y = (layout.Search.Y + layout.Search.Height) / unit + 10;
             answer.Width = Math.Min(width - 32, 660); answer.MaxHeight = layout.Footer.Y / unit - y - 12;
             Canvas.SetLeft(answer, (width - answer.Width) / 2); Canvas.SetTop(answer, y);
@@ -251,7 +226,7 @@ namespace MacShell
             }
             if (stage == null) panel.Background = Full ? Theme.Frozen(174, 16, 21, 30) : Theme.Glass;
             if (Old || StartPins.List == null || shown != AppIndex.All) Fill();
-            else { Indicate(false); Present(false); }
+            else Present();
             Used();
         }
         void WithoutGpu(Exception e)
@@ -277,9 +252,9 @@ namespace MacShell
             opening.Restart(); if (mon == null) return;
             cool.Stop(); Above = !preview && Shell.IsFullscreen(mon); before = Native.GetForegroundWindow();
             if (Native.Class(before) == "Windows.UI.Core.CoreWindow") before = Shell.Behind;
-            focused = moved = leaving = held = false; away = 0; wheel = new PageWheel();
+            focused = moved = leaving = held = false; away = 0;
             MissionStage.Cloak(hwnd, true); if (plate != null) MissionStage.Cloak(plate.Handle, true);
-            box.Clear(); Home(); Setup(mon);
+            box.Clear(); Home(); ResetCatalogue(); Setup(mon);
             IsOpen = true; hidden = true; frames = 0; shownAt = Environment.TickCount;
             var b = layout.Monitor.Bounds; int pad = Full ? 0 : (int)Math.Round(Pad * unit);
             panel.Opacity = 0;
@@ -295,7 +270,7 @@ namespace MacShell
             if (stage != null)
             {
                 try { stage.Show(hwnd); }
-                catch (Exception e) { WithoutGpu(e); Raster(); }
+                catch (Exception e) { WithoutGpu(e); Present(); }
             }
             if (!preview)
             {
@@ -358,7 +333,7 @@ namespace MacShell
             if (!IsOpen) { if (closing && !giveBack) Hide(); return; }
             if (!preview) DockModule.Leave_();
             if (Above) MenuBarModule.DismissPanel(Monitor);
-            Rename(); IsOpen = false; serial++; CancelGesture();
+            Rename(); IsOpen = false; serial++; StopScroll(); CancelGesture();
             if (Above) MenuBarModule.LauncherChanged(Monitor);
             if (menu != null) menu.Dismiss();
             if (!preview && giveBack && Native.GetForegroundWindow() == hwnd && Native.IsWindow(before) &&
@@ -402,12 +377,12 @@ namespace MacShell
         bool Idle()
         {
             return IsOpen && !hidden && !down && !dragging && !Old && !filtered && open == null && menu == null &&
-                stage != null && !stage.Turning && !tween.IsRunning;
+                stage != null && !scrolling.IsRunning && !tween.IsRunning;
         }
         void Preload()
         {
-            preload = null; int current = page;
-            if (Idle()) stage.DrawNext(page, delegate { return current == page && Idle(); });
+            preload = null; int current = middleRow;
+            if (Idle()) stage.DrawNext(current, delegate { return current == middleRow && Idle(); });
         }
         void Watch()
         {
@@ -419,7 +394,7 @@ namespace MacShell
             if (hidden && age > 120) Reveal();
             if (!hidden && tween.IsRunning && tween.Elapsed.TotalMilliseconds > fadeMs + 150) Frame(1);
             if (Old) Again();
-            if (preload == null && Idle() && stage.CanPreload(page))
+            if (preload == null && Idle() && stage.CanPreload(middleRow))
                 preload = ui.BeginInvoke(DispatcherPriority.Background, new Action(Preload));
             if (preview) return;
             bool now = false; foreach (int k in Buttons) now |= (DockNative.GetAsyncKeyState(k) & 0x8001) != 0;
@@ -456,7 +431,7 @@ namespace MacShell
         {
             if (disposed) return; disposed = true;
             try { Close(false); } catch (Exception e) { Log.Error("launcher close", e); }
-            StopSentry(); watch.Stop(); cool.Stop(); CompositionTarget.Rendering -= Drawn;
+            StopSentry(); StopScroll(); watch.Stop(); cool.Stop(); CompositionTarget.Rendering -= Drawn;
             files.Stop(); worker.Stop();
             if (stage != null) stage.Dispose();
             if (glass != null) glass.Dispose(); if (plate != null) plate.DestroyHandle();

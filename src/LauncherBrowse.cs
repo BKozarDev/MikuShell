@@ -18,56 +18,40 @@ namespace MacShell
 {
     partial class StartWindow
     {
-        List<AppEntry> shown, usedList, scheduled;
+        List<AppEntry> shown, usedList, scheduled, visibleUsed;
+        List<StartPin> visiblePins;
         readonly List<Cell> cells = new List<Cell>();
-        List<AppEntry> displayed;
         Cell chosen;
         bool filtered;
-        int page, section, revision;
-        readonly int[] bookmarks = new int[3];
-        int Pages { get { return Math.Max(1, (cells.Count + layout.PerPage - 1) / layout.PerPage); } }
-        double Position { get { return stage == null ? layout.Width * page : stage.Position; } }
-        int Index(Cell cell) { return cell == null || cell.View != null ? -1 : cells.IndexOf(cell); }
-
+        int revision;
         void SearchMode(bool value)
         {
+            if (value) StopScroll();
             filtered = value;
             results.Visibility = answer.Visibility = value ? Visibility.Visible : Visibility.Collapsed;
-            tabs.Visibility = plane.Visibility = value ? Visibility.Hidden : Visibility.Visible;
+            plane.Visibility = value ? Visibility.Hidden : Visibility.Visible;
             if (stage != null) stage.Catalogue(!value);
         }
-        void Browse(int target)
+        void Browse(int target, bool expand = false)
         {
             if (open != null) Shut();
-            box.Clear(); box.Focus();
-            if (target == section) return;
-            bookmarks[section] = page;
-            section = target; page = bookmarks[section];
-            RefreshGrid(true);
-        }
-        void Indicate(bool animate)
-        {
-            double from = pill.X;
-            pill.BeginAnimation(TranslateTransform.XProperty, null);
-            pill.X = section * highlight.Width;
-            if (animate && Motion.Enabled) pill.BeginAnimation(TranslateTransform.XProperty, Motion.Tween(from, pill.X, 155));
-            for (int i = 0; i < tab.Length; i++) captions[i].Foreground = i == section ? Theme.Text : Theme.SubText;
+            box.Clear(); box.Focus(); Choose(null, false);
+            if (expand && groups[target].More && !(target == Pins ? expandedPins : expandedUsed)) ToggleGroup(target);
+            ScrollTo(groups[target].Top);
         }
         public void Again()
         {
-            if (down || pressed != null || menu != null || (title != null && title.IsKeyboardFocused) || (stage != null && stage.Turning)) return;
-            var was = chosen;
+            if (down || pressed != null || menu != null || (title != null && title.IsKeyboardFocused) ||
+                scrolling.IsRunning || bar.IsMouseCaptureWithin) return;
             if (shown == AppIndex.All)
             {
                 Old = false;
-                if (section == Pins || section == Frequent) RefreshGrid(false);
-                else { revision++; Present(false); }
+                if (visiblePins != StartPins.List || visibleUsed != usedList) RefreshGrid(true);
+                else RefreshIcons();
                 foreach (var c in inner) ((Image)c.Art).Source = IconOf(c.App);
             }
             else { Fill(); Used(); }
             if (filtered) Show(box.Text.Trim());
-            else if (was != null && open == null)
-                Choose(cells.FirstOrDefault(c => was.App == null ? c.Pin == was.Pin : c.App != null && c.App.Id == was.App.Id), false);
         }
         public void Fill()
         {
@@ -77,7 +61,8 @@ namespace MacShell
             if (!preview) StartPins.Load(delegate { if (!disposed) Old = true; });
             var was = open;
             if (was != null) Shut();
-            RefreshGrid(false);
+            if (preview) Used();
+            RefreshGrid(true);
             if (was != null && StartPins.List != null && StartPins.List.Contains(was) && was.Items.Any(known.ContainsKey)) Folder(was);
         }
         int lastUsed;
@@ -85,7 +70,8 @@ namespace MacShell
         {
             if (!AppIndex.Loaded || scheduled == shown || (usedList != null && unchecked(Environment.TickCount - lastUsed) < 15000)) return;
             lastUsed = Environment.TickCount;
-            if (preview) { usedList = shown.Take(9).ToList(); return; }
+            if (preview) { usedList = shown.Where(a => a.Big != null || a.Small != null).Skip(18).Take(9).ToList();
+                if (usedList.Count == 0) usedList = shown.Skip(18).Take(9).ToList(); return; }
             var snapshot = scheduled = shown;
             worker.Post(delegate
             {
@@ -96,7 +82,7 @@ namespace MacShell
                 {
                     if (disposed || scheduled != snapshot) return;
                     scheduled = null; if (shown != snapshot || (usedList != null && usedList.SequenceEqual(recent))) return;
-                    usedList = recent; if (section == Frequent) Old = true;
+                    usedList = recent; Old = true;
                 }));
             });
         }
@@ -119,7 +105,7 @@ namespace MacShell
             var pic = new RenderTargetBitmap(n, n, 96, 96, PixelFormats.Pbgra32);
             pic.Render(v); pic.Freeze(); return new AppEntry { Name = pin.Folder, Big = pic };
         }
-        string Empty()
+        string Empty(int section)
         {
             if (!AppIndex.Loaded) return "Загрузка программ…";
             if (section == Frequent) return usedList == null ? "Загрузка…" : "Здесь появятся часто используемые программы";
@@ -130,121 +116,65 @@ namespace MacShell
             }
             return "Программы не найдены";
         }
-        void RefreshGrid(bool animate)
+        Cell Step(Cell current, int across, int downRows)
         {
-            if (open == null) chosen = null;
-            cells.Clear(); Indicate(animate);
-            if (section == Pins)
+            if (cells.Count == 0) return null;
+            if (current == null)
             {
-                displayed = new List<AppEntry>();
-                if (StartPins.List != null) foreach (var pin in StartPins.List)
-                {
-                    AppEntry a = null;
-                    if (pin.IsFolder ? !pin.Items.Any(known.ContainsKey) : !known.TryGetValue(pin.Id, out a)) continue;
-                    cells.Add(new Cell { App = a, Pin = pin, Where = "pin" }); displayed.Add(a ?? FolderArt(pin));
-                }
+                int r = FirstRow(scrollTo);
+                if (rowTops[r] < scrollTo && r + 1 < rowFirst.Count) r++;
+                return cells[rowFirst[r]];
             }
-            else
-            {
-                displayed = section == Frequent ? (usedList ?? new List<AppEntry>()) : shown;
-                foreach (var a in displayed) cells.Add(new Cell { App = a, Where = section == Frequent ? "used" : "all" });
-            }
-            page = Math.Min(page, Pages - 1);
-            revision++;
-            Present(animate);
-        }
-        void Present(bool animate)
-        {
-            if (stage != null)
-            {
-                try
-                {
-                    stage.SetItems(displayed, "", AppIndex.Loaded, revision, Empty());
-                    stage.Turn(page, false); stage.Draw(page); stage.Dots(Pages, page); stage.Catalogue(!filtered);
-                    if (animate) stage.Crossfade();
-                }
-                catch (Exception e) { WithoutGpu(e); }
-            }
-            Mark();
-        }
-        void Mark()
-        {
-            if (layout == null || displayed == null) return;
-            if (stage != null) stage.Select(Index(chosen), dragging || panning ? -1 : Index(pressed));
-            else Raster();
-        }
-        // Software fallback and off-screen previews use the exact same label and icon layout.
-        void Raster()
-        {
-            var art = new DrawingGroup();
-            using (var dc = art.Open())
-            {
-                dc.DrawRectangle(Brushes.Transparent, null, new Rect(0, 0, layout.Width, layout.Height));
-                dc.PushTransform(new TranslateTransform(layout.Grid.X, layout.Grid.Y));
-                int at = Index(chosen);
-                if (at >= 0 && at / layout.PerPage == page)
-                    dc.DrawRoundedRectangle(Theme.Hover, null, layout.CellAt(at % layout.PerPage), unit * 16, unit * 16);
-                PadArt.Page(dc, layout, displayed, page, Empty()); dc.Pop();
-                dc.PushTransform(new TranslateTransform(0, layout.DotsY - 10 * unit));
-                PadArt.Dots(dc, layout, layout.Width, 20 * unit, Pages, page); dc.Pop();
-            }
-            fallback.Source = new DrawingImage(art);
-        }
-        void Turn(int target, bool glide = true)
-        {
-            page = Math.Max(0, Math.Min(Pages - 1, target)); chosen = null;
-            if (stage != null) { stage.Draw(page); stage.Turn(page, glide); stage.Dots(Pages, page); }
-            Mark();
+            if (across != 0) return cells[Math.Max(0, Math.Min(cells.Count - 1, current.Index + across))];
+            int row = Math.Max(0, Math.Min(rowFirst.Count - 1, current.Row + downRows));
+            int end = row + 1 < rowFirst.Count ? rowFirst[row + 1] : cells.Count;
+            return cells[Math.Min(end - 1, rowFirst[row] + current.Column)];
         }
         void BrowseKeys(KeyEventArgs e, Key key, bool plain)
         {
             if (down || dragging) return;
-            if (Keyboard.Modifiers == ModifierKeys.Control && key >= Key.D1 && key <= Key.D3) { e.Handled = true; Browse(key - Key.D1); return; }
+            if (Keyboard.Modifiers == ModifierKeys.Control && key >= Key.D1 && key <= Key.D3) { e.Handled = true; Browse(key - Key.D1, true); return; }
             if (key == Key.Apps || (key == Key.F10 && Keyboard.Modifiers == ModifierKeys.Shift))
-            { e.Handled = true; if (chosen != null) Menu(chosen, true); return; }
+            {
+                e.Handled = true;
+                if (chosen != null) { ScrollTo(scrollTo, false); Menu(chosen, true); }
+                return;
+            }
             if (key == Key.Enter) { e.Handled = true; if (chosen != null) Run(chosen); return; }
-            int at = Index(chosen), delta;
+            int across = 0, vertical = 0;
             switch (key)
             {
-                case Key.Home: e.Handled = true; Turn(0); return;
-                case Key.End: e.Handled = true; Turn(Pages - 1); return;
-                case Key.PageUp: e.Handled = true; Turn(page - 1); return;
-                case Key.PageDown: e.Handled = true; Turn(page + 1); return;
-                case Key.Left: delta = -1; break;
-                case Key.Right: delta = 1; break;
-                case Key.Up: delta = -layout.Cols; break;
-                case Key.Down: delta = layout.Cols; break;
-                case Key.Tab: delta = plain ? 1 : -1; break;
+                case Key.Home: e.Handled = true; Browse(Pins); return;
+                case Key.End: e.Handled = true; Choose(null, false); ScrollTo(Limit); return;
+                case Key.PageUp: case Key.PageDown:
+                    e.Handled = true; Choose(null, false);
+                    ScrollTo(scrollTo + (key == Key.PageUp ? -1 : 1) * Math.Max(layout.CellH, layout.Grid.Height - layout.CellH));
+                    return;
+                case Key.Left: across = -1; break;
+                case Key.Right: across = 1; break;
+                case Key.Up: vertical = -1; break;
+                case Key.Down: vertical = 1; break;
+                case Key.Tab: across = plain ? 1 : -1; break;
                 default: return;
             }
             e.Handled = true;
-            if (cells.Count == 0) return;
-            int next = at < 0 ? page * layout.PerPage : Math.Max(0, Math.Min(cells.Count - 1, at + delta));
-            if (page != next / layout.PerPage) Turn(next / layout.PerPage);
-            Choose(cells[next], true);
+            if (cells.Count != 0) FocusCell(Step(chosen, across, vertical));
         }
 
-        PageWheel wheel;
         Cell pressed, into, beside;
-        bool down, panning, dragging, after, first, heldPage;
-        int edgeSince, edgeDirection, pressTime;
+        bool down, panning, dragging, after, first;
+        int edgeSince, edgeDirection;
         Point pressAt, pointer;
         Image ghost;
-        double dragFrom;
-        readonly Queue<KeyValuePair<int, double>> trail = new Queue<KeyValuePair<int, double>>();
-        Point Px(Point p) { return new Point(p.X * unit, p.Y * unit); }
+        int dragFrom;
         Cell At(Point p)
         {
-            int n = layout.Hit(Px(p), Position, cells.Count);
-            return n < 0 ? null : cells[n];
-        }
-        int Dot(Point p)
-        {
-            if (stage != null) return stage.DotAt(Px(p), Pages);
-            if (Pages < 2 || Math.Abs(p.Y * unit - layout.DotsY) > 11 * unit) return -1;
-            for (int i = 0; i < Pages; i++)
-                if (Math.Abs(p.X * unit - PadArt.DotX(layout, layout.Width, Pages, i)) <= 9 * unit) return i;
-            return -1;
+            double x = p.X * unit - layout.Grid.X, y = p.Y * unit - layout.Grid.Y;
+            if (x < 0 || x >= layout.Grid.Width || y < 0 || y >= layout.Grid.Height || rowTops.Count == 0) return null;
+            int row = FirstRow((int)y + scroll), column = (int)x / layout.CellW;
+            int i = rowFirst[row] + column;
+            if (i >= cells.Count || cells[i].Row != row) return null;
+            return layout.CellAt(column).Contains(new Point(x, y + scroll - rowTops[row])) ? cells[i] : null;
         }
         IntPtr Proc(IntPtr h, int msg, IntPtr w, IntPtr l, ref bool handled)
         {
@@ -252,11 +182,15 @@ namespace MacShell
             { handled = true; Wheel((short)(w.ToInt64() >> 16)); }
             return IntPtr.Zero;
         }
+        double wheelFraction;
         void Wheel(int delta)
         {
             if (down || pressed != null || menu != null) return;
-            int go = wheel.Step(delta, Environment.TickCount);
-            if (go != 0) Turn(page + go);
+            Choose(null, false);
+            double amount = wheelFraction + delta * layout.CellH / 120.0;
+            int pixels = (int)Math.Round(amount);
+            wheelFraction = amount - pixels;
+            if (pixels != 0) ScrollTo(scrollTo + pixels);
         }
         void HookGrid()
         {
@@ -270,10 +204,9 @@ namespace MacShell
                 e.Handled = true; if (!IsOpen || down) return;
                 var p = e.GetPosition(layer);
                 if (filtered) { box.Clear(); return; }
-                int dot = Dot(p); if (dot >= 0) { Turn(dot); return; }
-                if (!plane.CaptureMouse()) return;
-                down = true; box.Focus(); heldPage = stage != null && stage.Hold();
-                pressAt = p; pressTime = Environment.TickCount; pressed = At(p); trail.Clear(); dragFrom = Position;
+                if (bar.IsMouseOver || !plane.CaptureMouse()) return;
+                StopScroll(); down = true; box.Focus();
+                pressAt = p; pressed = At(p); dragFrom = scroll;
                 Choose(pressed, false); Mark();
             };
             plane.MouseMove += delegate (object s, MouseEventArgs e)
@@ -283,7 +216,7 @@ namespace MacShell
                 if (down) { PanOrDrag(p); return; }
                 POINT q; Native.GetCursorPos(out q); if (q.X == rest.X && q.Y == rest.Y) return;
                 rest = q;
-                if (menu == null && (stage == null || !stage.Turning)) Choose(At(p), false);
+                if (menu == null && !scrolling.IsRunning) Choose(At(p), false);
             };
             plane.MouseLeave += delegate { if (!down && menu == null && open == null) Choose(null, false); };
             plane.MouseLeftButtonUp += delegate (object s, MouseButtonEventArgs e)
@@ -292,19 +225,18 @@ namespace MacShell
                 Point p = e.GetPosition(layer); var c = pressed; bool pan = panning, sort = dragging;
                 if (sort) Drag(p);
                 var hit = At(p);
-                int go = pan ? Swipe(p) : 0;
                 Release(true);
-                if (sort) return;
-                if (pan || heldPage) Turn(page + go);
-                if (pan) return;
+                if (sort || pan) return;
                 if (c != null && c == hit) Run(c);
-                else if (Full && !heldPage && c == null && hit == null && (p - pressAt).Length < 8) Close(true);
+                else if (Full && c == null && hit == null && (p - pressAt).Length < 8 &&
+                    (p.X * unit < layout.Grid.X || p.X * unit >= layout.Grid.X + layout.Grid.Width ||
+                    p.Y * unit < layout.Grid.Y || p.Y * unit >= layout.Grid.Y + layout.Grid.Height)) Close(true);
             };
             plane.MouseRightButtonUp += delegate (object s, MouseButtonEventArgs e)
             {
                 e.Handled = true;
                 if (down) { CancelGesture(); return; }
-                var c = At(e.GetPosition(layer)); if (c == null) return;
+                StopScroll(); var c = At(e.GetPosition(layer)); if (c == null) return;
                 Choose(c, false); Menu(c);
             };
             plane.LostMouseCapture += delegate { if (down) CancelGesture(); };
@@ -317,34 +249,12 @@ namespace MacShell
         {
             var d = p - pressAt;
             if (!dragging && !panning && d.Length < 7) return;
-            // In the pin section drag the icon itself, and swipe from the space between icons.
-            if (!panning && pressed != null && (dragging || section == Pins || Math.Abs(d.Y) > Math.Abs(d.X) ||
-                unchecked(Environment.TickCount - pressTime) > 240 || Pages == 1)) { Drag(p); return; }
-            if (!panning)
-            {
-                panning = true; chosen = null; Mark();
-                page = Math.Max(0, Math.Min(Pages - 1, (int)Math.Round(dragFrom / layout.Width)));
-            }
-            double x = dragFrom - d.X * unit, max = (Pages - 1) * (double)layout.Width;
-            if (x < 0) x *= .35; else if (x > max) x = max + (x - max) * .35;
-            if (stage != null) stage.DragTo(x);
-            int tick = Environment.TickCount;
-            trail.Enqueue(new KeyValuePair<int, double>(tick, p.X));
-            while (trail.Count > 1 && unchecked(tick - trail.Peek().Key) > 100) trail.Dequeue();
+            // Dragging an icon always moves/pins it. Grab the surrounding space to pan.
+            if (pressed != null) { Drag(p); return; }
+            if (!panning) { panning = true; Choose(null, false); }
+            ScrollTo(dragFrom - Pixels(d.Y), false);
         }
-        int Swipe(Point p)
-        {
-            double speed = trail.Count < 2 ? 0 : (p.X - trail.Peek().Value) / Math.Max(1, unchecked(Environment.TickCount - trail.Peek().Key));
-            if (Math.Abs(speed) > .4) return speed < 0 ? 1 : -1;
-            double dx = p.X - pressAt.X;
-            return Math.Abs(dx) > width * .3 ? -Math.Sign(dx) : 0;
-        }
-        void CancelGesture()
-        {
-            bool snap = down && (panning || heldPage);
-            Release(false);
-            if (snap) Turn(page);
-        }
+        void CancelGesture() { Release(false); }
         void Drag(Point p)
         {
             pointer = p;
@@ -352,7 +262,7 @@ namespace MacShell
             {
                 if ((p - pressAt).Length < 6) return;
                 dragging = true;
-                var src = pressed.App != null ? IconOf(pressed.App) : displayed[Index(pressed)].Big;
+                var src = pressed.App != null ? IconOf(pressed.App) : displayed[DrawIndex(pressed)].Big;
                 ghost = Picture(Pic); ghost.Source = src; ghost.Opacity = .85; layer.Children.Add(ghost);
                 if (pressed.View != null) pressed.View.Opacity = .35;
                 Mark();
@@ -366,9 +276,8 @@ namespace MacShell
         Rect Place(Cell c)
         {
             if (c.View != null) return Place(c.View);
-            int i = Index(c); var r = layout.CellAt(i % layout.PerPage);
-            return new Rect((r.X + layout.Grid.X + layout.Width * (i / layout.PerPage) - Position) / unit,
-                (r.Y + layout.Grid.Y) / unit, r.Width / unit, r.Height / unit);
+            var r = layout.CellAt(c.Column);
+            return new Rect((r.X + layout.Grid.X) / unit, (layout.Grid.Y + rowTops[c.Row] + r.Y - scroll) / unit, r.Width / unit, r.Height / unit);
         }
         void TargetBox(Rect r)
         {
@@ -380,16 +289,21 @@ namespace MacShell
             if (p.Y < 0 || p.Y > height || p.X < 0 || p.X > width || StartPins.List == null) return;
             IEnumerable<Cell> options;
             if (open != null) { if (!Place(card).Contains(p)) return; options = inner; }
-            else if (section != Pins)
-            {
-                var target = Place(tab[Pins]);
-                if (target.Contains(p) && pressed.App != null && !Pinned(pressed.App.Id)) { first = true; TargetBox(target); }
-                return;
-            }
             else
             {
-                if (p.Y * unit < layout.Grid.Y - 8 * unit || p.Y * unit > layout.DotsY) return;
-                options = cells.Skip(page * layout.PerPage).Take(layout.PerPage);
+                var pins = groups[Pins]; double y = p.Y * unit - layout.Grid.Y;
+                if (y < 0 || y >= layout.Grid.Height || y + scroll >= pins.Bottom ||
+                    p.X * unit < layout.Grid.X || p.X * unit >= layout.Grid.X + layout.Grid.Width) return;
+                if (y + scroll < headerHeight || pins.Count == 0)
+                {
+                    if (pressed.App != null && !Pinned(pressed.App.Id))
+                    {
+                        first = true;
+                        TargetBox(new Rect(layout.Grid.X / unit, layout.Grid.Y / unit, viewport.Width, (Math.Min(layout.Grid.Height, pins.Count == 0 ? pins.Bottom : headerHeight) - scroll) / unit));
+                    }
+                    return;
+                }
+                options = cells.Take(pins.Count).Where(c => rowTops[c.Row] + layout.CellH > scroll && rowTops[c.Row] < scroll + layout.Grid.Height);
             }
             var near = options.OrderBy(c =>
             {
@@ -398,6 +312,8 @@ namespace MacShell
             }).FirstOrDefault();
             if (near == null || near == pressed) return;
             var b = Place(near);
+            if (open == null) b.Intersect(new Rect(layout.Grid.X / unit, layout.Grid.Y / unit, viewport.Width, viewport.Height));
+            if (b.IsEmpty || b.Height < 10) return;
             if (open == null && pressed.App != null && (near.App == null || near.App.Id != pressed.App.Id) &&
                 Math.Abs(p.X - (b.X + b.Width / 2)) < b.Width * .29 && Math.Abs(p.Y - (b.Y + b.Height * .4)) < b.Height * .36)
             { into = near; TargetBox(b); return; }
@@ -407,12 +323,13 @@ namespace MacShell
         }
         void Edge()
         {
-            if (open != null || section != Pins) return;
-            int d = pointer.X < 36 ? -1 : pointer.X > width - 36 ? 1 : 0;
+            if (open != null) return;
+            double y = pointer.Y * unit - layout.Grid.Y;
+            int d = y < 28 * unit ? -1 : y > layout.Grid.Height - 28 * unit ? 1 : 0;
             int now = Environment.TickCount;
             if (d != edgeDirection) { edgeSince = now; edgeDirection = d; }
-            if (d != 0 && unchecked(now - edgeSince) > 480)
-            { edgeSince = now; Turn(page + d, false); Aim(pointer); }
+            if (d == 0 || unchecked(now - edgeSince) < 220 || (d > 0 && scroll + layout.Grid.Height >= groups[Pins].Bottom)) return;
+            ScrollTo(scroll + d * Math.Max(1, layout.CellH / 3), false); Aim(pointer);
         }
         void Release(bool commit)
         {
@@ -434,7 +351,7 @@ namespace MacShell
             Move(c.App != null ? c.App.Id : null, c.Pin, i == null ? null : i.Pin, b == null ? null : b.Pin,
                 b == null || b.App == null ? null : b.App.Id, after, outside);
             StartPins.Save(); Fill();
-            if (f) { Browse(Pins); Turn(Pages - 1, false); }
+            if (f) RevealPin(c.App.Id);
         }
     }
 }

@@ -311,6 +311,7 @@ namespace MacShell
             public AppEntry App;
             public StartPin Pin;
             public string Where;
+            public int Index, Row, Column;
             public Border View;
             public FrameworkElement Art;
             public string Name { get { return App != null ? App.Name : Pin.Folder; } }
@@ -370,7 +371,7 @@ namespace MacShell
         void Rename()
         {
             if (open == null || title == null) return; string s = title.Text.Trim(); if (s.Length == 0 || s == open.Folder) return; open.Folder = s; StartPins.Save();
-            if (section == Pins && !disposed) RefreshGrid(false);
+            if (!disposed) RefreshGrid(true);
         }
         void Shut()
         {
@@ -412,7 +413,7 @@ namespace MacShell
                 if (a.IsFile) m.Add(new DockMenu.Entry("Запустить от имени администратора", delegate { AppIndex.Do(a.Name, delegate { Native.Open(a.Target, a.Args, Path.GetDirectoryName(a.Target), "runas"); }); Close(false); }));
                 m.Add(null);
                 if (c.Where == "folder") m.Add(new DockMenu.Entry("Убрать из папки", delegate { Move(a.Id, c.Pin, null, null, null, false, true); StartPins.Save(); Fill(); }));
-                if (StartPins.List != null) m.Add(Pinned(a.Id) ? new DockMenu.Entry("Открепить", delegate { foreach (var p in StartPins.List.ToList()) if (p.IsFolder) p.Items.Remove(a.Id); else if (p.Id == a.Id) StartPins.List.Remove(p); Tidy(); StartPins.Save(); Fill(); }) : new DockMenu.Entry("Закрепить", delegate { StartPins.List.Add(new StartPin { Id = a.Id }); StartPins.Save(); Fill(); }));
+                if (StartPins.List != null) m.Add(Pinned(a.Id) ? new DockMenu.Entry("Открепить", delegate { foreach (var p in StartPins.List.ToList()) if (p.IsFolder) p.Items.Remove(a.Id); else if (p.Id == a.Id) StartPins.List.Remove(p); Tidy(); StartPins.Save(); Fill(); }) : new DockMenu.Entry("Закрепить", delegate { StartPins.List.Add(new StartPin { Id = a.Id }); StartPins.Save(); Fill(); RevealPin(a.Id); }));
                 if (a.IsFile) m.Add(new DockMenu.Entry("Показать в Проводнике", delegate { AppIndex.Reveal(a.Target); Close(false); }));
                 m.Add(new DockMenu.Entry("Удалить программу…", delegate { Go("Параметры", "ms-settings:appsfeatures"); }));
             }

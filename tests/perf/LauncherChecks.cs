@@ -63,9 +63,9 @@ namespace MacShell
                         var area = b; area.Top += (int)(30 * scale); area.Bottom -= (int)(90 * scale);
                         var mon = new MonitorInfo { Scale = scale, Bounds = b, Work = area };
                         var l = StartWindow.Arrange(mon, full, (int)(84 * scale));
-                        Check(l.Search.Y >= 0 && l.Search.Y + l.Search.Height < l.Tabs.Y &&
-                            l.Tabs.Y + l.Tabs.Height <= l.Grid.Y && l.Grid.Y + l.Grid.Height < l.DotsY &&
-                            l.DotsY < l.Footer.Y && l.Footer.Y + l.Footer.Height <= l.Height, "launcher vertical order " + size + " " + scale);
+                        Check(l.Search.Y >= 0 && l.Search.Y + l.Search.Height < l.Grid.Y && l.Grid.Height > 0 &&
+                            l.Grid.Y + l.Grid.Height < l.Footer.Y && l.Footer.Y + l.Footer.Height <= l.Height, "launcher vertical order " + size + " " + scale);
+                        Check(l.Continuous && l.SurfaceHeight == l.CellH && l.PerPage == l.Cols && l.CellH * l.Rows >= l.Grid.Height, "row cache geometry");
                         Check(l.Compact != full && l.Grid.X >= 0 && l.Grid.Width + l.Grid.X <= l.Width && l.Icon > 0 && l.PerPage >= 2, "launcher overflow");
                         if (full) Check(l.Monitor.Bounds.Equals(b), "full screen offset");
                         else Check(l.Monitor.Bounds.Bottom <= mon.Inner.Bottom && l.Monitor.Bounds.Top >= mon.Inner.Top &&
@@ -73,8 +73,7 @@ namespace MacShell
                         for (int slot = 0; slot < l.PerPage; slot++)
                         {
                             var r = l.IconAt(slot);
-                            var mid = new Point(l.Grid.X + r.X + r.Width / 2, l.Grid.Y + r.Y + r.Height / 2);
-                            Check(l.Hit(mid, l.Width, 2 * l.PerPage) == slot + l.PerPage, "launcher page hit");
+                            Check(r.Y >= 0 && r.Bottom < l.CellH && l.CellAt(slot).Contains(new Point(r.X + r.Width / 2, r.Y + r.Height / 2)), "row hit target");
                         }
                     }
         }
@@ -155,9 +154,9 @@ namespace MacShell
                 var basic = new[] { "Проводник", "Калькулятор", "Блокнот", "Календарь", "Google Chrome", "Telegram", "Discord" };
                 for (int i = 0; i < basic.Length; i++) { apps[i].Name = basic[i]; AppText.Prepare(apps[i]); }
                 if (pictures) SampleIcons(apps);
-                AppIndex.All = apps; AppIndex.Loaded = true;
+                AppIndex.All = apps.OrderBy(a => a.Name, StringComparer.CurrentCultureIgnoreCase).ToList(); AppIndex.Loaded = true;
                 StartPins.List = new List<StartPin> { new StartPin { Folder = "Работа", Items = new List<string> { "0", "1", "2", "3" } } };
-                StartPins.List.AddRange(apps.Skip(4).Take(14).Select(a => new StartPin { Id = a.Id }));
+                StartPins.List.AddRange(apps.Skip(4).Take(22).Select(a => new StartPin { Id = a.Id }));
                 foreach (bool full in new[] { false, true })
                 foreach (var tone in new[] { "dark", "light" })
                 {
@@ -165,13 +164,65 @@ namespace MacShell
                     using (var w = new StartWindow(full, true, gpu))
                         w.CheckWindow(gpu, Check, Pump, (v, s) => Snapshot(v, s + "-" + tone));
                 }
+                AppIndex.All = SampleApps(); Theme.Set("dark");
+                using (var w = new StartWindow(true, true, gpu)) w.CheckLargeCatalogue(gpu, Check, Pump);
             }
             finally { AppIndex.All = previous; AppIndex.Loaded = ready; StartPins.List = saved; Theme.Set("dark"); }
         }
     }
 
+    partial class PadStage
+    {
+        internal bool VisibleRowsReady()
+        {
+            return resident <= SurfaceLimit && pages.Count(p => p.Pic != null) == resident &&
+                pages.Skip(firstVisible).Take(lastVisible - firstVisible + 1).All(p => p.Drawn && p.Pic != null);
+        }
+    }
     partial class StartWindow
     {
+        internal void CheckLargeCatalogue(bool gpu, Action<bool, string> check, Action<int> pump)
+        {
+            var b = new RECT { Left = -24000, Right = -21440, Top = -22000, Bottom = -20560 };
+            var area = b; area.Top += 40; area.Bottom -= 120;
+            OpenOn(new MonitorInfo { Bounds = b, Work = area, Scale = 1.25 }); pump(260);
+            check((stage != null) == gpu && rowTops.Count > 50, "large mixed-DPI catalogue");
+            Browse(Pins, true); check(expandedPins, "keyboard access to all pins");
+            Browse(Frequent, true); check(!groups[Frequent].More || expandedUsed, "keyboard access to frequent");
+            ScrollTo(0, false);
+            int visits = 0; var total = Stopwatch.StartNew();
+            foreach (int direction in new[] { 1, -1, 1 })
+            {
+                for (int at = 0; at < Limit; at += layout.CellH / 2)
+                {
+                    ScrollTo(direction == 1 ? at : Limit - at, false);
+                    check(gpu ? stage != null && stage.VisibleRowsReady() : rasters.Count <= layout.Rows + 3, "evicted a visible row");
+                    int row = FirstRow(scroll);
+                    if (rowTops[row] < scroll) row++;
+                    var expected = cells[rowFirst[row]];
+                    var r = Place(expected);
+                    check(At(new Point(r.X + r.Width / 2, r.Y + r.Height / 2)) == expected, "hit after cache eviction");
+                    visits++;
+                }
+            }
+            Console.WriteLine("Large catalogue, {0} apps, {1} scroll positions with eviction in {2:0.0} ms", shown.Count, visits, total.Elapsed.TotalMilliseconds);
+            var item = cells[rowFirst[FirstRow(scroll)]]; var rect = Place(item);
+            Old = true; Again();
+            check(cells[item.Index] == item && rect == Place(item), "icon batch rebuilt the list");
+            usedList = new List<AppEntry>(); Old = true; Again();
+            check(Math.Abs(Place(Equivalent(item)).Y - rect.Y) < 1, "loading frequent displaced apps");
+            var saved = AppIndex.All;
+            try
+            {
+                AppIndex.All = new List<AppEntry>(); Again();
+                check(rowTops.Count == 0 && cells.Count == 0 && scroll == 0 && !bar.IsVisible, "empty catalogue");
+                check(At(new Point(width / 2, height / 2)) == null, "empty click");
+                check((stage != null) == gpu, "lost compositor with empty catalogue");
+            }
+            finally { AppIndex.All = saved; }
+            Again(); check(groups[All].Count == saved.Count && scroll == 0, "recover from empty index");
+            Wheel(120); Close(false); check(!scrolling.IsRunning, "scroll timer survived close");
+        }
         internal void CheckWindow(bool gpu, Action<bool, string> check, Action<int> pump, Action<FrameworkElement,string> snapshot)
         {
             var b = new RECT { Left = -24000, Right = -22400, Top = -22000, Bottom = -21000 };
@@ -182,27 +233,67 @@ namespace MacShell
             OpenOn(m); pump(300);
             check(IsOpen && !hidden && panel.Opacity == 1 && (stage != null) == gpu, "reveal " + pre);
             check(panel.ActualHeight > 0 && Math.Abs(panel.ActualWidth - width) < 2, "input layer layout");
-            check(tabs.IsVisible && plane.IsVisible && !results.IsVisible, "empty search");
+            check(plane.IsVisible && viewport.IsVisible && !results.IsVisible && bar.IsVisible, "empty search");
+            check(scroll == 0 && cells[0].Where == "pin" && cells[0].App == null && displayed[0].Big != null, "pins first");
+            check(groups[Pins].Count == 2 * layout.Cols && groups[Pins].Total == 23 && groups[Pins].More, "pinned preview");
+            check(groups[Frequent].Total == 9 && groups[Frequent].Count == Math.Min(9, layout.Cols), "frequent preview");
+            check(cells[groups[Frequent].First].Where == "used" && cells[groups[All].First].Where == "all" &&
+                groups[All].First + groups[All].Count == cells.Count && groups[All].Count == 74, "one ordered catalogue");
+            check(groups[All].Top + headerHeight + layout.CellH < layout.Grid.Height, "all sections visible initially");
             check(At(new Point(Place(cells[1]).X + 30, Place(cells[1]).Y + 15)) == cells[1], "click on app");
+            check(At(new Point(width / 2, layout.Grid.Y / unit + 5)) == null, "heading is not a tile");
             if (!gpu) snapshot(panel, pre);
-            Console.WriteLine("{0} {1}x{2}, {3}x{4}, open {5:0.0}ms, GPU {6}", pre, layout.Width, layout.Height, layout.Cols, layout.Rows, LastOpen, gpu);
-            Turn(1, false); check(Position == layout.Width, "next page");
-            Browse(Pins); pump(190); check(page == 0 && cells.Count == 15 && cells[0].App == null && displayed[0].Big != null, "pins");
+            Console.WriteLine("{0} {1}x{2}, {3} columns, {4} rows, open {5:0.0}ms, GPU {6}", pre, layout.Width, layout.Height, layout.Cols, rowTops.Count, LastOpen, gpu);
+            ToggleGroup(Pins); pump(80);
+            check(expandedPins && groups[Pins].Count == 23 && scroll == 0, "expand pinned section");
+            var lastPin = cells[22];
+            check(Step(lastPin, 0, 1).Where == "used" && Step(cells[groups[Frequent].First + groups[Frequent].Count - 1], 0, -1) == lastPin, "cross short row by keyboard");
+            var end = Place(lastPin);
+            check(At(new Point(end.X + end.Width / 2, end.Y + end.Height / 2)) == lastPin &&
+                At(new Point(end.Right + layout.CellW / unit / 2, end.Y + end.Height / 2)) == null, "empty slot hit");
             if (!gpu) snapshot(panel, pre + "-pins");
+            ToggleGroup(Pins);
+            if (groups[Frequent].More)
+            {
+                ToggleGroup(Frequent); check(groups[Frequent].Count == 9, "expand frequent"); ToggleGroup(Frequent);
+            }
             Run(cells[0]); pump(210); check(inner.Count == 4 && cover.IsVisible, "folder");
             if (!gpu) snapshot(panel, pre + "-folder");
-            var folderView = Reopen();
-            Shut(); Browse(Frequent); check(cells.Count == 9, "frequent"); Browse(All);
-            check(page == 1 && Position == layout.Width, "page memory");
+            var folderView = Reopen(); Shut();
+            pressed = cells.First(c => c.Where == "all" && !Pinned(c.App.Id));
+            var target = Place(cells[1]); Aim(new Point(target.X + target.Width / 2, target.Y + target.Height * .4));
+            check(into == cells[1], "drag to pinned tile");
+            Aim(new Point(width / 2, layout.Grid.Y / unit + 10)); check(first, "drop onto pinned heading");
+            Aim(new Point(width / 2, (layout.Grid.Y + groups[Frequent].Top + headerHeight + 15) / unit));
+            check(!first && into == null && beside == null, "no drag targets in frequent"); pressed = null;
+            Wheel(60); Wheel(60); pump(220);
+            check(scroll == layout.CellH, "trackpad deltas accumulate");
+            Browse(All); pump(210); check(scroll == Math.Min(groups[All].Top, Limit), "jump to apps");
+            int prior = scroll;
+            var allView = Reopen();
             Type("кальк"); pump(40);
-            check(filtered && !plane.IsVisible && !tabs.IsVisible && results.IsVisible && hits.Any(h => h.Key == "a:1"), "catalog search");
+            check(filtered && !plane.IsVisible && results.IsVisible && hits.Any(h => h.Key == "a:1"), "catalog search");
             if (!gpu) snapshot(panel, pre + "-search");
             var searchView = Reopen();
             Type("2+3"); pump(40); check(hits.Any(h => h.Key == "="), "calculator");
-            Type(""); pump(30); check(!filtered && page == 1 && plane.IsVisible, "clear search");
-            Turn(0, false);
+            Type(""); pump(30); check(!filtered && scroll == prior && plane.IsVisible, "clear search preserves scroll");
+            FocusCell(cells.Last()); pump(210);
+            var last = Place(cells.Last());
+            check(scroll == Limit && At(new Point(last.X + 25, last.Y + 24)) == cells.Last(), "last item reachable");
+            check(At(new Point(last.X + 25, layout.Footer.Y / unit)) == null, "footer never launches hidden app");
+            var totalScroll = Stopwatch.StartNew();
+            for (int i = 0; i < 2; i++)
+            {
+                for (int y = 0; y <= Limit; y += 11) ScrollTo(y, false);
+                for (int y = Limit; y >= 0; y -= 11) ScrollTo(y, false);
+            }
+            check(gpu ? stage != null && rasters.Count == 0 : rasters.Count <= layout.Rows + 3, "bounded row rendering");
+            Console.WriteLine("catalogue scroll, 4 passes {0:0.0} ms, {1} cached rows at most", totalScroll.Elapsed.TotalMilliseconds,
+                gpu ? stage.SurfaceLimit : layout.Rows + 3);
+            ScrollTo(Limit, false); Old = true; Again(); check(scroll == Limit, "index refresh keeps bottom");
+            ToggleGroup(Pins);
             Close(true); OpenOn(m); pump(285);
-            check(IsOpen && !closing && !hidden && !filtered && (stage != null) == gpu, "fast reopen");
+            check(IsOpen && !closing && !hidden && !filtered && !expandedPins && scroll == 0 && (stage != null) == gpu, "fast reopen");
             if (gpu) check(stage.Handles.All(Native.IsWindowVisible), "missing layer");
             Close(false); pump(50);
             check(!IsOpen && !win.IsVisible && (stage == null || !stage.Handles.Any(Native.IsWindowVisible)), "close");
@@ -211,9 +302,16 @@ namespace MacShell
                 resized.OpenOn(m); searchView(resized); pump(250);
                 check(resized.filtered && resized.box.Text == "кальк" && resized.Hits.Any(h => h.Key == "a:1"), "switch during search");
                 resized.Close(false); resized.OpenOn(m); folderView(resized); pump(250);
-                check(resized.section == Pins && resized.open != null && resized.inner.Count == 4 && resized.cover.IsVisible, "switch in a folder");
+                check(resized.scroll == 0 && resized.open != null && resized.inner.Count == 4 && resized.cover.IsVisible, "switch in a folder");
+                resized.Close(false); resized.OpenOn(m); allView(resized); pump(260);
+                check(Math.Abs(resized.scroll - resized.groups[All].Top) < resized.layout.CellH, "switch in all programs");
                 resized.Close(false);
             }
+            var pins = StartPins.List; var old = usedList;
+            StartPins.List = new List<StartPin>(); usedList = new List<AppEntry>();
+            RefreshGrid(false); check(groups[Pins].Count == 0 && groups[Frequent].Count == 0 && cells[0].Where == "all", "empty sections");
+            if (!gpu) { pump(60); snapshot(panel, pre + "-empty"); }
+            StartPins.List = pins; usedList = old; RefreshGrid(false);
             if (stage != null) stage.Cool();
             OpenOn(m); pump(260);
             check(plane.IsVisible && (stage != null) == gpu && !filtered && open == null, "reopen after memory release");
