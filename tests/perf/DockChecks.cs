@@ -29,6 +29,9 @@ namespace MacShell
                     TextElementFontForTiles(root);
                     Action draw = () => { Layout(root, 684, 381); Layout(root, 684, 381); };
                     win.Show(6); draw();
+                    var mark = SettingsWindow.AppPicture();
+                    Check(Children<Image>(root).Any(i => i.Width == 36 && i.Source == mark), "missing settings logo");
+                    Check(Children<Image>((Panel)Get(win, "page")).Any(i => i.Source == mark), "missing Dock logo in widget placement");
                     win.Sync("dock on\nspotify on\ndiscord on\ntelegram on\ngames on\n"); draw();
                     Snapshot(root, "widget-options-compact");
                     Action<string> click = label => { Press(root, label); draw(); };

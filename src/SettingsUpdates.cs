@@ -30,8 +30,7 @@ namespace MacShell
         ColumnDefinition done, remaining;
         bool preparingRestart, updatesClosed, readingUpdate;
         DateTime updatePoll, observedUpdate, observedDownload, observedFailure;
-        ImageSource appImage;
-        internal static ImageSource AppPicture() { return TrayPicture(Startup.Exe); }
+        internal static ImageSource AppPicture() { return AppMark.Source; }
 
         internal void ShowUpdates()
         {
@@ -85,8 +84,9 @@ namespace MacShell
                 "Установлена последняя версия" : "MacShell " + installed;
             var general = new StackPanel { Margin = new Thickness(14, 14, 14, 14) };
             var line = new DockPanel();
-            if (appImage == null) appImage = AppPicture();
-            line.Children.Add(new Image { Source = appImage, Width = 44, Height = 44, Margin = new Thickness(0, 0, 12, 0) });
+            var mark = AppMark.Image(44);
+            mark.Margin = new Thickness(0, 0, 12, 0);
+            line.Children.Add(mark);
             string caption = item != null ? "Установлена " + installed + "   ·   " + (item.Bytes / (1024.0 * 1024)).ToString("0.0") + " МБ"
                 : update.Checked == default(DateTime) ? "Стабильные выпуски с GitHub" :
                 "Версия " + installed + "   ·   " + update.Checked.ToLocalTime().ToString("dd.MM.yyyy  HH:mm", CultureInfo.CurrentCulture);

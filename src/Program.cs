@@ -29,7 +29,7 @@ namespace MacShell
             // its dispatcher without managing the real desktop.
             if (Log.Test && (cmd == "--updated" || cmd == "--update-failed")) { Config.Only = ""; Features.KeepTaskbar = true; }
             if (cmd == "--quit") { Leave(); return Taskbar.Lost ? 1 : 0; }
-            if (cmd == "--off") return ShowWindow("Off", "Выключить режим macOS", delegate { return new OffWindow(); });
+            if (cmd == "--off") return ShowWindow("Off", "Выключить MacShell", delegate { return new OffWindow(); });
             if (Startup.Installed && (!given || (cmd == "--autostart" && args.Length == 1)) && !Running() && UpdateInstaller.TryQueued()) return 0;
             if (cmd == "--settings" || cmd == "--updates" || (!given && Running()))
             {

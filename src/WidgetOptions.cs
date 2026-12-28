@@ -28,8 +28,7 @@ namespace MacShell
                 bool dock = id == "dock";
                 var name = dock ? "Dock" : id == "discord" ? "Discord" : id == "telegram" ? "Telegram" : id == "spotify" ? "Spotify" : "Яндекс";
                 var p = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-                FrameworkElement icon = dock ? (FrameworkElement)new MacText { Text = "\uE7F4", FontFamily = Theme.Icons, FontSize = 22,
-                    Foreground = Theme.AccentText, Height = 26 } : id == "telegram" ? WidgetArt.Telegram(26) :
+                FrameworkElement icon = dock ? (FrameworkElement)AppMark.Image(26) : id == "telegram" ? WidgetArt.Telegram(26) :
                     id == "discord" ? WidgetArt.Discord(26) : id == "spotify" ? WidgetArt.Spotify(26) : WidgetArt.Yandex(26);
                 icon.HorizontalAlignment = HorizontalAlignment.Center; p.Children.Add(icon);
                 var label = Label(name, 11.5, dock ? Theme.AccentText : Theme.Text, FontWeights.SemiBold);

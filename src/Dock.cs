@@ -1063,7 +1063,7 @@ namespace MacShell
                 if (i.Kind == Kind.Start && launchpad) m.Add(new DockMenu.Entry("Пуск Windows", StartModule.Windows_));
                 if (Taskbar.Managed) m.Add(new DockMenu.Entry(Taskbar.Peeking ? "Скрыть панель Windows" : "Показать панель Windows", Taskbar.TogglePeek)); // the only way to the tray without the top bar
                 m.Add(new DockMenu.Entry("Настройки MacShell…", delegate { Program.Open("--settings"); }));
-                m.Add(new DockMenu.Entry("Выключить режим macOS…", delegate { Program.Open("--off"); }));
+                m.Add(new DockMenu.Entry("Выключить MacShell…", delegate { Program.Open("--off"); }));
             }
             else if (i.Kind == Kind.Bin)
             {
@@ -1633,20 +1633,7 @@ namespace MacShell
         }
         public static BitmapSource[] Launchpad(int rest, int big)
         {
-            var colors = new[] { 0xFF5F57, 0xFF9F0A, 0xFFD60A, 0x30D158, 0x64D2FF, 0x0A84FF, 0x5E5CE6, 0xBF5AF2, 0xFF375F };
-            Func<int, BitmapSource> make = delegate (int size)
-            {
-                var v = new DrawingVisual(); double u = size / 100.0;
-                using (var dc = v.RenderOpen())
-                {
-                    dc.PushTransform(new ScaleTransform(u, u));
-                    dc.DrawRoundedRectangle(new LinearGradientBrush(Color.FromRgb(0xF2, 0xF2, 0xF7), Color.FromRgb(0xC7, 0xC7, 0xCF), 90), null, new Rect(3.5, 3.5, 93, 93), 21, 21);
-                    for (int i = 0; i < 9; i++)
-                        dc.DrawRoundedRectangle(Theme.Frozen(255, (byte)(colors[i] >> 16), (byte)(colors[i] >> 8), (byte)colors[i]), null, new Rect(20 + i % 3 * 22, 20 + i / 3 * 22, 16, 16), 4.5, 4.5);
-                }
-                return Render(v, size);
-            };
-            return new[] { make(rest), make(big) };
+            return new[] { Resize(AppMark.Source, rest, rest), Resize(AppMark.Source, big, big) };
         }
     }
 

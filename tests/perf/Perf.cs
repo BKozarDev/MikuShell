@@ -38,6 +38,8 @@ namespace MacShell
                 if (args.Contains("compositor")) { Compositor(); Console.WriteLine("PASS"); return 0; }
                 if (args.Contains("typing")) { Typing(); Console.WriteLine("PASS"); return 0; }
 #if CURRENT
+                if (args.Contains("centre")) { CentreChecks(); Console.WriteLine("PASS"); return 0; }
+                if (args.Contains("brand")) { BrandChecks(); Console.WriteLine("PASS"); return 0; }
                 if (args.Contains("update-live") || args.Contains("update-download")) { UpdateLive(args.Contains("update-download")); Console.WriteLine("PASS"); return 0; }
                 if (args.Contains("update-package")) { UpdatePackage(args[1]); Console.WriteLine("PASS"); return 0; }
                 if (args.Contains("feedback")) { FeedbackChecks(); Console.WriteLine("PASS"); return 0; }
@@ -67,7 +69,7 @@ namespace MacShell
                 LauncherGeometry();
                 MonitorChecks(); PowerChecks(); DesktopChecks(); DockChecks();
                 if (args.Contains("spotify")) { SpotifyChecks(); Console.WriteLine("PASS"); return 0; }
-                if (pictures || quick) { SpotifyChecks(); ShelfChecks(); }
+                if (pictures || quick) { SpotifyChecks(); ShelfChecks(); BrandChecks(); CentreChecks(); }
                 if (args.Contains("power")) { LivePower(); Console.WriteLine("PASS"); return 0; }
                 if (args.Contains("avatar")) { PublicAvatar(); Console.WriteLine("PASS"); return 0; }
                 if (args.Contains("docks")) { Console.WriteLine("PASS"); return 0; }

@@ -20,7 +20,7 @@ using System.Windows.Threading;
 [assembly: AssemblyTitle("Настройки MacShell")] // the name that the Dock and the top bar show for the settings window
 [assembly: AssemblyProduct("MacShell")]
 [assembly: AssemblyCopyright("Copyright (c) 2026 fallenqwe (https://github.com/fallenqwe/MacShell)")]
-[assembly: AssemblyVersion("1.8.0.0")] // also in CHANGELOG.md
+[assembly: AssemblyVersion("1.9.0.0")] // also in CHANGELOG.md
 
 namespace MacShell
 {
@@ -59,16 +59,16 @@ namespace MacShell
                 R("widgetsAll", "Виджеты на всех мониторах", "Чаты и плееры есть у каждого Dock. Окно открывается там, где вы нажали.", "Чаты и плееры остаются на основном экране."),
                 R("hide", "Скрывать Dock", "Для показа подведите указатель к нижнему краю экрана.", "Dock виден всегда."),
                 R("mini", "Сворачивание в значок", "Окно улетает в значок своей программы и вылетает из него.", "Обычная анимация Windows."),
-                R("wins", "Окна как на Mac", "Щелчок в Dock показывает все окна программы. Подсказки макетов Windows скрыты.", "Щелчок в Dock и подсказки как в Windows."),
+                R("wins", "Все окна программы по щелчку", "Щелчок в Dock показывает все окна программы. Подсказки макетов Windows скрыты.", "Щелчок в Dock и подсказки как в Windows."),
                 R("gaps", "Отступы у окон", "Развёрнутое окно не касается краёв экрана, полосы и Dock.", "Развёрнутое окно занимает всё место, как в Windows."),
-                R("icons", "Значки в стиле Mac", "Все значки одной формы, со скруглёнными углами.", "Обычные значки программ.")); sections[0].Extra = SizeRow;
+                R("icons", "Скруглённые значки", "Все значки одной формы, со скруглёнными углами.", "Обычные значки программ.")); sections[0].Extra = SizeRow;
             Add("Верхняя полоса", "\uE75B", 0x5E5CE6, R("bar", "Верхняя полоса", "Меню, часы, звук и сеть вверху каждого монитора.", "Полосы нет, место отдано окнам."),
                 R("barOnWin", "Показывать по Win", "Поверх игры или видео полоса появляется вместе с Launchpad. Можно открыть несколько меню подряд.", "В полноэкранных приложениях полоса останется скрытой."),
                 R("batteries", "Заряд устройств", "Проценты рядом с наушниками, мышью и другими устройствами. Нажмите на них, чтобы увидеть весь список.", "Опрос устройств отключён."),
                 R("tray", "Значки программ", "Значки из правого угла панели Windows видны в полосе. Остальные за стрелкой.", "Значков нет, стрелка на время показывает панель Windows."),
                 R("spot", "Поиск", "Лупа в полосе: программы, файлы, параметры и калькулятор.", "Лупы нет. Поиск Windows по Win+S работает всегда."),
-                R("cc", "Пункт управления", "Сеть, звук, яркость и музыка в одной панели.", "Кнопка открывает панель Windows."),
-                R("notes", "Уведомления как на Mac", "Всплывают справа сверху в виде баннеров Mac, часы открывают центр уведомлений.", "Всплывают справа снизу, часы открывают панель Windows.")); sections[1].Extra = BarRow;
+                R("cc", "Пункт управления", "Сеть, звук, яркость, музыка и подключение дисплеев. Ещё больше команд в «Других действиях».", "Кнопка открывает панель Windows."),
+                R("notes", "Уведомления MacShell", "Баннеры появляются справа сверху. Часы открывают центр уведомлений.", "Всплывают справа снизу, часы открывают панель Windows.")); sections[1].Extra = BarRow;
             Add("Программы и окна", "\uECA5", 0xFF9F0A, R("start", "Launchpad", "Win и первая кнопка Dock открывают одно меню. Ctrl+Esc открывает «Пуск» Windows.", "Win и первая кнопка Dock открывают «Пуск» Windows."),
                 R("startFull", "На весь экран", "Сетка на весь экран. F11 меняет размер открытого меню.", "Компактное окно над Dock. F11 развернёт его на весь экран."),
                 R("winDock", "В игре только Dock", "Поверх полноэкранной программы Win показывает один Dock, игра остаётся на переднем плане.", "Поверх игры Win открывает Launchpad."),
@@ -76,13 +76,13 @@ namespace MacShell
                 R("record", "Запись монитора", "Win+Shift+Z запускает и останавливает «Ножницы». Записывается системный звук без микрофона.", "Win+Shift+Z свободно для других программ."),
                 R("captureWindow", "По активному окну", "Для снимков и видео выбирать экран с активным окном.", "Сейчас выбирается монитор под указателем мыши."),
                 R("mission", "Все окна", "Обзор открытых окон, как Mission Control.", "Кнопки нет, по Win+Tab открывается обзор Windows."),
-                R("switch", "Alt+Tab и Win+Tab как на Mac", "Alt+Tab показывает значки окон. Win+Tab открывает «Все окна».", "Работают обычные Alt+Tab и Win+Tab."),
+                R("switch", "Переключение окон по Alt+Tab и Win+Tab", "Alt+Tab показывает значки окон. Win+Tab открывает «Все окна».", "Работают обычные Alt+Tab и Win+Tab."),
                 R("spaces", "Рабочие столы в обзоре", "Полоса столов вверху обзора: переключить, добавить, закрыть, перетащить окно.", "В обзоре только окна. Столы Windows по Win+Tab работают всегда."),
                 R("stage", "Stage Manager", "Одна программа в центре, остальные слева. Значки рабочего стола остаются видимыми.", "Окна лежат друг на друге, как обычно."));
             Add("Активные углы", "\uE746", 0xFF375F, R("hot", "Активные углы", "Мышь в углу экрана запускает действие.", "Углы ничего не делают.")); sections[3].Extra = CornersRow;
             Add("Оформление", "\uE790", 0xBF5AF2); sections[4].Extra = ThemeRow;
             Add("Проводник и курсоры", "\uE8B7", 0x30D158, R("look", "Быстрый просмотр по пробелу", "Пробел показывает выбранный в Проводнике файл.", "Пробел работает как обычно."),
-                R("cursors", "Курсоры Mac", "Чёрная стрелка и другие указатели macOS.", "Прежние курсоры."));
+                R("cursors", "Курсоры MacShell", "Чёрная стрелка и другие указатели из комплекта MacShell.", "Прежние курсоры."));
             Add("Виджеты", "\uE74C", 0x1DB954,
                 R("games", "Игровая библиотека", "Игры из лаунчеров и папок в одном окне. Откройте значок геймпада в Dock.", "Игровая библиотека скрыта."),
                 R("gameIcons", "Квадратные иконки игр", "Крупные значки в квадратной сетке. Вид также можно сменить в самой библиотеке.", "Игры показаны на вертикальных обложках."),
@@ -92,7 +92,7 @@ namespace MacShell
                 R("yandex", "Яндекс Музыка", "Обложка открывает Яндекс Музыку. Повтор и перемешивание доступны, если плеер разрешает управление через Windows.", "Островка нет."),
                 R("telegram", "Telegram", "Число непрочитанных видно на значке. Нажмите, чтобы открыть чаты или запустить Telegram.", "Островка нет."),
                 R("discord", "Discord", "Вне звонка виден только значок. В канале доступны микрофон, звук и показ экрана. Для показа Discord запросит разрешение.", "Островка нет.")); sections[6].Extra = CountRow; sections[6].More = DiscordRow;
-            Add("Запуск", "\uE7E8", 0x8E8E93, R("auto", "Запускать вместе с Windows", "Режим macOS включается сам при входе.", "MacShell запускается только вручную."));
+            Add("Запуск", "\uE7E8", 0x8E8E93, R("auto", "Запускать вместе с Windows", "MacShell запускается при входе в систему.", "MacShell запускается только вручную."));
             Add("Обновления", "\uE895", 0x007AFF);
             Add("Обратная связь", "\uE8F2", 0x00A394);
 
@@ -134,7 +134,7 @@ namespace MacShell
         {
             side.Children.Clear();
             var heading = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(7, 2, 0, 15) };
-            heading.Children.Add(new Image { Width = 36, Height = 36, Source = TrayPicture(Startup.Exe) });
+            heading.Children.Add(AppMark.Image(36));
             var v = typeof(Program).Assembly.GetName().Version;
             var brand = new StackPanel { Margin = new Thickness(10, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
             brand.Children.Add(Label("MacShell", 16, Theme.Text, FontWeights.SemiBold));
@@ -260,9 +260,9 @@ namespace MacShell
             if (sec.More != null) page.Children.Add(Boxed(sec.More(), 14));
             if (sec.Rows.Any(r => r.Id == "auto"))
             {
-                var p = new StackPanel { Margin = new Thickness(14, 12, 14, 14) }; p.Children.Add(Label("Выключить режим macOS", 13, Theme.Text, FontWeights.SemiBold));
+                var p = new StackPanel { Margin = new Thickness(14, 12, 14, 14) }; p.Children.Add(Label("Выключить MacShell", 13, Theme.Text, FontWeights.SemiBold));
                 var d = Label("Панель задач и прежние курсоры вернутся, MacShell закроется. Переключатели останутся как есть.", 12, Theme.SubText); d.Margin = new Thickness(0, 3, 0, 10); p.Children.Add(d);
-                p.Children.Add(Flat(Label("Выключить…", 13, Theme.Text), Push, new Thickness(14, 5, 14, 5), 6, "Выключить режим macOS", delegate { new OffWindow { Owner = this }.ShowDialog(); }));
+                p.Children.Add(Flat(Label("Выключить…", 13, Theme.Text), Push, new Thickness(14, 5, 14, 5), 6, "Выключить MacShell", delegate { new OffWindow { Owner = this }.ShowDialog(); }));
                 ((FrameworkElement)p.Children[2]).HorizontalAlignment = HorizontalAlignment.Left;
                 page.Children.Add(Boxed(p, 14));
             }
@@ -656,12 +656,12 @@ namespace MacShell
     {
         public OffWindow()
         {
-            Theme.Set(Config.Load().Colours); Title = "Выключить режим macOS"; SizeToContent = SizeToContent.WidthAndHeight; ResizeMode = ResizeMode.NoResize; WindowStartupLocation = WindowStartupLocation.CenterScreen; Background = Theme.Duo(0xFF28282A, 0xFFF5F5F8); Foreground = Theme.Text; FontFamily = Theme.Font; FontSize = 13; UseLayoutRounding = true;
+            Theme.Set(Config.Load().Colours); Title = "Выключить MacShell"; SizeToContent = SizeToContent.WidthAndHeight; ResizeMode = ResizeMode.NoResize; WindowStartupLocation = WindowStartupLocation.CenterScreen; Background = Theme.Duo(0xFF28282A, 0xFFF5F5F8); Foreground = Theme.Text; FontFamily = Theme.Font; FontSize = 13; UseLayoutRounding = true;
             SourceInitialized += delegate { int on = Theme.Light ? 0 : 1; Native.DwmSetWindowAttribute(new WindowInteropHelper(this).Handle, 20, ref on, 4); };
             var p = new StackPanel { Margin = new Thickness(22, 18, 22, 18), Width = 340 };
-            p.Children.Add(new MacText { Text = "Выключить режим macOS?", FontSize = 15, FontWeight = FontWeights.SemiBold });
-            p.Children.Add(new MacText { Text = "Вернутся панель задач и прежние курсоры, MacShell закроется. Включить снова: «Настройки MacShell» в меню «Пуск».", TextWrapping = TextWrapping.Wrap, Foreground = Theme.SubText, Margin = new Thickness(0, 6, 0, 0) });
-            if (Startup.Auto) p.Children.Add(new MacText { Text = "При следующем входе в Windows режим включится снова.", TextWrapping = TextWrapping.Wrap, Foreground = Theme.SubText, Margin = new Thickness(0, 8, 0, 0) });
+            p.Children.Add(new MacText { Text = "Выключить MacShell?", FontSize = 15, FontWeight = FontWeights.SemiBold });
+            p.Children.Add(new MacText { Text = "Вернутся панель задач и прежние курсоры, MacShell закроется. Чтобы снова запустить MacShell, откройте «Настройки MacShell» в Пуске.", TextWrapping = TextWrapping.Wrap, Foreground = Theme.SubText, Margin = new Thickness(0, 6, 0, 0) });
+            if (Startup.Auto) p.Children.Add(new MacText { Text = "При следующем входе в Windows MacShell запустится снова.", TextWrapping = TextWrapping.Wrap, Foreground = Theme.SubText, Margin = new Thickness(0, 8, 0, 0) });
             var auto = new CheckBox { Content = "Больше не включать при входе", Foreground = Theme.Text, IsChecked = false, Margin = new Thickness(0, 12, 0, 0), Visibility = Startup.Auto ? Visibility.Visible : Visibility.Collapsed }; p.Children.Add(auto);
             var row = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 18, 0, 0) };
             var no = new Button { Content = "Отмена", IsCancel = true, Padding = new Thickness(14, 4, 14, 4), Margin = new Thickness(0, 0, 8, 0) }; var yes = new Button { Content = "Выключить", IsDefault = true, Padding = new Thickness(14, 4, 14, 4) }; row.Children.Add(no); row.Children.Add(yes); p.Children.Add(row);

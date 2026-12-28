@@ -341,7 +341,7 @@ namespace MacShell
                 new MenuEntry("Перезагрузить…", delegate { Power("restart"); }),
                 new MenuEntry("Выключить…", delegate { Power("off"); }),
                 new MenuEntry("Завершить сеанс…", delegate { Power("out"); }), null,
-                new MenuEntry("Выключить режим macOS…", delegate { Program.Open("--off"); }),
+                new MenuEntry("Выключить MacShell…", delegate { Program.Open("--off"); }),
             });
             return m;
         }
@@ -533,21 +533,7 @@ namespace MacShell
             return new MacText { Text = text, FontFamily = Theme.Icons, FontSize = size, Foreground = Theme.Text, VerticalAlignment = VerticalAlignment.Center };
         }
 
-        static FontFamily logoFont; static bool logoChecked;
-        static FrameworkElement Logo(double size)
-        {
-            if (!logoChecked)
-            {
-                logoChecked = true;
-                foreach (string n in new[] { "SF Pro Display", "SF Pro Text", "SF Pro" })
-                {
-                    GlyphTypeface g; var f = new FontFamily(n);
-                    if (new Typeface(f, FontStyles.Normal, FontWeights.Normal, FontStretches.Normal).TryGetGlyphTypeface(out g) && g.CharacterToGlyphMap.ContainsKey(0xF8FF)) { logoFont = f; break; }
-                }
-            }
-            if (logoFont != null) return new MacText { Text = "\uF8FF", FontFamily = logoFont, FontSize = size, Foreground = Theme.Text, VerticalAlignment = VerticalAlignment.Center };
-            return new Ellipse { Width = size * 0.8, Height = size * 0.8, Stroke = Theme.Text, StrokeThickness = size * 0.14, VerticalAlignment = VerticalAlignment.Center };
-        }
+        static FrameworkElement Logo(double size) { return AppMark.Image(size); }
 
         // Two switches, like the macOS control centre icon.
         static FrameworkElement ControlCentreIcon()
@@ -824,7 +810,7 @@ namespace MacShell
                 var right = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 8, 0) };
                 DockPanel.SetDock(left, Dock.Left); DockPanel.SetDock(right, Dock.Right); root.Children.Add(right); root.Children.Add(left);
 
-                var logo = new BarButton(Logo(16), "Меню системы", 10); Menu(o, logo, delegate { return o.MenuContent(o.LogoMenu()); }); left.Children.Add(logo);
+                var logo = new BarButton(Logo(22), "Меню системы", 7); Menu(o, logo, delegate { return o.MenuContent(o.LogoMenu()); }); left.Children.Add(logo);
                 AppLabel = Label("", 13, FontWeights.Bold); AppLabel.MaxWidth = 320; AppLabel.TextTrimming = TextTrimming.CharacterEllipsis; AppLabel.TipWhenTrimmed = true;
                 App = new BarButton(AppLabel, "Меню программы", 9); Menu(o, App, delegate { return o.MenuContent(o.AppMenu(this)); }); left.Children.Add(App); AppLabel.Text = Active.Name; App.IsEnabled = false;
 

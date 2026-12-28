@@ -40,6 +40,9 @@ namespace MacShell
         readonly CcSystem system; readonly Action close, resized;
         readonly Dispatcher ui = Dispatcher.CurrentDispatcher; readonly DispatcherTimer timer;
         readonly StackPanel root = new StackPanel { Width = Inner, Margin = new Thickness(Pad) };
+        readonly ScrollViewer scroll;
+        StackPanel actions;
+        double mainOffset;
         readonly Row net, wifi, bluetooth; Row armed; readonly Stopwatch armedFor = new Stopwatch();
         readonly List<Screen> screens = new List<Screen>(); FrameworkElement display, music;
         MacText song, artist; Border cover; MacText coverNote; MenuBarModule.FlatButton previous, play, next; MacText playGlyph; CcMusic nowPlaying;
@@ -56,7 +59,7 @@ namespace MacShell
             net = new Row("\uE839", "Сеть"); wifi = new Row("\uE701", "Wi-Fi"); bluetooth = new Row("\uE702", "Bluetooth");
             Build();
             // Taller than the screen only at a large scale; then it scrolls.
-            var scroll = new ScrollViewer { Content = root, VerticalScrollBarVisibility = ScrollBarVisibility.Hidden, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Focusable = false, MaxHeight = Math.Max(200, maxHeight) };
+            scroll = new ScrollViewer { Content = root, VerticalScrollBarVisibility = ScrollBarVisibility.Hidden, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Focusable = false, MaxHeight = Math.Max(200, maxHeight) };
             scroll.Tag = new Action(Close); View = scroll;       // Tag is run by Flyout.Close
 
             if (lastNet != null) ShowNet(lastNet);
@@ -107,8 +110,15 @@ namespace MacShell
                 {
                     bool late = await Task.WhenAny(t, Task.Delay(ms, stop.Token)) != t; stop.Cancel();
                     if (t.IsFaulted) Log.Write("control centre, " + what + ": " + t.Exception.GetBaseException().GetType().Name); else if (late) Log.Write("control centre, " + what + ": no answer");
-                    if (closed) return;
-                    if (late || t.IsFaulted) failed(); else done(t.Result);
+                    // A panel can be created without a DispatcherSynchronizationContext.
+                    // Do not inspect the view or update its controls from a pool thread.
+                    void Finish()
+                    {
+                        if (closed) return;
+                        if (late || t.Status != TaskStatus.RanToCompletion) failed(); else done(t.Result);
+                    }
+                    if (ui.CheckAccess()) Finish();
+                    else await ui.InvokeAsync(Finish);
                 }
             }
             catch (Exception e) { Log.Error("control centre " + what, e); }
@@ -164,6 +174,11 @@ namespace MacShell
             var stage = Toggle("\uE737", "Stage Manager", () => Features.Config.On("stage"), c => c.Set("stage", !c.On("stage"))); var dark = Toggle("\uE793", "Тёмный режим", () => !Theme.Light, c => c.Colours = Theme.Light ? "dark" : "light");
             Grid.SetColumn(dark, 2); own.Children.Add(stage); own.Children.Add(dark); Under(own);
 
+            Under(ActionGroup(
+                KeyRow("\uE703", "Беспроводной дисплей", 'K'),
+                KeyRow("\uEBC6", "Проецирование", 'P'),
+                ActionRow("\uE712", "Другие действия", null, () => SwitchPage(true))));
+
             var list = new StackPanel(); list.Children.Add(Caption("Яркость"));
             var monitors = system.Monitors();
             for (int i = 0; i < monitors.Count; i++)
@@ -182,7 +197,7 @@ namespace MacShell
             small.Children.Add(Small(MenuBarModule.Glyph("\uE722", 18), "Снимок\nэкрана", () => system.Open("ms-screenclip:")));
             small.Children.Add(Small(MenuBarModule.Glyph("\uE72E", 18), "Блокировка", system.Lock));
             small.Children.Add(Small(MenuBarModule.Glyph("\uE8EF", 18), "Калькулятор", () => system.Open("calculator:")));
-            small.Children.Add(Small(Squares(), "Панель\nWindows", system.WindowsPanel));
+            small.Children.Add(Small(Squares(), "Панель\nWindows", () => system.Shortcut('A', false)));
             Under(small);
         }
         void Under(FrameworkElement e) { var m = e.Margin; e.Margin = new Thickness(m.Left, Gap, m.Right, m.Bottom); root.Children.Add(e); }
@@ -234,7 +249,92 @@ namespace MacShell
             icon.HorizontalAlignment = HorizontalAlignment.Center; icon.Height = 22; var t = MenuBarModule.Label(name, 11); t.TextAlignment = TextAlignment.Center;
             var g = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Children = { icon, new Border { Height = 29, Margin = new Thickness(0, 5, 0, 0), Child = t } } };
             // The panel is off the screen before the action starts, so a screenshot does not show it.
-            var b = TileButton(g, new Thickness(2, 9, 2, 6), name.Replace('\n', ' '), () => { close(); ui.BeginInvoke(run, DispatcherPriority.Background); }); b.Margin = new Thickness(Gap / 2, 0, Gap / 2, 0); return b;
+            var b = TileButton(g, new Thickness(2, 9, 2, 6), name.Replace('\n', ' '), () => AfterClose(run)); b.Margin = new Thickness(Gap / 2, 0, Gap / 2, 0); return b;
+        }
+        void AfterClose(Action run)
+        {
+            if (closed) return;
+            close();
+            ui.BeginInvoke(run, DispatcherPriority.Background);
+        }
+        static Border ActionGroup(params FrameworkElement[] items)
+        {
+            var stack = new StackPanel();
+            foreach (var item in items) stack.Children.Add(item);
+            return Box(stack, new Thickness(4));
+        }
+        static MenuBarModule.FlatButton ActionRow(string icon, string name, string hint, Action run)
+        {
+            var row = new DockPanel { VerticalAlignment = VerticalAlignment.Center };
+            var glyph = MenuBarModule.Glyph(icon, 16); glyph.Foreground = Theme.AccentText;
+            glyph.Width = 23; glyph.TextAlignment = TextAlignment.Center; glyph.Margin = new Thickness(0, 0, 8, 0);
+            DockPanel.SetDock(glyph, Dock.Left); row.Children.Add(glyph);
+            var end = hint == null ? MenuBarModule.Glyph("\uE76C", 11) : MenuBarModule.Label(hint, 11.5);
+            end.Foreground = Theme.SubText; end.Margin = new Thickness(5, 0, 0, 0);
+            DockPanel.SetDock(end, Dock.Right); row.Children.Add(end);
+            row.Children.Add(MenuBarModule.Label(name, 12.5, FontWeights.SemiBold));
+            var b = new MenuBarModule.FlatButton(row, new Thickness(6, 5, 10, 5), Theme.ControlRadius) { MinHeight = 34 };
+            AutomationProperties.SetName(b, name);
+            if (hint != null) AutomationProperties.SetHelpText(b, hint);
+            b.Click += delegate { run(); };
+            return b;
+        }
+        FrameworkElement KeyRow(string glyph, string name, char key, bool control = false)
+        {
+            return ActionRow(glyph, name, (control ? "Win+Ctrl+" : "Win+") + key, () => AfterClose(() => system.Shortcut(key, control)));
+        }
+        FrameworkElement SettingsRow(string glyph, string name, string page)
+        {
+            var button = ActionRow(glyph, name, null, () => AfterClose(() => system.Open(page)));
+            button.ToolTip = "Открыть в параметрах Windows";
+            AutomationProperties.SetHelpText(button, (string)button.ToolTip);
+            return button;
+        }
+        // Create the secondary page only on request. Reusing the same flyout keeps it on the chosen screen.
+        StackPanel MoreActions()
+        {
+            var page = new StackPanel { Width = Inner, Margin = new Thickness(Pad) };
+            var title = MenuBarModule.Label("Другие действия", 15, FontWeights.SemiBold);
+            var back = new MenuBarModule.FlatButton(MenuBarModule.Glyph("\uE72B", 16), new Thickness(9, 6, 9, 6), Theme.ControlRadius)
+                { Margin = new Thickness(0, 0, 6, 0), ToolTip = "Назад" };
+            AutomationProperties.SetName(back, "Назад");
+            back.Click += delegate { SwitchPage(false); };
+            page.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Children = { back, title } });
+            void Group(string label, params FrameworkElement[] items)
+            {
+                var caption = Caption(label); caption.Margin = new Thickness(6, 12, 0, 6); caption.Foreground = Theme.SubText;
+                page.Children.Add(caption); page.Children.Add(ActionGroup(items));
+            }
+            Group("Звук и доступность",
+                KeyRow("\uE767", "Микшер громкости", 'V', true),
+                KeyRow("\uE7F0", "Живые субтитры", 'L', true),
+                KeyRow("\uE776", "Специальные возможности", 'U'));
+            Group("Сеть и устройства",
+                SettingsRow("\uE702", "Устройства Bluetooth", "ms-settings:bluetooth"),
+                SettingsRow("\uE705", "VPN", "ms-settings:network-vpn"),
+                SettingsRow("\uE709", "Режим в самолёте", "ms-settings:network-airplanemode"),
+                SettingsRow("\uEC44", "Мобильный хот-спот", "ms-settings:network-mobilehotspot"),
+                SettingsRow("\uE72D", "Обмен с устройствами поблизости", "ms-settings:crossdevice"),
+                SettingsRow("\uE8CC", "Мобильные устройства", "ms-settings:mobile-devices"));
+            Group("Система",
+                SettingsRow("\uE7F4", "Параметры дисплея", "ms-settings:display"),
+                SettingsRow("\uEBC6", "Проецирование на этот компьютер", "ms-settings:project"),
+                SettingsRow("\uF432", "Питание и энергосбережение", "ms-settings:powersleep"),
+                SettingsRow("\uE713", "Параметры Windows", "ms-settings:"));
+            return page;
+        }
+        void SwitchPage(bool more)
+        {
+            if (closed) return;
+            if (more)
+            {
+                Disarm();
+                mainOffset = scroll.VerticalOffset;
+                if (actions == null) actions = MoreActions();
+            }
+            scroll.Content = more ? actions : root;
+            scroll.ScrollToVerticalOffset(more ? 0 : mainOffset);
+            Resized();
         }
         static Border Circle(string glyph, Brush back)
         {
@@ -620,7 +720,11 @@ namespace MacShell
         // UI thread.
         public virtual void Open(string address) { MenuBarModule.Launch(address); }
         public virtual void Lock() { MenuBarModule.Win.LockWorkStation(); }
-        public virtual void WindowsPanel() { MenuBarModule.WinKey(0x41); }
+        public virtual void Shortcut(char key, bool control)
+        {
+            if (control) Native.KeyCombo(0x11, 0x5B, (byte)key);
+            else MenuBarModule.WinKey((byte)key);
+        }
     }
 
     static class CcNative

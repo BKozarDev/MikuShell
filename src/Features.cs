@@ -372,6 +372,7 @@ namespace MacShell
     public static class Startup
     {
         const string Approved = @"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\StartupFolder"; // what Task Manager writes
+        const string AutoDescription = "Запуск MacShell при входе в Windows";
         public static readonly string Exe = typeof(Startup).Assembly.Location;
         // Test builds must not touch cursors and shortcuts of the real copy.
         public static readonly bool Installed = !Log.Test;
@@ -388,7 +389,7 @@ namespace MacShell
             {
                 if (!Installed) return;
                 if (!value) { File.Delete(Link); return; }
-                Make(Link, "--autostart", "MacShell: вид и поведение macOS");
+                Make(Link, "--autostart", AutoDescription);
                 using (var k = Registry.CurrentUser.OpenSubKey(Approved, true)) if (k != null) k.DeleteValue("MacShell.lnk", false);
             }
         }
@@ -403,9 +404,18 @@ namespace MacShell
         public static void Update()
         {
             if (!Installed || Config.Only != null || !File.Exists(Link)) return;
-            dynamic s = ((dynamic)Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell"))).CreateShortcut(Link);
-            if ((string)s.Arguments == "--autostart" && string.Equals((string)s.TargetPath, Exe, StringComparison.OrdinalIgnoreCase)) return;
-            Make(Link, "--autostart", "MacShell: вид и поведение macOS");
+            UpdateAutostart(Link);
+        }
+        internal static void UpdateAutostart(string file)
+        {
+            dynamic s = ((dynamic)Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell"))).CreateShortcut(file);
+            if ((string)s.Arguments == "--autostart" && string.Equals((string)s.TargetPath, Exe, StringComparison.OrdinalIgnoreCase))
+            {
+                // Migrate only our old label. Keep custom descriptions, working folders and icons.
+                if ((string)s.Description == "MacShell: вид и поведение macOS") { s.Description = AutoDescription; s.Save(); }
+                return;
+            }
+            Make(file, "--autostart", AutoDescription);
         }
         static string Target(string file) { dynamic s = ((dynamic)Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell"))).CreateShortcut(file); return (string)s.TargetPath; }
         static void Make(string file, string args, string text)
