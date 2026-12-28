@@ -1,5 +1,5 @@
 // Islands beside the Dock, each switched on by itself: the music players on the right, Discord on the left.
-//   Island         the plate: same glass, height and corners as the Dock; goes where the Dock goes (DockModule.Moved). Never takes the focus.
+//   Island         what one of them knows and shows. Beside a Dock it has an IslandPlate: same glass, height and corners; goes where that Dock goes (DockModule.Moved). Never takes the focus.
 //   PlayerModule   what one player plays, from the media sessions of Windows: SpotifyModule with its library, YandexModule without.
 //   DiscordModule  the voice channel, microphone and sound, through DiscordLink.cs.
 using System;
@@ -19,19 +19,32 @@ namespace MacShell
 {
     abstract class Island : IModule
     {
-        protected const double High = 72, Gap = 10, Radius = Theme.PanelRadius, Pic = 52;
+        internal const double High = 72, Gap = 10, Radius = Theme.PanelRadius, Pic = 52;
         static readonly List<Island> all = new List<Island>();
-        // For the Dock: the mouse is on an island, or its menu is open.
-        public static bool Under(POINT p) { return all.Any(i => i.shown && p.X >= i.at.Left - (i.OnLeft ? 0 : i.gapPx) && p.X < i.at.Right + (i.OnLeft ? i.gapPx : 0) && p.Y >= i.at.Top); }
-        public static bool Busy { get { return all.Any(i => i.menu != null); } }
+        // For a Dock: the mouse is on an island beside it, or the menu of one is open.
+        public static bool Under(DockModule d, POINT p)
+        {
+            // Keep the gap to the bottom edge active, stopping at the next monitor.
+            if (!d.Contains(p)) return false;
+            foreach (var i in all)
+                foreach (var q in i.plates)
+                    if (q.Dock == d && q.Shown && p.Y >= q.At.Top &&
+                        p.X >= q.At.Left - (i.OnLeft ? 0 : q.GapPx) &&
+                        p.X < q.At.Right + (i.OnLeft ? q.GapPx : 0)) return true;
+            return false;
+        }
+        public static bool Busy(DockModule d) { return all.Any(i => i.menu != null && i.used != null && i.used.Dock == d); }
         // Over a full-screen game the Dock stays while the user is in a window that belongs to an island, and goes with it when the game is in front again.
         // A press counts too: the menu of the Windows key goes at the press already, and the island has to be there for the release.
-        public static bool Used { get { return all.Any(i => i.Using || unchecked(Environment.TickCount - i.pressed) < 700); } }
+        public static bool Used(DockModule d) { return all.Any(i => i.Using && i.home != null && i.home.Dock == d || i.used != null && i.used.Dock == d && unchecked(Environment.TickCount - i.pressed) < 700); }
         int pressed = Environment.TickCount - 100000;
         protected virtual bool Using { get { return false; } }
 
-        protected readonly Dispatcher ui = Dispatcher.CurrentDispatcher; protected bool stopped, small; protected Border panel;
-        Window win; IntPtr hwnd; SpotPlate plate; DockGlass glass; readonly ScaleTransform zoom = new ScaleTransform(1, 1); bool shown, light; RECT at; int gapPx; DockMenu menu; double wide;
+        // One island, one connection to its program, and a plate beside the main Dock or, with "widgetsAll", beside every one.
+        protected readonly List<IslandPlate> plates = new List<IslandPlate>();
+        IslandPlate used, home, making;                             // used: pressed last; home: its window was opened there; making: Build runs for it
+        protected bool small; protected object parts;               // while Build runs: the plate is a narrow one; what of the content changes later by itself
+        protected readonly Dispatcher ui = Dispatcher.CurrentDispatcher; protected bool stopped; bool light; DockMenu menu;
 
         protected abstract string Id { get; }
         protected abstract string Title { get; }
@@ -47,10 +60,21 @@ namespace MacShell
         protected abstract void OpenApp();
         protected virtual void More(List<DockMenu.Entry> l) { }
         protected virtual int Rank { get { return 0; } }            // the next one on the same side stands further out
-        protected virtual void Seen(bool on) { }                    // it has come or gone
+        protected virtual void Seen(bool on) { }                    // the first plate has come, or the last one has gone
+        protected virtual void Beside(bool on) { }                  // the plate where the window was opened has come or gone
         protected virtual void Wheel(double notches) { }
         protected virtual void Entered() { }
-        protected IslandSpot Spot { get { return new IslandSpot { At = at, Monitor = DockModule.Now.Monitor }; } }
+        // Where the window opens: above the plate that the user has pressed, else where it was before.
+        protected IslandSpot Stand(bool user)
+        {
+            if (user && used != null && used.Shown) home = used;
+            else if (home == null || !home.Shown) home = plates.FirstOrDefault(p => p.Shown) ?? home ?? plates.FirstOrDefault();
+            return home == null ? new IslandSpot() : new IslandSpot { At = home.At, Monitor = home.Dock.Here.Monitor };
+        }
+        // The user has pressed another plate than the one the window stands above: it moves there.
+        protected bool Elsewhere { get { return used != null && used.Shown && used != home; } }
+        protected bool Covered { get { var m = home == null ? null : home.Dock.Here.Monitor; return m != null && Shell.IsFullscreen(m); } }
+
         // The right-hand row may contain both players and Telegram. Reserve
         // the minimum widths of neighbours that fit before expanding a player.
         // Round each panel separately, just as SetWindowPos does at mixed DPI.
@@ -78,7 +102,8 @@ namespace MacShell
             if (on) WidgetClients.Changed += Clients;
             else WidgetClients.Changed -= Clients;
         }
-        static bool placing, repeat;
+        static bool placing, repeat, everywhere;
+        // All rows: a Dock has moved, come or gone, or an island needs another width.
         protected static void Reflow()
         {
             if (placing) { repeat = true; return; }
@@ -87,31 +112,45 @@ namespace MacShell
             {
                 do
                 {
-                    repeat = false;
-                    int left = 0, right = 0; var d = DockModule.Now;
-                    foreach (var i in all)
+                    repeat = false; var docks = DockModule.WithWidgets; var rows = docks.Select(d => d.Here).ToList(); bool any = rows.Any(d => d.Visible);
+                    // A temporarily crowded row must still learn when a program exits.
+                    foreach (var i in all) { i.Gather(docks); i.Observe(any); }
+                    for (int n = 0; n < rows.Count; n++)
                     {
-                        if (i.OnLeft) left += i.Place(d, left);
-                        else right += i.Place(d, right);
+                        int left = 0, right = 0;
+                        foreach (var i in all)
+                        {
+                            var p = i.plates.First(q => q.Dock == docks[n]);
+                            if (i.OnLeft) left += i.Place(p, rows[n], left);
+                            else right += i.Place(p, rows[n], right);
+                        }
                     }
                 } while (repeat);
             }
             finally { placing = false; }
         }
+        // A plate beside each of these Docks, and no other.
+        void Gather(List<DockModule> docks)
+        {
+            foreach (var p in plates.Where(q => !docks.Contains(q.Dock)).ToList())
+            {
+                Hide(p); plates.Remove(p); p.Close(); if (used == p) used = null; if (home == p) home = null;
+            }
+            foreach (var d in docks) if (!plates.Any(p => p.Dock == d)) { var p = Make(d); plates.Add(p); Fill(p); }
+        }
+        IslandPlate Make(DockModule d)
+        {
+            var p = new IslandPlate(d); p.Open("MacShell " + Title, () => stopped);
+            p.Panel.PreviewMouseLeftButtonDown += delegate { used = p; pressed = Environment.TickCount; }; p.Panel.MouseRightButtonUp += delegate { Menu(p); }; p.Panel.MouseWheel += (s, e) => { e.Handled = true; Wheel(e.Delta / 120.0); }; p.Panel.MouseEnter += delegate { Entered(); };
+            return p;
+        }
 
         public void Start()
         {
-            plate = new SpotPlate(); glass = DockGlass.Create(plate.Handle); light = Theme.Light;
-            panel = new Border { Height = High, CornerRadius = new CornerRadius(Radius), BorderThickness = new Thickness(1), VerticalAlignment = VerticalAlignment.Top, HorizontalAlignment = HorizontalAlignment.Left }; Dress();
-            var outer = new Grid { LayoutTransform = zoom }; outer.Children.Add(panel);
-            win = new Window { Title = "MacShell " + Title, WindowStyle = WindowStyle.None, AllowsTransparency = true, Background = Brushes.Transparent, ResizeMode = ResizeMode.NoResize, ShowInTaskbar = false, ShowActivated = false, Topmost = true, Focusable = false, Content = outer, UseLayoutRounding = true, SnapsToDevicePixels = true, Width = 10, Height = 10, Left = -32000, Top = -32000 };
-            TextOptions.SetTextRenderingMode(win, TextRenderingMode.Grayscale); hwnd = new WindowInteropHelper(win).EnsureHandle(); Native.MakeOverlay(hwnd, false);
-            int on = 1; foreach (var h in new[] { hwnd, plate.Handle }) { Native.DwmSetWindowAttribute(h, 3, ref on, 4); Native.DwmSetWindowAttribute(h, 12, ref on, 4); }
-            HwndSource.FromHwnd(hwnd).AddHook(delegate (IntPtr h, int msg, IntPtr w, IntPtr l, ref bool handled) { if (msg == 0x21) { handled = true; return new IntPtr(3); } if (msg == 0x10 && !stopped) handled = true; return IntPtr.Zero; }); // never active; not closed from outside
-            panel.PreviewMouseLeftButtonDown += delegate { pressed = Environment.TickCount; }; panel.MouseRightButtonUp += delegate { Menu(); }; panel.MouseWheel += (s, e) => { e.Handled = true; Wheel(e.Delta / 120.0); }; panel.MouseEnter += delegate { Entered(); };
+            light = Theme.Light; everywhere = Features.Active("widgetsAll");
             all.Add(this); all.Sort((a, b) => a.Rank.CompareTo(b.Rank));
             if (all.Count == 1) DockModule.Moved += Reflow;
-            Begin(); Fill(); Features.Changed += OnFeatures; Reflow();
+            Begin(); Features.Changed += OnFeatures; Reflow();
         }
         public void Stop()
         {
@@ -119,51 +158,51 @@ namespace MacShell
             if (all.Count == 0) DockModule.Moved -= Reflow;
             Features.Changed -= OnFeatures; if (menu != null) menu.Dismiss();
             try { End(); } catch (Exception e) { Log.Error("island " + Id, e); }
-            if (glass != null) glass.Dispose(); if (plate != null) plate.DestroyHandle(); if (win != null) win.Close(); Reflow();
+            foreach (var p in plates) p.Close(); Reflow();
         }
-        void Dress()
+        void OnFeatures()
         {
-            panel.Background = glass != null ? Theme.DockTint : Theme.DockSolid; panel.BorderBrush = Theme.DockStroke;
+            if (stopped) return; if (light != Theme.Light) { light = Theme.Light; foreach (var p in plates) p.Dress(); Fill(); } Changed();
+            if (everywhere != Features.Active("widgetsAll")) { everywhere = !everywhere; Reflow(); }
         }
-        void OnFeatures() { if (stopped) return; if (light != Theme.Light) { light = Theme.Light; Dress(); Fill(); } Changed(); }
         protected virtual void Changed() { }
-        protected void Fill() { if (!stopped) panel.Child = Build(); }
+        protected void Fill() { foreach (var p in plates) Fill(p); }
+        void Fill(IslandPlate p) { if (stopped) return; small = p.Small; parts = null; making = p; try { p.Panel.Child = Build(); } finally { making = null; } p.Parts = parts; }
+        // A button of this plate also without the mouse, by a screen reader: the window opens here.
+        protected Action From(Action click) { var p = making; return delegate { if (p != null) used = p; click(); }; }
         protected void ClientChanged()
         {
             Fill(); Reflow(); // a closed program takes less room
-            if (shown && !stopped && panel.IsVisible) Motion.Card.Play(panel.Child);
+            if (!stopped) foreach (var p in plates) if (p.Shown && p.Panel.IsVisible) Motion.Card.Play(p.Panel.Child);
         }
 
-        int Place(DockModule.Place_ d, int before)
+        int Place(IslandPlate p, DockModule.Place_ d, int before)
         {
-            // A temporarily crowded row must still learn when a program exits.
-            Observe(d.Visible);
-            if (!d.Visible) { Hide(); return 0; }
+            if (!d.Visible) { Hide(p); return 0; }
             double u = d.Unit;
             int g = (int)Math.Round(Gap * u);
             int room = (int)Math.Floor(OnLeft ? d.RestLeft - d.Monitor.Bounds.Left : d.Monitor.Bounds.Right - d.RestRight) - 2 * g - before;
             int pw = WidthFor(all, room, u);
-            if (pw == 0) { Hide(); return 0; }
+            if (pw == 0) { Hide(p); return 0; }
             bool less = pw < (int)Math.Round(Span(false) * u);
-            if (less != small) { small = less; wide = 0; Fill(); }
-            double w = Span(small); int ph = (int)Math.Round(High * u), x = OnLeft ? (int)Math.Round(d.Left) - g - pw - before : (int)Math.Round(d.Right) + g + before, y = d.Bottom - (int)Math.Round((High + 8) * u) + (int)Math.Round(d.Down);
-            gapPx = g; bool size = !shown || at.Right - at.Left != pw || at.Bottom - at.Top != ph || w != wide;
-            if (shown && !size && at.Left == x && at.Top == y) return pw + g; wide = w; at = new RECT { Left = x, Top = y, Right = x + pw, Bottom = y + ph };
-            Native.SetWindowPos(plate.Handle, IntPtr.Zero, x, y, pw, ph, Native.SWP_NOACTIVATE | Native.SWP_NOZORDER); Native.SetWindowPos(hwnd, IntPtr.Zero, x, y, pw, ph, Native.SWP_NOACTIVATE | Native.SWP_NOZORDER);
-            if (size)
-            {
-                panel.Width = w; double k = u / HwndSource.FromHwnd(hwnd).CompositionTarget.TransformToDevice.M11; zoom.ScaleX = zoom.ScaleY = k; if (glass != null) glass.Shape(0, pw, ph, Radius * u);
-            }
-            if (shown) return pw + g; shown = true; win.Show();
-            Native.SetWindowPos(hwnd, Native.HWND_TOPMOST, x, y, pw, ph, Native.SWP_NOACTIVATE); Native.SetWindowPos(plate.Handle, hwnd, 0, 0, 0, 0, Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE | Native.SWP_SHOWWINDOW); Seen(true); return pw + g;
+            if (less != p.Small) { p.Small = less; p.Wide = 0; Fill(p); }
+            double w = Span(p.Small); int ph = (int)Math.Round(High * u), x = OnLeft ? (int)Math.Round(d.Left) - g - pw - before : (int)Math.Round(d.Right) + g + before, y = d.Bottom - (int)Math.Round((High + 8) * u) + (int)Math.Round(d.Down);
+            p.GapPx = g; bool size = !p.Shown || p.At.Right - p.At.Left != pw || p.At.Bottom - p.At.Top != ph || w != p.Wide;
+            if (p.Shown && !size && p.At.Left == x && p.At.Top == y) return pw + g; p.Wide = w; p.At = new RECT { Left = x, Top = y, Right = x + pw, Bottom = y + ph };
+            p.Move(size, u); if (p.Shown) return pw + g;
+            bool first = !plates.Any(q => q.Shown); p.Show(u); if (first) Seen(true); if (home == p) Beside(true); return pw + g;
         }
-        void Hide() { if (!shown) return; shown = false; if (menu != null) menu.Dismiss(); win.Hide(); Native.ShowWindow(plate.Handle, Native.SW_HIDE); Seen(false); }
-
-        void Menu()
+        void Hide(IslandPlate p)
         {
-            if (menu != null) { menu.Dismiss(); return; } var l = new List<DockMenu.Entry> { new DockMenu.Entry("Открыть " + Whom, OpenApp) }; More(l); l.Add(null);
+            if (!p.Shown) return; if (menu != null && used == p) menu.Dismiss(); p.Hide();
+            if (home == p) Beside(false); if (!plates.Any(q => q.Shown)) Seen(false);
+        }
+
+        void Menu(IslandPlate p)
+        {
+            if (menu != null) { menu.Dismiss(); return; } used = p; var l = new List<DockMenu.Entry> { new DockMenu.Entry("Открыть " + Whom, OpenApp) }; More(l); l.Add(null);
             l.Add(new DockMenu.Entry("Убрать виджет", delegate { ui.BeginInvoke(new Action(delegate { Features.Change(c => c.Set(Id, false)); })); }));
-            menu = new DockMenu(l, hwnd, (at.Left + at.Right) / 2, at.Top - (int)(8 * DockModule.Now.Unit), DockModule.Now.Monitor, delegate { menu = null; });
+            var d = p.Dock.Here; menu = new DockMenu(l, p.Handle, (p.At.Left + p.At.Right) / 2, p.At.Top - (int)(8 * d.Unit), d.Monitor, delegate { menu = null; });
         }
 
         // ---------------------------------------------------------------- parts
@@ -177,9 +216,9 @@ namespace MacShell
             var a = MenuBarModule.Label(first, 13, FontWeights.SemiBold); a.TextTrimming = TextTrimming.CharacterEllipsis; a.TipWhenTrimmed = true; a.HorizontalAlignment = HorizontalAlignment.Left; var p = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Children = { a } };
             if (!string.IsNullOrEmpty(second)) { var b = MenuBarModule.Label(second, Theme.CaptionSize); b.Foreground = Theme.DockDetail; b.TextTrimming = TextTrimming.CharacterEllipsis; b.TipWhenTrimmed = true; b.HorizontalAlignment = HorizontalAlignment.Left; b.Margin = new Thickness(0, 2, 0, 0); p.Children.Add(b); } return p;
         }
-        protected static MenuBarModule.FlatButton Plain(string name, UIElement face, double width, Action click)
+        protected MenuBarModule.FlatButton Plain(string name, UIElement face, double width, Action click)
         {
-            var b = new MenuBarModule.FlatButton(face, new Thickness(0), 10) { Width = width, Height = Pic, HoverBrush = Brushes.Transparent, HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Stretch }; AutomationProperties.SetName(b, name); b.Click += delegate { click(); }; return b;
+            var b = new MenuBarModule.FlatButton(face, new Thickness(0), 10) { Width = width, Height = Pic, HoverBrush = Brushes.Transparent, HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Stretch }; AutomationProperties.SetName(b, name); click = From(click); b.Click += delegate { click(); }; return b;
         }
         // The icon alone, with an arrow: it starts the program.
         protected FrameworkElement ClosedClient(FrameworkElement icon)
@@ -218,7 +257,7 @@ namespace MacShell
                 HorizontalContentAlignment = HorizontalAlignment.Stretch, ToolTip = Title + " · " + state + (action == null ? "" : " · " + action)
             };
             AutomationProperties.SetName(button, (string)button.ToolTip);
-            button.Click += delegate { click(); };
+            click = From(click); button.Click += delegate { click(); };
             return button;
         }
         // The program's window comes to the front; without one the program is started.
@@ -233,6 +272,49 @@ namespace MacShell
     }
 
     struct IslandSpot { public RECT At; public MonitorInfo Monitor; }
+
+    // The plate of an island beside one Dock: its two windows, the glass and the content above it.
+    sealed class IslandPlate
+    {
+        public readonly DockModule Dock; public IslandPlate(DockModule dock) { Dock = dock; }
+        public Border Panel; public object Parts; public bool Shown, Small; public RECT At; public int GapPx; public double Wide;
+        public IntPtr Handle { get; private set; }
+        Window win; SpotPlate back; DockGlass glass; readonly ScaleTransform zoom = new ScaleTransform(1, 1);
+
+        // Never active, and not closed from outside.
+        public void Open(string title, Func<bool> stopped)
+        {
+            back = new SpotPlate(); glass = DockGlass.Create(back.Handle);
+            Panel = new Border { Height = Island.High, CornerRadius = new CornerRadius(Island.Radius), BorderThickness = new Thickness(1), VerticalAlignment = VerticalAlignment.Top, HorizontalAlignment = HorizontalAlignment.Left }; Dress();
+            var outer = new Grid { LayoutTransform = zoom }; outer.Children.Add(Panel);
+            win = new Window { Title = title, WindowStyle = WindowStyle.None, AllowsTransparency = true, Background = Brushes.Transparent, ResizeMode = ResizeMode.NoResize, ShowInTaskbar = false, ShowActivated = false, Topmost = true, Focusable = false, Content = outer, UseLayoutRounding = true, SnapsToDevicePixels = true, Width = 10, Height = 10, Left = -32000, Top = -32000 };
+            TextOptions.SetTextRenderingMode(win, TextRenderingMode.Grayscale); Handle = new WindowInteropHelper(win).EnsureHandle(); Native.MakeOverlay(Handle, false);
+            int on = 1; foreach (var h in new[] { Handle, back.Handle }) { Native.DwmSetWindowAttribute(h, 3, ref on, 4); Native.DwmSetWindowAttribute(h, 12, ref on, 4); }
+            HwndSource.FromHwnd(Handle).AddHook(delegate (IntPtr h, int msg, IntPtr w, IntPtr l, ref bool handled) { if (msg == 0x21) { handled = true; return new IntPtr(3); } if (msg == 0x10 && !closing && !stopped()) handled = true; return IntPtr.Zero; });
+        }
+        bool closing;
+        public void Close() { closing = true; Shown = false; if (glass != null) glass.Dispose(); if (back != null) back.DestroyHandle(); if (win != null) win.Close(); }
+        public void Dress()
+        {
+            Panel.Background = glass != null ? Theme.DockTint : Theme.DockSolid; Panel.BorderBrush = Theme.DockStroke;
+        }
+        // To At, in pixels; u: pixels for one unit of the Dock.
+        public void Move(bool size, double u)
+        {
+            int w = At.Right - At.Left, h = At.Bottom - At.Top;
+            Native.SetWindowPos(back.Handle, IntPtr.Zero, At.Left, At.Top, w, h, Native.SWP_NOACTIVATE | Native.SWP_NOZORDER); Native.SetWindowPos(Handle, IntPtr.Zero, At.Left, At.Top, w, h, Native.SWP_NOACTIVATE | Native.SWP_NOZORDER);
+            if (!size) return;
+            Panel.Width = Wide; Zoom(u); if (glass != null) glass.Shape(0, w, h, Island.Radius * u);
+        }
+        void Zoom(double u) { zoom.ScaleX = zoom.ScaleY = u / HwndSource.FromHwnd(Handle).CompositionTarget.TransformToDevice.M11; }
+        public void Show(double u)
+        {
+            Shown = true; win.Show();
+            Native.SetWindowPos(Handle, Native.HWND_TOPMOST, At.Left, At.Top, At.Right - At.Left, At.Bottom - At.Top, Native.SWP_NOACTIVATE); Native.SetWindowPos(back.Handle, Handle, 0, 0, 0, 0, Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE | Native.SWP_SHOWWINDOW);
+            Zoom(u); // the monitor may have another scale than the one before
+        }
+        public void Hide() { Shown = false; win.Hide(); Native.ShowWindow(back.Handle, Native.SW_HIDE); }
+    }
 
     // ==================================================================== music players
     // One desktop player: its media session, the volume of its program and the buttons. What the cover opens is up to the player.
@@ -304,7 +386,7 @@ namespace MacShell
             {
                 if (m != null && m.Pixels != null) { var b = BitmapSource.Create(m.Width, m.Height, 96, 96, PixelFormats.Bgr32, null, m.Pixels, m.Width * 4); b.Freeze(); var i = new ImageBrush(b) { Stretch = Stretch.UniformToFill }; RenderOptions.SetBitmapScalingMode(i, BitmapScalingMode.HighQuality); i.Freeze(); m.Image = i; m.Pixels = null; }
                 if ((music != null && m == null) || (there == false && m != null)) WidgetClients.ProgramsChanged();
-                music = m; Song(m); if (slider != null && slider.IsMouseCaptured) late = true; else Fill();
+                music = m; Song(m); if (Held) late = true; else Fill();
                 if (there == false) return;
                 lates = 0; Hear(); if (m != null && m.Image == null && m.Reads < 3) { again.Interval = TimeSpan.FromMilliseconds(600); again.Start(); }
             });
@@ -312,7 +394,10 @@ namespace MacShell
         void Lost(Exception e) { Log.Write(Id + ": " + e.GetBaseException().GetType().Name); last = null; Drop(); try { if (manager != null) manager.SessionsChanged -= OnSessions; } catch (Exception) { } manager = null; Post(delegate { music = null; Song(null); Fill(); again.Interval = TimeSpan.FromSeconds(2); again.Start(); }); }
 
         // UI thread. The volume of this program alone, as in the mixer of Windows. Another program may change it too: it is read again with every song, and when the mouse comes.
-        MenuBarModule.VolumeSlider slider; MacText loud; MenuBarModule.FlatButton mute; protected DispatcherTimer hear; protected double level = 1; protected bool heard; bool late; volatile bool muted, setting; int lates, turn;
+        sealed class Knobs { public MenuBarModule.VolumeSlider Slider; public MacText Loud; public MenuBarModule.FlatButton Mute; }
+        IEnumerable<Knobs> Sounds { get { return plates.Select(p => p.Parts).OfType<Knobs>(); } }
+        bool Held { get { return Sounds.Any(k => k.Slider.IsMouseCaptured); } }
+        protected DispatcherTimer hear; protected double level = 1; protected bool heard; bool late; volatile bool muted, setting; int lates, turn;
         void Hear()
         {
             int t = turn; worker.Post(delegate
@@ -321,9 +406,10 @@ namespace MacShell
                 Post(delegate { if (t != turn) return; heard = any; if (any) { level = l; muted = m; } Paint(); if (!any && music != null && music.Playing && lates++ < 4) { hear.Stop(); hear.Start(); } }); // the session comes a moment after the song
             });
         }
-        void Paint()
+        void Paint() { foreach (var k in Sounds) Paint(k); }
+        void Paint(Knobs k)
         {
-            if (slider == null) return; slider.IsEnabled = mute.IsEnabled = heard; slider.Show(heard ? level : 0, muted); loud.Text = muted || level < 0.005 ? "\uE74F" : level < 0.34 ? "\uE993" : level < 0.67 ? "\uE994" : "\uE995";
+            var slider = k.Slider; var loud = k.Loud; var mute = k.Mute; slider.IsEnabled = mute.IsEnabled = heard; slider.Show(heard ? level : 0, muted); loud.Text = muted || level < 0.005 ? "\uE74F" : level < 0.34 ? "\uE993" : level < 0.67 ? "\uE994" : "\uE995";
             AutomationProperties.SetName(mute, (muted ? "Включить звук " : "Выключить звук ") + Whose); mute.ToolTip = heard ? muted ? "Включить звук" : "Выключить звук" : null; slider.ToolTip = heard ? "Громкость " + Whose + ": " + Math.Round(level * 100) + " %" : "Громкость появится, когда заиграет музыка";
         }
         void Loud(double to, bool quiet)
@@ -332,13 +418,13 @@ namespace MacShell
             worker.Post(delegate { double l = 0; bool m = false; try { setting = false; l = level; m = muted; AppVolume.Set(Program, l, m); } catch (Exception e) { Log.Write(Id + " volume: " + e.GetType().Name); } });
         }
         protected override void Wheel(double notches) { if (there != false) Loud(level + notches * 0.05, false); }
-        protected override void Entered() { if (slider != null && !slider.IsMouseCaptured) { lates = 4; Hear(); } }
+        protected override void Entered() { if (there != false && !Held) { lates = 4; Hear(); } }
         FrameworkElement Sound()
         {
-            loud = Sign("\uE995", 12); mute = Round("Выключить звук " + Whose, loud, 20, delegate { Loud(level, !muted); });
-            slider = new MenuBarModule.VolumeSlider { Width = 92, Height = 12, Margin = new Thickness(3, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center, Colour = Theme.Duo(0xFFE8E8ED, 0xFF55555B) }; AutomationProperties.SetName(slider, "Громкость " + Whose); slider.Changed += l => Loud(l, false);
+            var loud = Sign("\uE995", 12); var mute = Round("Выключить звук " + Whose, loud, 20, delegate { Loud(level, !muted); });
+            var slider = new MenuBarModule.VolumeSlider { Width = 92, Height = 12, Margin = new Thickness(3, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center, Colour = Theme.Duo(0xFFE8E8ED, 0xFF55555B) }; AutomationProperties.SetName(slider, "Громкость " + Whose); slider.Changed += l => Loud(l, false);
             slider.LostMouseCapture += delegate { if (late) { late = false; ui.BeginInvoke(new Action(Fill)); } };
-            var p = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center, Children = { mute, slider } }; Paint(); return p;
+            var p = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center, Children = { mute, slider } }; var k = new Knobs { Slider = slider, Loud = loud, Mute = mute }; parts = k; Paint(k); return p;
         }
         protected void Step(int n)
         {
@@ -348,18 +434,14 @@ namespace MacShell
         protected override void OpenApp() { Bring(Program, delegate { StartApp(Title, Address); }); }
         protected override FrameworkElement Build()
         {
-            if (there == false)
-            {
-                slider = null; mute = null; loud = null;
-                return ClosedClient(Logo(Pic));
-            }
+            if (there == false) return ClosedClient(Logo(Pic));
             var m = music; var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(9, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
             FrameworkElement cover = m != null && m.Image != null ? (FrameworkElement)new Border { Width = Pic, Height = Pic, CornerRadius = new CornerRadius(Theme.CardRadius), Background = m.Image } : Logo(Pic);
             var art = Plain(Cover, cover, Pic, Choose); if (small && m != null) art.ToolTip = string.IsNullOrEmpty(m.Artist) ? m.Title : m.Title + ", " + m.Artist; row.Children.Add(art); // no room for the title there
             if (!small) { var t = Lines(m == null ? there == true ? "Выбрать музыку" : Title : m.Title, m != null ? m.Artist : there == true ? "Ничего не играет" : "Проверка…"); var b = Plain(m == null ? "Выбрать музыку" : m.Title + ", " + m.Artist, t, 128, Choose); b.Margin = new Thickness(11, 0, 6, 0); row.Children.Add(b); } else row.Children.Add(new Border { Width = 8 });
             var keys = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 1) }; var right = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Children = { keys, Sound() } }; row.Children.Add(right);
             var back = Round("Назад", Sign("\uE892", 15), 36, delegate { Step(-1); }); back.IsEnabled = m != null && m.CanPrevious; keys.Children.Add(back);
-            var play = Round(m == null ? "Выбрать музыку" : m.Playing ? "Пауза" : "Воспроизвести", Sign(m != null && m.Playing ? "\uE769" : "\uE768", 20), 36, delegate { Step(0); }); play.Margin = new Thickness(4, 0, 4, 0); play.IsEnabled = m == null || m.CanPlay; keys.Children.Add(play);
+            var play = Round(m == null ? "Выбрать музыку" : m.Playing ? "Пауза" : "Воспроизвести", Sign(m != null && m.Playing ? "\uE769" : "\uE768", 20), 36, From(delegate { Step(0); })); play.Margin = new Thickness(4, 0, 4, 0); play.IsEnabled = m == null || m.CanPlay; keys.Children.Add(play);
             var next = Round("Вперёд", Sign("\uE893", 15), 36, delegate { Step(1); }); next.IsEnabled = m != null && m.CanNext; keys.Children.Add(next); return row;
         }
     }
@@ -380,7 +462,7 @@ namespace MacShell
         SpotifyWindow browser;
         protected override bool Using { get { return browser != null && browser.Using; } }
         protected override void End() { CloseBrowser(); base.End(); }
-        protected override void Seen(bool on) { base.Seen(on); if (!on) browser?.Close(); }
+        protected override void Beside(bool on) { if (!on) browser?.Close(); }
         protected override void Song(CcMusic m) { if (browser != null && browser.IsOpen) browser.Music(m); }
         protected override void Gone() { CloseBrowser(); }
         void CloseBrowser() { var w = browser; browser = null; w?.Dispose(); }
@@ -394,14 +476,14 @@ namespace MacShell
             try
             {
                 if (browser == null) browser = new SpotifyWindow(Step);
-                if (browser.IsOpen) { browser.Close(); return; }
-                Shell.Claim(); browser.Music(music); browser.Open(Spot, true);
+                if (browser.IsOpen) { browser.Close(); if (!Elsewhere) return; }
+                Shell.Claim(); browser.Music(music); browser.Open(Stand(true), true);
             }
             catch (Exception e) { Log.Error("spotify window", e); CloseBrowser(); }
         }
         protected override void More(List<DockMenu.Entry> entries)
         {
-            if (there != false) entries.Add(new DockMenu.Entry(browser != null && browser.IsOpen ? "Скрыть медиатеку" : "Показать медиатеку", ToggleLibrary));
+            if (there != false) entries.Add(new DockMenu.Entry(browser != null && browser.IsOpen && !Elsewhere ? "Скрыть медиатеку" : "Показать медиатеку", ToggleLibrary));
         }
     }
 
@@ -471,21 +553,18 @@ namespace MacShell
         void Drop() { var w = window; window = null; if (w != null) w.Dispose(); }
         protected override bool Using { get { return window != null && window.Using; } }
         // With the Dock the window goes and comes, but not again by itself after a game has covered it.
-        protected override void Seen(bool on)
+        protected override void Beside(bool on)
         {
             if (on) { if (wanted) { wanted = false; List(false); } }
-            else
-            {
-                if (window != null) { wanted = window.IsOpen && !(Spot.Monitor != null && Shell.IsFullscreen(Spot.Monitor)); window.Close(); }
-            }
+            else if (window != null) { wanted = window.IsOpen && !Covered; window.Close(); }
         }
         void List(bool focus)
         {
-            try { if (window == null) window = new DiscordWindow(link, now, OpenApp); if (window.IsOpen) window.Close(); else { if (focus) Shell.Claim(); window.Open(Spot, focus); } } catch (Exception e) { Log.Error("discord", e); Drop(); }
+            try { if (window == null) window = new DiscordWindow(link, now, OpenApp); if (window.IsOpen) { window.Close(); if (!focus || !Elsewhere) return; } if (focus) Shell.Claim(); window.Open(Stand(focus), focus); } catch (Exception e) { Log.Error("discord", e); Drop(); }
         }
         protected override void Changed() { if (window != null && window.Light != Theme.Light) { bool open = window.IsOpen; Drop(); if (open) List(false); } if (icon != Features.Config.DiscordIcon) { icon = !icon; Fill(); Reflow(); } if (Features.Config.DiscordId == id) return; id = Features.Config.DiscordId; link.Use(id); }
         protected override void OpenApp() { Bring("Discord", delegate { StartApp("Discord", "discord:"); }); }
-        protected override void More(List<DockMenu.Entry> l) { if (there != false && now.Stage == DiscordStage.Ready) l.Add(new DockMenu.Entry(window != null && window.IsOpen ? "Скрыть каналы" : "Показать каналы", delegate { List(true); })); l.Add(new DockMenu.Entry("Настройка…", delegate { Program.Open("--settings"); })); }
+        protected override void More(List<DockMenu.Entry> l) { if (there != false && now.Stage == DiscordStage.Ready) l.Add(new DockMenu.Entry(window != null && window.IsOpen && !Elsewhere ? "Скрыть каналы" : "Показать каналы", delegate { List(true); })); l.Add(new DockMenu.Entry("Настройка…", delegate { Program.Open("--settings"); })); }
 
         void Click()
         {
@@ -493,7 +572,6 @@ namespace MacShell
         }
         protected override FrameworkElement Build()
         {
-            strip = null; quick = null;
             if (there == false) return ClosedClient(WidgetArt.Discord(Pic));
             var s = now; bool ready = s.Stage == DiscordStage.Ready; string first, second;
             switch (s.Stage)
@@ -513,29 +591,30 @@ namespace MacShell
                     s.Stage == DiscordStage.Off && there == true ? "Открыть" : null;
                 return ClientStatus(WidgetArt.Discord(Pic), second, action, Click);
             }
-            var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(small ? 9 : 15, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
+            var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(small ? 9 : 15, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center }; var card = new Card(); parts = card;
             if (small || Features.Config.DiscordIcon)
             {
-                quick = Plain(first + ", " + second, Face(s), Pic, Click);
-                quick.Margin = new Thickness(small ? 0 : -6, 0, small ? 8 : 12, 0); row.Children.Add(quick);
+                card.Quick = Plain(first + ", " + second, Face(s), Pic, Click);
+                card.Quick.Margin = new Thickness(small ? 0 : -6, 0, small ? 8 : 12, 0); row.Children.Add(card.Quick);
             }
             if (!small)
             {
-                strip = new DockPanel { Margin = new Thickness(0, 3, 0, 0), Height = 23 };
+                card.Strip = new DockPanel { Margin = new Thickness(0, 3, 0, 0), Height = 23 };
                 var label = new ChatLabel(first, 13.5, FontWeights.SemiBold) { ToolTip = first };
-                var info = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Children = { label, strip } };
+                var info = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Children = { label, card.Strip } };
                 var b = Plain(first + ", " + second, info, 144, Click);
                 b.Margin = new Thickness(0, 0, 8, 0); row.Children.Add(b);
             }
-            RefreshStrip();
+            RefreshStrip(card);
             bool off = s.Mute || s.Deaf;
             row.Children.Add(Toggle(off ? "Включить микрофон" : "Выключить микрофон", "\uE720", ready && off, ready, delegate { if (s.Deaf) link.Set(false, false); else link.Set(!s.Mute, null); }));
             var ear = Toggle(s.Deaf ? "Включить звук" : "Выключить звук", "\uE7F6", ready && s.Deaf, ready, delegate { link.Set(null, !s.Deaf); }); ear.Margin = new Thickness(8, 0, 0, 0); row.Children.Add(ear); return row;
         }
-        DockPanel strip;
-        MenuBarModule.FlatButton quick;
-        void RefreshStrip()
+        sealed class Card { public DockPanel Strip; public MenuBarModule.FlatButton Quick; }
+        void RefreshStrip() { foreach (var c in plates.Select(p => p.Parts).OfType<Card>()) RefreshStrip(c); }
+        void RefreshStrip(Card card)
         {
+            var strip = card.Strip; var quick = card.Quick;
             var people = now.InChannel ? now.Members : null;
             string guild = now.InChannel ? now.Guild ?? "" : "Discord";
             if (quick != null) quick.ToolTip = (now.Channel ?? "Discord") + (people != null && people.Count > 0 ?

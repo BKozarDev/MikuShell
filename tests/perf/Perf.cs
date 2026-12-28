@@ -62,11 +62,12 @@ namespace MacShell
                 }
                 TaskbarSpace();
                 LauncherGeometry();
-                MonitorChecks(); PowerChecks(); DesktopChecks();
+                MonitorChecks(); PowerChecks(); DesktopChecks(); DockChecks();
                 if (args.Contains("spotify")) { SpotifyChecks(); Console.WriteLine("PASS"); return 0; }
                 if (pictures || quick) { SpotifyChecks(); ShelfChecks(); }
                 if (args.Contains("power")) { LivePower(); Console.WriteLine("PASS"); return 0; }
                 if (args.Contains("avatar")) { PublicAvatar(); Console.WriteLine("PASS"); return 0; }
+                if (args.Contains("docks")) { Console.WriteLine("PASS"); return 0; }
                 if (args.Contains("chats")) { ChatChecks(); Console.WriteLine("PASS"); return 0; }
                 if (args.Contains("launcher")) { LauncherChecks(args.Contains("gpu")); Console.WriteLine("PASS"); return 0; }
                 if (args.Contains("transitions")) { Transitions(); Console.WriteLine("PASS"); return 0; }
@@ -341,9 +342,13 @@ namespace MacShell
         static void ClientChanges()
         {
             var music = new TestPlayer(); var chat = new TestChat();
+#if CURRENT
+            var media = Plate(music); var voice = Plate(chat);
+#else
             var media = new Border(); var voice = new Border();
             typeof(Island).GetField("panel", Fields).SetValue(music, media);
             typeof(Island).GetField("panel", Fields).SetValue(chat, voice);
+#endif
             typeof(SpotifyModule).GetField("hear", Fields).SetValue(music, new DispatcherTimer());
             var state = typeof(SpotifyModule).GetField("music", Fields);
             state.SetValue(music, new CcMusic { Title = "На паузе", CanPlay = true });

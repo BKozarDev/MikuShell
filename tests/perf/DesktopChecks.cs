@@ -150,7 +150,7 @@ namespace MacShell
                 Check(first.WidthFor(row, 195, 1) == 0, "do not clip playback controls");
                 foreach (var player in new PlayerModule[] { first, second })
                 {
-                    typeof(Island).GetField("panel", Fields).SetValue(player, new Border());
+                    Plate(player);
                     Set(player, "hear", new DispatcherTimer());
                     typeof(PlayerModule).GetMethod("Clients", Fields).Invoke(player, new object[] { new ClientPresence() });
                 }
