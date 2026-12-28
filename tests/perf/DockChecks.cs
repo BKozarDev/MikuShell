@@ -23,9 +23,11 @@ namespace MacShell
         static void OverGame()
         {
             var at = Display("a", 0, true); at.Work = at.Bounds; var now = Display("a", 0, true); now.Work.Bottom = 900;
-            Check(StartModule.Same(at, new List<MonitorInfo> { Display("b", 1920, false), now }), "a game that gives up full screen closes the menu and opens it again");
-            now.Bounds.Right = 1280; Check(!StartModule.Same(at, new List<MonitorInfo> { now }), "the menu keeps the size of another resolution");
-            now.Bounds.Right = at.Bounds.Right; now.Scale = 1.25; Check(!StartModule.Same(at, new List<MonitorInfo> { now }), "the menu keeps another scale"); Check(!StartModule.Same(at, new List<MonitorInfo>()), "a menu on a monitor that has gone");
+            var other = Display("b", 1920, false); now.Handle = new IntPtr(7);
+            Check(MonitorInfo.Same(new List<MonitorInfo> { at, other }, new List<MonitorInfo> { other, now }), "a game that gives up full screen has the bars made anew and the menu closed");
+            Check(!MonitorInfo.Same(new List<MonitorInfo> { at }, new List<MonitorInfo> { now, other }) && !MonitorInfo.Same(new List<MonitorInfo> { at, other }, new List<MonitorInfo> { now }), "no bar on a new monitor, or one on a monitor that has gone");
+            now.Bounds.Right = 1280; Check(!at.Same(now), "the bar keeps the size of another resolution");
+            now.Bounds.Right = at.Bounds.Right; now.Scale = 1.25; Check(!at.Same(now), "the bar keeps another scale"); now.Scale = at.Scale; now.Primary = false; Check(!at.Same(now), "the tray icons stay on the former main monitor");
 
             var c = new Config(); Check(Config.Ids.Contains("winDock") && !c.On("winDock"), "the menu over a game is still the default"); c.Set("winDock", true); Check(c.Wanted("winDock"), "the Dock alone stays off");
             c.Set("start", false); Check(!c.Wanted("winDock"), "the Windows key is not ours"); c.Set("start", true); c.Set("dock", false); Check(!c.Wanted("winDock"), "no Dock to show");

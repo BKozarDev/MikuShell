@@ -263,6 +263,12 @@ namespace MacShell
         public IntPtr Handle; public RECT Bounds, Work; public bool Primary; public string Device; public double Scale;
         // The work area together with the distance that maximised windows keep: what panels at the edge go by.
         public RECT Inner { get { int g = (int)Math.Round(AppBar.Gap * Scale); return new RECT { Left = Math.Max(Bounds.Left, Work.Left - g), Top = Math.Max(Bounds.Top, Work.Top - g), Right = Math.Min(Bounds.Right, Work.Right + g), Bottom = Math.Min(Bounds.Bottom, Work.Bottom + g) }; } }
+        // The same place, size and scale. The work area and the handle may be others.
+        internal bool Same(MonitorInfo n)
+        {
+            return n.Device == Device && n.Scale == Scale && n.Primary == Primary && n.Bounds.Left == Bounds.Left && n.Bounds.Top == Bounds.Top && n.Bounds.Right == Bounds.Right && n.Bounds.Bottom == Bounds.Bottom;
+        }
+        internal static bool Same(List<MonitorInfo> a, List<MonitorInfo> b) { return a.Count == b.Count && a.All(m => b.Any(m.Same)); }
         public static List<MonitorInfo> All()
         {
             var list = new List<MonitorInfo>();
@@ -444,6 +450,7 @@ namespace MacShell
         {
             if (ev == 3) { if (hwnd != aligned) aligned = IntPtr.Zero; unseen.Remove(hwnd); Update(hwnd); CheckFullscreen(); return; }
             if (ev >= 0x8000 && (obj != 0 || child != 0 || hwnd == IntPtr.Zero)) return;
+            if (ev == 0x8002) Taskbar.Shown(hwnd);
             if (ev == 0x8000 && !Native.IsWindowVisible(hwnd))
             {
                 if (unseen.Count >= 1024) unseen.Clear(); // missed events can only cost an extra refresh
@@ -727,6 +734,12 @@ namespace MacShell
                 IntPtr m = Native.MonitorFromWindow(h, 2);
                 if (Native.ShowWindowAsync(h, Native.SW_HIDE) && m != IntPtr.Zero) needed.Add(m);
             }
+        }
+        // Explorer shows its taskbars again at every change of the displays, on each monitor. Until the next look of the timer they would stay in sight.
+        internal static void Shown(IntPtr h)
+        {
+            if (!active || peek) return; string c = Native.Class(h);
+            if (c == "Shell_TrayWnd" || c == "Shell_SecondaryTrayWnd") Apply();
         }
         public static bool Peeking { get { return peek; } }
         // Temporarily shows the real taskbar, for tray icons.
