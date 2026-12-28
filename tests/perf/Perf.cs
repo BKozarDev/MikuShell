@@ -62,7 +62,7 @@ namespace MacShell
                 }
                 TaskbarSpace();
                 LauncherGeometry();
-                MonitorChecks(); PowerChecks(); DesktopChecks();
+                MonitorChecks(); PowerChecks(); DesktopChecks(); DockChecks();
                 if (args.Contains("spotify")) { SpotifyChecks(); Console.WriteLine("PASS"); return 0; }
                 if (pictures || quick) { SpotifyChecks(); ShelfChecks(); }
                 if (args.Contains("power")) { LivePower(); Console.WriteLine("PASS"); return 0; }

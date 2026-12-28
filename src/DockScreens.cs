@@ -45,7 +45,15 @@ namespace MacShell
 
         internal static bool UsesEdge(MonitorInfo m)
         {
-            return Features.Active("dock") && (m.Primary || Features.Active("dockAll"));
+            return Features.Active("dock") && (m.Primary || Features.Active("dockAll") && Others(MonitorInfo.All(), CcNative.VirtualScreens()).Any(o => o.Device == m.Device));
+        }
+
+        // The monitors for a Dock besides the main one: not those that only a driver makes.
+        // When the main one is such too, as with Remote Desktop, all of them count.
+        internal static List<MonitorInfo> Others(List<MonitorInfo> screens, HashSet<string> driven)
+        {
+            var primary = screens.FirstOrDefault(m => m.Primary) ?? screens.FirstOrDefault();
+            return screens.Where(m => m.Device != primary.Device && (driven.Contains(primary.Device) || !driven.Contains(m.Device))).ToList();
         }
 
         internal static int Reservation(MonitorInfo m, bool hidden, double scale, double gap)
@@ -63,18 +71,18 @@ namespace MacShell
             if (screens.Count == 0) return;
             var primary = screens.FirstOrDefault(m => m.Primary) ?? screens[0];
             allScreens = Features.Active("dockAll");
+            var others = allScreens ? Others(screens, CcNative.VirtualScreens()) : new List<MonitorInfo>();
             foreach (var d in mirrors.ToArray())
             {
-                if (allScreens && d.mon.Device != primary.Device && screens.Any(m => m.Device == d.mon.Device)) continue;
+                if (others.Any(m => m.Device == d.mon.Device)) continue;
                 mirrors.Remove(d);
                 d.Stop();
             }
             if (mon.Device != primary.Device) bar.Release();
             PlaceOn(primary);
             if (!allScreens || !loaded) return;
-            foreach (var m in screens)
+            foreach (var m in others)
             {
-                if (m.Device == primary.Device) continue;
                 var mirror = mirrors.FirstOrDefault(d => d.mon.Device == m.Device);
                 if (mirror != null) { mirror.PlaceOn(m); continue; }
                 var next = new DockModule { owner = this, worker = worker, ui = ui };

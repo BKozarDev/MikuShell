@@ -582,6 +582,25 @@ namespace MacShell
             }
             return null;
         }
+        // The displays that exist only as a driver, for streaming and the like: nobody looks at them here. Empty when Windows does not tell.
+        public static HashSet<string> VirtualScreens()
+        {
+            var found = new HashSet<string>(); var real = new HashSet<string>();
+            uint n, k; if (GetDisplayConfigBufferSizes(2, out n, out k) != 0) return found;
+            var p = new byte[n * 72]; var m = new byte[k * 64]; if (QueryDisplayConfig(2, ref n, p, ref k, m, IntPtr.Zero) != 0) return found;
+            for (int i = 0; i < n; i++)
+            {
+                var source = Ask(1, 84, p, i * 72); var adapter = Ask(4, 276, p, i * 72 + 20); if (source == null) continue;
+                (Virtual(BitConverter.ToInt32(p, i * 72 + 36), adapter == null ? "" : Text(adapter, 20, 256)) ? found : real).Add(Text(source, 20, 64));
+            }
+            found.ExceptWith(real); return found; // the same picture on a real one
+        }
+        // Such a driver may call its output HDMI, so the adapter counts too: a graphics card is on PCI, a docking station on USB, this one is a device of software.
+        // 15, 16, 17: DISPLAYCONFIG_OUTPUT_TECHNOLOGY_MIRACAST, INDIRECT_WIRED, INDIRECT_VIRTUAL.
+        internal static bool Virtual(int output, string adapter)
+        {
+            return output == 17 || output != 15 && output != 16 && new[] { @"\\?\ROOT#", @"\\?\SWD#" }.Any(a => adapter.StartsWith(a, StringComparison.OrdinalIgnoreCase));
+        }
         static byte[] Ask(int what, int size, byte[] path, int at)
         {
             var b = new byte[size]; BitConverter.GetBytes(what).CopyTo(b, 0); BitConverter.GetBytes(size).CopyTo(b, 4); Array.Copy(path, at, b, 8, 12);
