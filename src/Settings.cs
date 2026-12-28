@@ -20,7 +20,7 @@ using System.Windows.Threading;
 [assembly: AssemblyTitle("Настройки MacShell")] // the name that the Dock and the top bar show for the settings window
 [assembly: AssemblyProduct("MacShell")]
 [assembly: AssemblyCopyright("Copyright (c) 2026 fallenqwe (https://github.com/fallenqwe/MacShell)")]
-[assembly: AssemblyVersion("1.6.0.0")] // also in CHANGELOG.md
+[assembly: AssemblyVersion("1.6.1.0")] // also in CHANGELOG.md
 
 namespace MacShell
 {
@@ -71,7 +71,7 @@ namespace MacShell
                 R("notes", "Уведомления как на Mac", "Всплывают справа сверху в виде баннеров Mac, часы открывают центр уведомлений.", "Всплывают справа снизу, часы открывают панель Windows.")); sections[1].Extra = BarRow;
             Add("Программы и окна", "\uECA5", 0xFF9F0A, R("start", "Launchpad", "Win и первая кнопка Dock открывают одно меню. Ctrl+Esc открывает «Пуск» Windows.", "Win и первая кнопка Dock открывают «Пуск» Windows."),
                 R("startFull", "На весь экран", "Сетка на весь экран. F11 меняет размер открытого меню.", "Компактное окно над Dock. F11 развернёт его на весь экран."),
-                R("shot", "Снимок монитора", "Win+Shift+X делает снимок в «Ножницах». Вставьте его по Ctrl+V.", "Win+Shift+X свободно для других программ."),
+                R("shot", "Снимок монитора", "Win+Shift+X копирует весь экран. Для снимка области без подтверждения выключите быструю разметку в «Ножницах».", "Win+Shift+X свободно для других программ."),
                 R("record", "Запись монитора", "Win+Shift+Z запускает и останавливает «Ножницы». Записывается системный звук без микрофона.", "Win+Shift+Z свободно для других программ."),
                 R("captureWindow", "По активному окну", "Для снимков и видео выбирать экран с активным окном.", "Сейчас выбирается монитор под указателем мыши."),
                 R("mission", "Все окна", "Обзор открытых окон, как Mission Control.", "Кнопки нет, по Win+Tab открывается обзор Windows."),
