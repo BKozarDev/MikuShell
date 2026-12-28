@@ -61,6 +61,17 @@ namespace MacShell
         void Give(Toast t, string why) { given = true; again = false; hard = t.Hard; key = t.Key; LastWhy = why; if (hard) Log.Write("notes: Windows shows this one: " + why); if (Found != null) Found(t); }
         internal static bool Visible(IntPtr h) { RECT r; int c; return h != IntPtr.Zero && Native.IsWindowVisible(h) && Native.GetWindowRect(h, out r) && r.Height > 2 && r.Width > 2 && (DwmGetWindowAttribute(h, 14, out c, 4) != 0 || c == 0); }
         [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr h, int a, out int v, int size);
+        // Windows can append the stack slot to a priority reminder's automation ID.
+        // Its content and actions still need to pass the same checks as an ordinary toast.
+        internal static bool SupportsView(string id)
+        {
+            if (id == "NormalToastView") return true;
+            const string priority = "PriorityToastView";
+            if (id == null || !id.StartsWith(priority, StringComparison.Ordinal)) return false;
+            for (int i = priority.Length; i < id.Length; i++)
+                if (id[i] < '0' || id[i] > '9') return false;
+            return true;
+        }
         void Step(IntPtr h)
         {
             if (!Visible(h)) { if (watching) { watching = given = false; key = null; view = dismiss = null; verbs.Clear(); if (Gone != null) Gone(); } return; }
@@ -69,7 +80,19 @@ namespace MacShell
             var views = new List<AutomationElement>(); Views(root, views, 0); if (views.Count == 0) { if (!given && ++tries == 9) Give(new Toast { Hard = true, Key = "", View = "" }, "nothing found"); return; } // it is still being built
             string ids = string.Join(" ", views.Select(i => string.Join(".", i.GetRuntimeId()))), id = ids + string.Join("\n", views.Select(i => i.Cached.Name)); if (given && id == key) { tries = 0; again = false; return; }
             if (views.Count > 1 && ++tries <= 8) { again = true; return; } // one goes, the next comes
-            var t = new Toast { Key = id, View = ids }; var v = new List<AutomationElement>(); AutomationElement x = null; bool odd = views.Count != 1 || views[0].Cached.AutomationId != "NormalToastView"; odd_ = views.Count != 1 ? views.Count + " at once" : odd ? "view " + views[0].Cached.AutomationId : null; typing = Native.GetForegroundWindow() == h; if (!odd) Take(views[0], t, v, ref x, ref odd);
+            var t = new Toast { Key = id, View = ids };
+            var v = new List<AutomationElement>(); AutomationElement x = null;
+            var kind = views[0].Cached.AutomationId;
+            bool odd = views.Count != 1 || !SupportsView(kind);
+            odd_ = views.Count != 1 ? views.Count + " at once" : odd ? "unknown view" : null;
+            typing = Native.GetForegroundWindow() == h;
+            if (!odd) Take(views[0], t, v, ref x, ref odd);
+            // A reminder can stay up indefinitely. Never strand its dismissal off screen.
+            if (!odd && kind != "NormalToastView" && x == null)
+            {
+                if (++tries <= 8) { again = true; return; }
+                odd = true; odd_ = "missing dismissal";
+            }
             if (!odd && t.Title.Length == 0 && t.Body.Length == 0 && ++tries <= 8) return;
             view = views[0]; verbs = v; dismiss = x; tries = 0; LastMs = w.Elapsed.TotalMilliseconds; t.Hard = odd || (t.Title.Length == 0 && t.Body.Length == 0) || t.Buttons.Count + (t.Reply ? 1 : 0) > 3; Give(t, t.Hard ? "special, " + (odd_ ?? (odd ? "a control" : t.Buttons.Count + " buttons, reply " + t.Reply)) : "banner");
         }
@@ -132,7 +155,13 @@ namespace MacShell
             shadow = new SpotShadow(Radius) { VerticalAlignment = VerticalAlignment.Top, HorizontalAlignment = HorizontalAlignment.Left };
             root = new Grid { Margin = new Thickness(Pad, Gap, Gap, Low), HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top, RenderTransform = slide }; root.Children.Add(shadow); root.Children.Add(panel);
             var x = MenuBarModule.Glyph("\uE711", 8.5); x.HorizontalAlignment = HorizontalAlignment.Center; var b = new MenuBarModule.FlatButton(x, new Thickness(0), 10) { Width = 20, Height = 20, NormalBrush = Theme.Dismiss, HoverBrush = Theme.DismissHover, Outline = Theme.Stroke, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(-7, -7, 0, 0), Opacity = 0 };
-            AutomationProperties.SetName(b, "Убрать"); b.Click += delegate { if (!Own && !gone && now != null) reader.Press(-2, now.Key, delegate { }); Out(); }; cross = b; root.Children.Add(b);
+            AutomationProperties.SetName(b, "Убрать"); b.Click += delegate
+            {
+                var t = now;
+                if (!Own && !gone && t != null) reader.Press(-2, t.Key, ok => { if (!ok) toasts.Native(t.Number); });
+                Out();
+            };
+            cross = b; root.Children.Add(b);
             root.MouseEnter += delegate { cross.Opacity = 1; leave.Stop(); }; root.MouseLeave += delegate { cross.Opacity = 0; if (gone) Wait(700); };
             var outer = new Grid { LayoutTransform = zoom, ClipToBounds = true }; outer.Children.Add(root);
             win = new Window { Title = "Уведомление MacShell", WindowStyle = WindowStyle.None, AllowsTransparency = true, Background = Brushes.Transparent, ResizeMode = ResizeMode.NoResize, ShowInTaskbar = false, ShowActivated = false, Topmost = true, Content = outer, UseLayoutRounding = true, SnapsToDevicePixels = true, Width = 10, Height = 10, Left = -32000, Top = -32000 };

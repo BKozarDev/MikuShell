@@ -92,6 +92,29 @@ namespace MacShell
             return "Остановите запись на панели «Ножниц».";
         }
 
+        // A full-monitor rectangle needs the resize handles for its last pixel.
+        // Keep the original UIA provider: once the selection is made the button
+        // leaves the visual tree, but the same provider still controls the next snip.
+        internal static bool WithMarkup(Func<ToggleState> read, Action toggle, Func<bool> select)
+        {
+            var state = read();
+            if (state == ToggleState.On) return select();
+            if (state != ToggleState.Off) return false;
+            bool selected, restored = false;
+            try
+            {
+                toggle();
+                selected = Wait(650, () => read() == ToggleState.On) && select();
+            }
+            finally
+            {
+                // Restore before CaptureButton dismisses the overlay, including on cancellation.
+                if (read() == ToggleState.On) toggle();
+                restored = Wait(650, () => read() == ToggleState.Off);
+            }
+            return selected && restored;
+        }
+
         internal string Execute(bool video, MonitorInfo monitor, IntPtr previous, Func<bool> cancelled)
         {
             if (!Wait(1800, Released) || cancelled()) return null;
@@ -124,10 +147,11 @@ namespace MacShell
                 && Owner(Native.GetForegroundWindow()) == pid && Same(bounds, handle);
             if (!Wait(900, () => !valid() || Find(root, areaId) != null)) return "Выберите прямоугольник в «Ножницах».";
             if (!valid()) return null;
+            AutomationElement corner = null;
+            Func<bool> select = () => valid() && Drag(handle, bounds) &&
+                Wait(1100, () => !valid() || (corner = Find(root, "BottomRightHandle")) != null) && corner != null;
             if (!video)
             {
-                // Without the edit step a rectangle is copied on mouse-up, one pixel
-                // short on each axis. Don't change the user's Quick markup preference.
                 var markup = Find(root, "LiveAnnotationModeToggleButton");
                 if (markup == null)
                     foreach (var h in Windows("XamlWindow", pid))
@@ -136,13 +160,13 @@ namespace MacShell
                         if (markup != null) break;
                     }
                 object toggle;
-                if (markup == null || !markup.TryGetCurrentPattern(TogglePattern.Pattern, out toggle)
-                    || ((TogglePattern)toggle).Current.ToggleState != ToggleState.On)
-                    return "Включите быструю разметку в «Ножницах».";
+                if (markup == null || !markup.TryGetCurrentPattern(TogglePattern.Pattern, out toggle))
+                    return "В «Ножницах» недоступна быстрая разметка.";
+                var button = (TogglePattern)toggle;
+                if (!valid()) return null;
+                if (!WithMarkup(() => button.Current.ToggleState, button.Toggle, select)) return valid() ? Manual : null;
             }
-            if (!valid() || !Drag(handle, bounds)) return Manual;
-            AutomationElement corner = null;
-            if (!Wait(1100, () => !valid() || (corner = Find(root, "BottomRightHandle")) != null)) return Manual;
+            else if (!select()) return valid() ? Manual : null;
             if (!valid()) return null;
             // The last addressable pixel is (width - 1, height - 1), whereas the
             // rectangle uses exclusive right and bottom coordinates. Extend with the
@@ -164,7 +188,7 @@ namespace MacShell
             if (!video)
             {
                 var capture = Find(root, "CaptureButton");
-                return valid() && Invoke(capture) ? null : Manual;
+                return valid() && Same(bounds, Find(root, canvas)) && Invoke(capture) ? null : Manual;
             }
             if (!SetSound(root, "MicrophoneToggleButton", false, valid) || !SetSound(root, "SystemAudioToggleButton", true, valid))
                 return "Проверьте системный звук и микрофон в «Ножницах».";

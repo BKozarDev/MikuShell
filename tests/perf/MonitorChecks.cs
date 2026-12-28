@@ -17,6 +17,32 @@ namespace MacShell
     {
         static void MonitorChecks()
         {
+            foreach (var id in new[] { "NormalToastView", "PriorityToastView", "PriorityToastView3", "PriorityToastView12" })
+                Check(ToastReader.SupportsView(id), "supported toast routed to Windows: " + id);
+            foreach (var id in new[] { null, "", "NormalToastViewExtra", "PriorityToastView-1", "PriorityToastView3x", "IncomingCallToastView" })
+                Check(!ToastReader.SupportsView(id), "unknown notification claimed: " + id);
+            foreach (var original in new[] { ToggleState.On, ToggleState.Off, ToggleState.Indeterminate })
+            foreach (var outcome in new[] { "ok", "cancel", "exception" })
+            {
+                int changes = 0, attempts = 0;
+                var state = original;
+                Action toggle = () => { changes++; state = state == ToggleState.Off ? ToggleState.On : ToggleState.Off; };
+                bool ready = false, failed = false;
+                try
+                {
+                    ready = SnippingTool.WithMarkup(() => state, toggle, () =>
+                    {
+                        attempts++;
+                        Check(state == ToggleState.On, "selection without resize handles");
+                        if (outcome == "exception") throw new ElementNotAvailableException();
+                        return outcome == "ok";
+                    });
+                }
+                catch (ElementNotAvailableException) { failed = true; }
+                Check(changes == (original == ToggleState.Off ? 2 : 0) && state == original, "Win+Shift+S preference changed");
+                Check(attempts == (original == ToggleState.Indeterminate ? 0 : 1), "selection count");
+                Check(ready == (attempts != 0 && outcome == "ok") && failed == (attempts != 0 && outcome == "exception"), "unexpected selection result");
+            }
             var config = new Config();
             Check(config.Wanted("barOnWin") && config.Wanted("shot") && config.Wanted("record") && !config.Wanted("captureWindow"), "new defaults");
             foreach (bool start in new[] { false, true })
