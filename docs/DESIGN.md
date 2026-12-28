@@ -70,7 +70,7 @@
 | Volume.cs | AppVolume | громкость одной программы (Spotify или Яндекс Музыки), как в микшере Windows |
 | IslandWindow.cs | IslandWindow | окошко над островком: шапка, растягивание с памятью размера, возврат в игру; от него TelegramWindow, DiscordWindow и SpotifyWindow |
 | DiscordWindow.cs, DiscordRows.cs | DiscordWindow | серверы, каналы, участники и переписка через страницу Discord |
-| DiscordLink.cs, DiscordVoice.cs, DiscordFaces.cs | DiscordLink, DiscordMember, DiscordFaces | локальное соединение, события голоса и загрузка аватарок в память |
+| DiscordLink.cs, DiscordVoice.cs, DiscordShare.cs, DiscordFaces.cs | DiscordLink, DiscordMember, DiscordFaces | локальное соединение, события голоса, показ экрана и загрузка аватарок в память |
 | ChatLabel.cs, EmojiRaster.cs | ChatLabel, EmojiCache, EmojiRaster | подписи каналов и участников, цветные эмодзи через DirectWrite и Direct2D |
 | Telegram.cs, Web.cs | TelegramModule, WebView | островок и окошко чатов (WebView2), карточки сообщений |
 | Switch.cs | SwitchModule, TabKey | Alt+Tab и Win+Tab |

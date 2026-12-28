@@ -64,15 +64,16 @@ namespace MacShell
 
         public DiscordLink(string id, Action<DiscordState> told) { this.id = id ?? ""; this.told = told; thread = new Thread(Run) { IsBackground = true, Name = "Discord" }; thread.Start(); }
         public void Wake() { if (pipe == null && id.Length > 0 && !stop) wake.Set(); }
-        public void Use(string other) { lock (session) { id = other ?? ""; renew = true; generation++; Cut(); } wake.Set(); }
-        public void Stop() { lock (session) { stop = true; generation++; Cut(); } wake.Set(); }
+        public void Use(string other) { lock (session) { if (id != (other ?? "")) wanted = asked = false; id = other ?? ""; EndQuestion(); renew = true; generation++; Cut(); } wake.Set(); }
+        public void Stop() { lock (session) { stop = true; wanted = false; EndQuestion(); generation++; Cut(); } wake.Set(); }
         void Cut() { var p = pipe; if (p != null) try { p.Dispose(); } catch (Exception) { } }
 
         // The user has clicked: only then does Discord show its question.
-        public void Consent()
+        public void Consent() { Authorize(false); }
+        void Authorize(bool share)
         {
             var b = new byte[48]; using (var r = RandomNumberGenerator.Create()) r.GetBytes(b); string proof = Url(b), challenge; using (var h = SHA256.Create()) challenge = Url(h.ComputeHash(Encoding.ASCII.GetBytes(proof)));
-            Try(delegate { verifier = proof; Tell(DiscordStage.Asking); Send("AUTHORIZE", new Dictionary<string, object> { { "client_id", client }, { "scopes", Scopes }, { "code_challenge", challenge }, { "code_challenge_method", "S256" } }); });
+            Try(delegate { verifier = proof; forShare = share; Tell(DiscordStage.Asking); Send("AUTHORIZE", new Dictionary<string, object> { { "client_id", client }, { "scopes", share ? Scopes.Concat(ShareScopes).ToArray() : Scopes }, { "code_challenge", challenge }, { "code_challenge_method", "S256" } }); });
         }
         public void Set(bool? mute, bool? deaf)
         {
@@ -120,11 +121,11 @@ namespace MacShell
             }
         }
         readonly PendingReplies waiting = new PendingReplies();
-        void Ask(string cmd, Dictionary<string, object> args, Action<Dictionary<string, object>> back)
+        void Ask(string cmd, Dictionary<string, object> args, Action<Dictionary<string, object>> back, Func<bool> stillWanted = null)
         {
             Try(delegate
             {
-                if (now.Stage != DiscordStage.Ready) return;
+                if (now.Stage != DiscordStage.Ready || (stillWanted != null && !stillWanted())) return;
                 string n = "a" + Interlocked.Increment(ref asks);
                 waiting.Add(n, back);
                 Write(1, Json(new Dictionary<string, object> { { "nonce", n }, { "cmd", cmd }, { "args", args ?? new Dictionary<string, object>() } }));
@@ -151,7 +152,7 @@ namespace MacShell
         void Check() { if (stop || renew || generation != connection || pipe == null) throw new EndOfStreamException(); }
         static string Url(byte[] b) { return Convert.ToBase64String(b).TrimEnd('=').Replace('+', '-').Replace('/', '_'); }
 
-        void Tell(DiscordStage s, string error = null) { DiscordState c; lock (now) { now.Stage = s; now.Error = error; if (s != DiscordStage.Ready) { now.Members = null; now.InChannel = now.Mute = now.Deaf = false; now.Channel = now.ChannelId = now.Guild = now.GuildId = now.Icon = null; } c = now.Copy(); } told(c); }
+        void Tell(DiscordStage s, string error = null) { DiscordState c; lock (now) { now.Stage = s; now.Error = error; if (s != DiscordStage.Ready) { now.Members = null; now.InChannel = now.Mute = now.Deaf = now.CanShare = now.Sharing = now.NoShare = false; now.Channel = now.ChannelId = now.Guild = now.GuildId = now.Icon = null; } c = now.Copy(); } told(c); }
         void Tell(Action<DiscordState> set) { DiscordState c; lock (now) { set(now); c = now.Copy(); } told(c); }
 
         // ---------------------------------------------------------------- the thread
@@ -160,12 +161,12 @@ namespace MacShell
             string said = null;
             while (!stop)
             {
-                string me; lock (session) { if (stop) break; renew = false; connection = ++generation; me = client = id; verifier = null; }
+                string me; lock (session) { if (stop) break; renew = false; connection = ++generation; me = client = id; EndQuestion(); }
                 if (me == "") { Tell(DiscordStage.NoId); wake.WaitOne(); continue; }
                 try { for (int i = 0; i < 10 && !stop && !renew; i++) if (WaitNamedPipe(@"\\.\pipe\discord-ipc-" + i, 1) && Connect(i)) { Talk(me); break; } }
                 catch (Later) { Tell(DiscordStage.Refused, "Нет связи с Discord"); offline = Math.Min(offline + 1, 6); Cut(); wake.WaitOne(15000 << offline); }
                 catch (Exception e) { if (!stop && !renew) { string m = e.GetBaseException().GetType().Name; if (m != said && !(e is EndOfStreamException) && !(e is ObjectDisposedException)) Log.Write("discord: " + m); said = m; } }
-                finally { Cut(); pipe = null; waiting.Clear(); }
+                finally { EndQuestion(); Cut(); pipe = null; waiting.Clear(); }
                 if (stop || renew) continue; if (now.Stage != DiscordStage.Refused) Tell(DiscordStage.Off); wake.WaitOne(5000);
             }
         }
@@ -221,17 +222,25 @@ namespace MacShell
             if (evt == "ERROR") { Failed(cmd, Num(d, "code")); return; }
             if (cmd == "DISPATCH")
             {
-                if (evt == "READY") { var t = Load(); if (t == null) Tell(DiscordStage.NoConsent); else { Tell(DiscordStage.Joining); if (t.Until < DateTime.UtcNow.AddDays(1)) { var n = Renew(t); if (n != null) t = n; else if (now.Stage == DiscordStage.NoConsent) t = null; else if (t.Until <= DateTime.UtcNow) throw new Later(); else Tell(DiscordStage.Joining); refreshed = n != null; } if (t != null) Auth(t); } }
+                if (evt == "READY") { if (!AskFirst()) SignIn(); }
                 else if (evt == "VOICE_SETTINGS_UPDATE") Voice(d);
                 else if (evt == "VOICE_CHANNEL_SELECT") Channel(Str(d, "channel_id"));
+                else if (evt == ShareEvent) { bool? on = Shares(d); if (on.HasValue && now.Stage == DiscordStage.Ready && now.CanShare && now.InChannel) Tell(s => s.Sharing = on.Value); }
                 else if (Array.IndexOf(VoiceEvents, evt) >= 0) MemberEvent(evt, d);
                 return;
             }
             switch (cmd)
             {
-                case "AUTHORIZE": { if (verifier == null) break; var t = Exchange_("authorization_code", new Dictionary<string, string> { { "code", Str(d, "code") }, { "code_verifier", verifier }, { "redirect_uri", Redirect } }); verifier = null; if (t != null) Auth(t); else Tell(DiscordStage.Refused, "Проверьте Public Client и Redirects"); break; }
+                case "AUTHORIZE":
+                    if (verifier == null) break;
+                    bool screen = forShare; string proof = verifier; EndQuestion();
+                    var token = Exchange_("authorization_code", new Dictionary<string, string> { { "code", Str(d, "code") }, { "code_verifier", proof }, { "redirect_uri", Redirect } });
+                    if (token != null) Auth(token); else if (screen) SignIn(); else Tell(DiscordStage.Refused, "Проверьте Public Client и Redirects");
+                    break;
                 case "AUTHENTICATE":
-                    Tell(DiscordStage.Ready); Send("SUBSCRIBE", new Dictionary<string, object>(), "VOICE_SETTINGS_UPDATE"); Send("SUBSCRIBE", new Dictionary<string, object>(), "VOICE_CHANNEL_SELECT"); Send("GET_VOICE_SETTINGS", null); Send("GET_SELECTED_VOICE_CHANNEL", null); break;
+                    Tell(DiscordStage.Ready); Send("SUBSCRIBE", new Dictionary<string, object>(), "VOICE_SETTINGS_UPDATE"); Send("SUBSCRIBE", new Dictionary<string, object>(), "VOICE_CHANNEL_SELECT"); Send("GET_VOICE_SETTINGS", null); Send("GET_SELECTED_VOICE_CHANNEL", null);
+                    { bool may = MayShare(d); if (may || asked) Tell(s => { s.CanShare = may; s.NoShare = !may; }); if (may) Send("SUBSCRIBE", new Dictionary<string, object>(), ShareEvent); }
+                    break;
                 case "GET_VOICE_SETTINGS": case "SET_VOICE_SETTINGS": Voice(d); break;
                 case "GET_SELECTED_VOICE_CHANNEL":
                     if (d == null) { Channel(null); break; } ListenTo(Str(d, "id")); Name(d); break;
@@ -239,22 +248,34 @@ namespace MacShell
                 case "GET_GUILD": Tell(s => { if (s.InChannel && s.GuildId == Str(d, "id")) { s.Guild = Str(d, "name"); s.Icon = ServerIcon(d); } }); break;
             }
         }
+        void SignIn()
+        {
+            var t = Load(); if (t == null) { Tell(DiscordStage.NoConsent); return; }
+            Tell(DiscordStage.Joining);
+            if (t.Until < DateTime.UtcNow.AddDays(1)) { var n = Renew(t); if (n != null) t = n; else if (now.Stage == DiscordStage.NoConsent) t = null; else if (t.Until <= DateTime.UtcNow) throw new Later(); else Tell(DiscordStage.Joining); refreshed = n != null; }
+            if (t != null) Auth(t);
+        }
         void Failed(string cmd, int code)
         {
-            Log.Write("discord: request refused, code " + code);
-            if (cmd == "AUTHORIZE") Tell(DiscordStage.Refused, "Нажмите, чтобы повторить");
+            Log.Write("discord: " + cmd + " refused, code " + code);
+            if (cmd == "AUTHORIZE")
+            {
+                if (verifier == null) return;
+                bool screen = forShare; EndQuestion();
+                if (screen) SignIn(); else Tell(DiscordStage.Refused, "Нажмите, чтобы повторить");
+            }
             else if (cmd == "AUTHENTICATE") { if (refreshed) { Tell(DiscordStage.NoConsent); return; } var t = Renew(Load()); if (t != null) Auth(t); else if (now.Stage != DiscordStage.NoConsent) throw new Later(); }
             else if (cmd == "SET_VOICE_SETTINGS") Send("GET_VOICE_SETTINGS", null); // show what is really so
         }
         void Voice(Dictionary<string, object> d) { if (d == null) return; object a = Get(d, "mute"), b = Get(d, "deaf"); Tell(s => { if (a is bool) s.Mute = (bool)a; if (b is bool) s.Deaf = (bool)b; }); }
         void Channel(string c)
         {
-            ListenTo(c); if (c == null) { Tell(s => { s.Members = null; s.InChannel = false; s.Channel = s.ChannelId = s.Guild = s.GuildId = s.Icon = null; }); return; }
-            Tell(s => { s.Members = null; s.InChannel = true; s.Channel = "…"; s.ChannelId = c; s.Guild = s.GuildId = s.Icon = null; }); Send("GET_CHANNEL", new Dictionary<string, object> { { "channel_id", c } });
+            ListenTo(c); if (c == null) { Tell(s => { s.Members = null; s.Sharing = s.InChannel = false; s.Channel = s.ChannelId = s.Guild = s.GuildId = s.Icon = null; }); return; }
+            Tell(s => { if (s.ChannelId != c) s.Sharing = false; s.Members = null; s.InChannel = true; s.Channel = "…"; s.ChannelId = c; s.Guild = s.GuildId = s.Icon = null; }); Send("GET_CHANNEL", new Dictionary<string, object> { { "channel_id", c } });
         }
         void Name(Dictionary<string, object> d)
         {
-            string g = Str(d, "guild_id"); var people = Roster(d); Tell(s => { s.Members = people; s.InChannel = true; s.Channel = Str(d, "name") ?? ""; s.ChannelId = Str(d, "id"); s.Guild = s.Icon = null; s.GuildId = g; });
+            string g = Str(d, "guild_id"); var people = Roster(d); Tell(s => { if (s.ChannelId != Str(d, "id")) s.Sharing = false; s.Members = people; s.InChannel = true; s.Channel = Str(d, "name") ?? ""; s.ChannelId = Str(d, "id"); s.Guild = s.Icon = null; s.GuildId = g; });
             if (!string.IsNullOrEmpty(g)) Send("GET_GUILD", new Dictionary<string, object> { { "guild_id", g } });
         }
         void Auth(Token t) { Check(); if (t.Id != client) return; Send("AUTHENTICATE", new Dictionary<string, object> { { "access_token", t.Access } }); }

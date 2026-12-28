@@ -53,7 +53,7 @@ namespace MacShell
             Request();
         }
         // The monitor that the program in front covers.
-        static MonitorInfo InFront()
+        internal static MonitorInfo InFront()
         {
             var front = Native.GetForegroundWindow();
             IntPtr on = Native.MonitorFromWindow(front, 0); uint pid;
