@@ -36,7 +36,7 @@
 | Core.cs, Program.cs | общие | окна, мониторы, значки, панель задач, запуск |
 | Motion.cs | Motion | переходы панелей, нажатия, подсветка, движение Dock |
 | Core.cs | Shell, AppBar | Окно без рамки размером с монитор выравнивается только в фокусе и только при точном совпадении смещения с зарезервированными краями MacShell. После переноса проверяем геометрию заново. |
-| Dock.cs, DockScreens.cs | DockModule | Один обход окон и один список закреплений. На каждом экране отдельные AppBar, масштаб и анимации. Виртуальные экраны (`CcNative.VirtualScreens`: адаптер не видеокарта, а программный драйвер) пропускаются, если такой сам не основной. Плееры и чаты привязаны к основной панели. |
+| Dock.cs, DockScreens.cs | DockModule | Один обход окон и один список закреплений. На каждом экране отдельные AppBar, масштаб и анимации. Виртуальные экраны (`CcNative.VirtualScreens`: адаптер не видеокарта, а программный драйвер) пропускаются, если такой сам не основной. Плееры и чаты стоят у основной панели, с функцией `widgetsAll` у каждой. |
 | ShelfWindow.cs, ShelfBrowser.cs, ShelfCards.cs, ShelfEdit.cs | ShelfWindow | Геймпад и пейзаж входят в каждый Dock. Окно привязано к экрану вызова. Файловые наблюдатели и таймеры действуют только в открытом окне. |
 | ShelfFiles.cs, ShelfArt.cs | ShelfCatalog | Данные и настройки коллекции, фоновые превью. В сетке только видимые строки и по одной с каждого края. Кэш до 64 элементов и 28 МиБ декодированных пикселей. |
 | SteamFiles.cs, GameLibrary.cs | GameLibrary | Локальные манифесты, ярлыки, реестр и папки. Формат [Steam AppInfo](https://github.com/xPaw/SteamAppInfo) версий 39–42 и [протокол Epic](https://dev.epicgames.com/docs/epic-games-store/protocol-activation). |
@@ -62,7 +62,7 @@
 | Banner.cs | ToastReader, BannerWindow | читает уведомление Windows через UI Automation и рисует баннер |
 | Start.cs | StartModule, WinKey, StartPins | сочетания клавиш и закреплённые программы в `start.txt` |
 | Launcher.cs, LauncherBrowse.cs | StartWindow | оба режима Launchpad, поиск, вкладки, папки и действия |
-| Widgets.cs, WidgetClients.cs, WidgetArt.cs | Island, WidgetClients, WidgetArt, PlayerModule, SpotifyModule, YandexModule, DiscordModule | островки у Dock и проверка запущенных программ |
+| Widgets.cs, WidgetClients.cs, WidgetArt.cs | Island, IslandPlate, WidgetClients, WidgetArt, PlayerModule, SpotifyModule, YandexModule, DiscordModule | островки у Dock и проверка запущенных программ. У островка одно подключение к своей программе и `IslandPlate` возле каждой панели, окошко одно и открывается над той плашкой, на которую нажали |
 | DevicePower.cs, PeripheralHid.cs, PowerView.cs | DevicePower, BluetoothPower, PeripheralHid, PowerView | один опрос для всех мониторов, индикация и список заряда |
 | MonitorCapture.cs, SnippingTool.cs | MonitorCapture, SnippingTool | два RegisterHotKey, выбор экрана, UI Automation только для «Ножниц» |
 | SpotifyWindow.cs, SpotifyLibrary.cs | SpotifyWindow, SpotifyBrowser, SpotifyDesktop, SpotifyPage | интерфейс над Dock, команды и чтение загруженной медиатеки через UI Automation |

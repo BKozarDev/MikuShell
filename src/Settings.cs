@@ -55,7 +55,8 @@ namespace MacShell
             this.signal = signal; Title = Name_; Width = 800; Height = 600; MinWidth = 700; MinHeight = 420; WindowStartupLocation = WindowStartupLocation.CenterScreen;
             FontFamily = Theme.Font; FontSize = 13; UseLayoutRounding = true;
             Add("Dock", "\uE90E", 0x0A84FF, R("dock", "Dock", "Панель со значками программ внизу экрана.", "Снова работает панель задач Windows."),
-                R("dockAll", "Dock на всех мониторах", "Закрепления, игры и обои общие. Чаты и плееры остаются на основном экране.", "Dock только на основном мониторе."),
+                R("dockAll", "Dock на всех мониторах", "Закрепления, игры и обои общие. На виртуальных экранах Dock нет.", "Dock только на основном мониторе."),
+                R("widgetsAll", "Виджеты на всех мониторах", "Чаты и плееры есть у каждого Dock. Окно открывается там, где вы нажали.", "Чаты и плееры остаются на основном экране."),
                 R("hide", "Скрывать Dock", "Для показа подведите указатель к нижнему краю экрана.", "Dock виден всегда."),
                 R("mini", "Сворачивание в значок", "Окно улетает в значок своей программы и вылетает из него.", "Обычная анимация Windows."),
                 R("wins", "Окна как на Mac", "Щелчок в Dock показывает все окна программы. Подсказки макетов Windows скрыты.", "Щелчок в Dock и подсказки как в Windows."),
@@ -606,7 +607,7 @@ namespace MacShell
                 r.Note.Visibility = r.Note.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible; r.Again.Visibility = failed && can && !fresh ? Visibility.Visible : Visibility.Collapsed; r.View.Opacity = can ? 1 : 0.85;
             }
         }
-        static string Needed(string id) { return id == "dock" ? "Dock" : id == "bar" ? "верхняя полоса" : id == "start" ? "Launchpad" : id == "mission" ? "обзор «Все окна»" : "поиск"; }
+        static string Needed(string id) { return id == "dock" ? "Dock" : id == "dockAll" ? "Dock на всех мониторах" : id == "bar" ? "верхняя полоса" : id == "start" ? "Launchpad" : id == "mission" ? "обзор «Все окна»" : "поиск"; }
     }
 
     // The macOS switch.

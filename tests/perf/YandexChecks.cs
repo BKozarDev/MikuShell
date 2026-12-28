@@ -42,8 +42,7 @@ namespace MacShell
         }
         static void YandexClicks(TestYandex yandex, TestPlayer spotify)
         {
-            var mine = new Border(); var other = new Border(); var players = new PlayerModule[] { yandex, spotify };
-            typeof(Island).GetField("panel", Fields).SetValue(yandex, mine); typeof(Island).GetField("panel", Fields).SetValue(spotify, other);
+            var mine = Plate(yandex); var other = Plate(spotify); var players = new PlayerModule[] { yandex, spotify };
             foreach (var p in players) { Set(p, "hear", new DispatcherTimer()); Set(p, "music", new CcMusic { Title = "Песня", Artist = "Автор", CanPlay = true }); }
             Action<bool, bool> clients = (y, s) =>
             {

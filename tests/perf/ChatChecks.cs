@@ -149,7 +149,7 @@ namespace MacShell
             protected override void OpenApp() { Starts++; }
             public void CheckStates()
             {
-                panel = new Border();
+                var panel = Plate(this);
                 var type = typeof(TelegramModule);
                 var refresh = (Action)Delegate.CreateDelegate(typeof(Action), this, type.GetMethod("Refresh", Fields));
                 Action<bool, int> set = (running, count) =>

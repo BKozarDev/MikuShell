@@ -28,6 +28,18 @@ namespace MacShell
             return root.mirrors.FirstOrDefault(d => !d.stopped && d.mon.Handle == m) ?? root;
         }
 
+        // The Docks that have the islands beside them.
+        internal static List<DockModule> WithWidgets
+        {
+            get
+            {
+                var l = new List<DockModule>(); var root = current;
+                if (root == null || root.stopped) return l;
+                l.Add(root); if (Features.Active("widgetsAll")) l.AddRange(root.mirrors.Where(d => !d.stopped));
+                return l;
+            }
+        }
+
         internal static IntPtr BackOn(MonitorInfo m) { return OnScreen(m)?.back?.Handle ?? IntPtr.Zero; }
 
         internal static IntPtr BackAt(RECT icon)

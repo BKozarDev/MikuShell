@@ -2,14 +2,24 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Controls;
+using System.Windows.Threading;
 
 namespace MacShell
 {
-    // Which monitors get a Dock.
+    // Which monitors get a Dock, and the plates of one widget beside several of them.
     static partial class Perf
     {
         static MonitorInfo Display(string name, int left, bool first) { return new MonitorInfo { Device = name, Scale = 1, Primary = first, Bounds = new RECT { Left = left, Right = left + 1920, Bottom = 1080 } }; }
         static void DockChecks()
+        {
+            Screens(); Plates();
+            var c = new Config(); c.Set("dockAll", true); Check(Config.Ids.Contains("widgetsAll") && !c.On("widgetsAll"), "the widgets stay on the main monitor");
+            c.Set("widgetsAll", true); Check(c.Wanted("widgetsAll"), "widgets on every monitor stay off"); c.Set("dockAll", false); Check(!c.Wanted("widgetsAll"), "widgets without a Dock");
+        }
+        static void Screens()
         {
             var main = Display("a", 0, true); var other = Display("b", 1920, false); var driver = Display("v", 3840, false); var all = new List<MonitorInfo> { driver, main, other };
             Func<string[], string> with = driven => string.Join(" ", DockModule.Others(all, new HashSet<string>(driven)).Select(m => m.Device));
@@ -21,6 +31,51 @@ namespace MacShell
             Check(CcNative.Virtual(5, driven_) && CcNative.Virtual(17, remote) && CcNative.Virtual(0, remote), "a virtual monitor taken for a real one");
             Check(!CcNative.Virtual(16, station) && !CcNative.Virtual(15, remote) && !CcNative.Virtual(5, ""), "a monitor on USB or in the air, or an unknown one, taken for a virtual one");
             Console.WriteLine("virtual screens here: " + string.Join(" ", CcNative.VirtualScreens().DefaultIfEmpty("none")));
+        }
+
+        // The content of a widget on one more monitor.
+        static Border Plate(Island island, bool narrow = false, DockModule dock = null)
+        {
+            var p = new IslandPlate(dock ?? new DockModule()) { Panel = new Border(), Small = narrow }; ((List<IslandPlate>)typeof(Island).GetField("plates", Fields).GetValue(island)).Add(p); return p.Panel;
+        }
+        sealed class TestSound : YandexModule
+        {
+            protected override string Program { get { return "MacShell test, no such program"; } } // never the player that is running
+            public void Fill_() { Fill(); }
+            public int Pressed; protected override void OpenApp() { Pressed++; } // no window comes to the front
+            public IslandSpot Stand_(bool user) { return Stand(user); }
+            public bool Elsewhere_ { get { return Elsewhere; } }
+        }
+        static void Plates()
+        {
+            var player = new TestSound(); var wide = Plate(player, dock: new DockModule()); var narrow = Plate(player, true, new DockModule()); var third = Plate(player, dock: new DockModule()); var all = new[] { wide, narrow, third };
+            try
+            {
+                Set(player, "hear", new DispatcherTimer()); Set(player, "music", new CcMusic { Title = "Песня", Artist = "Автор", CanPlay = true, Playing = true });
+                Set(player, "heard", true); Set(player, "level", 0.4); Set(player, "there", true); player.Fill_();
+                foreach (var p in all) Layout(p, p == narrow ? 196 : 336, 72);
+                Check(Children<MacText>(wide).Any(t => t.Text == "Песня") && Children<MacText>(third).Any(t => t.Text == "Песня") && !Children<MacText>(narrow).Any(t => t.Text == "Песня"), "the song is not on every monitor");
+                Check(Children<Button>(narrow).Any(b => b.ToolTip as string == "Песня, Автор"), "a narrow plate beside wide ones does not tell the song");
+
+                Func<double[]> levels = () => all.Select(p => Math.Round(Children<MenuBarModule.VolumeSlider>(p).Single().Value, 2)).ToArray();
+                Check(levels().All(v => v == 0.4), "volume: " + string.Join(" ", levels()));
+                typeof(PlayerModule).GetMethod("Loud", Fields).Invoke(player, new object[] { 0.7, false }); Check(levels().All(v => v == 0.7), "volume changed on one monitor only: " + string.Join(" ", levels()));
+                Press(third, "Выключить звук Яндекс Музыки");
+                Check(all.All(p => Children<Button>(p).Count(b => AutomationProperties.GetName(b) == "Включить звук Яндекс Музыки") == 1), "sound switched off on one monitor only");
+
+                var plates = (List<IslandPlate>)typeof(Island).GetField("plates", Fields).GetValue(player); var used = typeof(Island).GetField("used", Fields);
+                for (int i = 0; i < 3; i++) { plates[i].Shown = true; plates[i].At = new RECT { Left = 1000 * i, Right = 1000 * i + 336, Bottom = 72 }; }
+                Check(player.Stand_(false).At.Left == 0 && !player.Elsewhere_, "window without a press");
+                used.SetValue(player, plates[2]); Check(player.Elsewhere_ && player.Stand_(false).At.Left == 0 && player.Stand_(true).At.Left == 2000 && !player.Elsewhere_, "window does not follow the user to another monitor");
+                // Pressed without the mouse, as a screen reader does it.
+                Children<Button>(wide).First(b => b.ToolTip as string == null || !((string)b.ToolTip).Contains("звук")).RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                Check(player.Pressed == 1 && used.GetValue(player) == plates[0], "a press without the mouse is taken for another plate"); used.SetValue(player, plates[2]);
+                plates[2].Shown = false; Check(player.Stand_(true).At.Left == 0, "window above a plate that is not there"); foreach (var p in plates) p.Shown = false; // they have no windows
+
+                typeof(PlayerModule).GetMethod("Clients", Fields).Invoke(player, new object[] { new ClientPresence() });
+                Check(all.All(p => p.Child is Button && AutomationProperties.GetName(p.Child).Contains("не запущена")), "closed on one monitor only");
+            }
+            finally { ((DockWorker)Get(player, "worker")).Stop(); }
         }
     }
 }

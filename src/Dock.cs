@@ -104,22 +104,22 @@ namespace MacShell
             var d = OnScreen(m); if (d == null) return;
             d.called = true; d.callTimer.Stop(); d.SetVisible(true); if (d.hide) d.Show(true);
         }
-        // Where the Dock is now, for the islands beside it (Widgets.cs). Pixels; Down: how far it has slid out of sight; RestLeft, RestRight: not magnified.
+        // Where this Dock is now, for the islands beside it (Widgets.cs). Pixels; Down: how far it has slid out of sight; RestLeft, RestRight: not magnified.
         public class Place_ { public bool Visible; public double Left, Right, RestLeft, RestRight, Down, Unit = 1; public int Bottom; public MonitorInfo Monitor; }
-        public static event Action Moved;
-        public static Place_ Now
+        public static event Action Moved;                          // also when one has gone
+        internal Place_ Here
         {
             get
             {
-                var d = current; if (d == null || d.stopped || d.mon == null || d.winPxW == 0) return new Place_(); double c = d.winX + d.winW / 2 * d.unitPx, u = d.unitPx;
-                return new Place_ { Visible = d.visible && d.ready && d.away < 1, Left = c + d.Map(d.panelL) * u, Right = c + d.Map(d.panelR) * u, RestLeft = c + (d.start.Target - PadX) * u, RestRight = c + (d.bin.Target + Cell + PadX) * u, Down = d.away * Out * u, Unit = u, Bottom = d.winBottom, Monitor = d.mon };
+                if (stopped || mon == null || winPxW == 0) return new Place_(); double c = winX + winW / 2 * unitPx, u = unitPx;
+                return new Place_ { Visible = visible && ready && away < 1, Left = c + Map(panelL) * u, Right = c + Map(panelR) * u, RestLeft = c + (start.Target - PadX) * u, RestRight = c + (bin.Target + Cell + PadX) * u, Down = away * Out * u, Unit = u, Bottom = winBottom, Monitor = mon };
             }
         }
         Place_ previous;
         void Tell()
         {
-            if (owner != null || Moved == null) return;
-            var p = Now;
+            if (Moved == null || owner != null && !Features.Active("widgetsAll")) return;
+            var p = Here;
             if (previous != null && previous.Visible == p.Visible && previous.Monitor == p.Monitor && previous.Unit == p.Unit &&
                 previous.Bottom == p.Bottom && previous.RestLeft == p.RestLeft && previous.RestRight == p.RestRight &&
                 Math.Round(previous.Left) == Math.Round(p.Left) && Math.Round(previous.Right) == Math.Round(p.Right) &&
@@ -207,6 +207,7 @@ namespace MacShell
             if (stopped) return; stopped = true; if (current == this) current = null; Look(false);
             foreach (var d in mirrors) d.Stop();
             mirrors.Clear();
+            Try(delegate { if (Moved != null) Moved(); }); // the islands beside it go too
             Shell.WindowsChanged -= QueueScan; Shell.ForegroundChanged -= OnForeground; Shell.DisplaysChanged -= SyncScreens;
             Shell.ExplorerRestarted -= OnExplorer; Shell.FullscreenChanged -= OnFullscreen;
             Features.Changed -= OnFeatures;
@@ -269,7 +270,7 @@ namespace MacShell
         }
         bool Near(POINT p)
         {
-            if (owner == null && Island.Under(p)) return true;
+            if (Island.Under(this, p)) return true;
             RECT r; Native.GetWindowRect(hwnd, out r); double c = r.Left + winW / 2 * unitPx, pad = 24 * mon.Scale;
             return p.X >= c + Map(panelL) * unitPx - pad && p.X < c + Map(panelR) * unitPx + pad && p.Y < mon.Bounds.Bottom && p.Y >= r.Bottom - (Margin + PanelH + (over ? 30 : 6)) * unitPx;
         }
@@ -278,10 +279,10 @@ namespace MacShell
         {
             if (stopped || !called) { callTimer.Stop(); return; }
             bool click = calledFrom && (unchecked(Environment.TickCount - calledAt) < 700 || new[] { 1, 2, 4 }.Any(k => (DockNative.GetAsyncKeyState(k) & 0x8000) != 0));
-            if (click || shelf?.Using == true || (owner == null && (Island.Busy || Island.Used)) || dragging || sizing || menu != null || notice != null) return;
+            if (click || shelf?.Using == true || Island.Busy(this) || Island.Used(this) || dragging || sizing || menu != null || notice != null) return;
             callTimer.Stop(); called = false; SetVisible(!Covered()); if (hide && !visible) { shown = false; away = 1; edge = 0; } // else it would come out when the game ends
         }
-        bool Kept() { return called || (owner == null && Island.Busy) || dragging || sizing || menu != null || notice != null || MissionModule.IsOpen; }
+        bool Kept() { return called || Island.Busy(this) || dragging || sizing || menu != null || notice != null || MissionModule.IsOpen; }
 
         static DispatcherTimer Timer(int ms, Action a) { var t = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(ms) }; t.Tick += delegate { a(); }; return t; }
         void Post(Action a) { ui.BeginInvoke(new Action(delegate { if (!stopped) a(); })); }

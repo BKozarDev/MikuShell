@@ -64,13 +64,16 @@ namespace MacShell
         void Kinds(int[] all) { if (all == null && !told) { told = true; Log.Write("telegram: the page keeps its chats in another way, all unread ones are counted"); } if (all != null && kinds == null) Log.Write("telegram: unread ones are counted by kind"); kinds = all; Refresh(); }
         void Drop() { var w = window; window = null; web = -1; kinds = null; if (w != null) w.Dispose(); Refresh(); }
         protected override void OpenApp() { Bring("Telegram", delegate { StartApp("Telegram", "tg:"); }); }
-        protected override void More(List<DockMenu.Entry> l) { l.Add(new DockMenu.Entry(window != null && window.IsOpen ? "Скрыть чаты" : "Показать чаты", Toggle)); if (TelegramWindow.Signed) l.Add(new DockMenu.Entry(Features.Config.TelegramNotes ? "Выключить уведомления" : "Включить уведомления", delegate { Features.Change(c => c.TelegramNotes = !c.TelegramNotes); if (window != null) window.Keep = Features.Config.TelegramNotes; })); l.Add(new DockMenu.Entry("Настройка счётчика…", delegate { Program.Open("--settings"); })); }
+        protected override void More(List<DockMenu.Entry> l) { l.Add(new DockMenu.Entry(window != null && window.IsOpen && !Elsewhere ? "Скрыть чаты" : "Показать чаты", Toggle)); if (TelegramWindow.Signed) l.Add(new DockMenu.Entry(Features.Config.TelegramNotes ? "Выключить уведомления" : "Включить уведомления", delegate { Features.Change(c => c.TelegramNotes = !c.TelegramNotes); if (window != null) window.Keep = Features.Config.TelegramNotes; })); l.Add(new DockMenu.Entry("Настройка счётчика…", delegate { Program.Open("--settings"); })); }
         // The island goes and comes with the Dock, over a full-screen program for example; the window with it.
         protected override void Seen(bool on)
         {
             visible = on;
             if (on) Look();
-            if (!on) { if (window != null) { wanted = window.IsOpen && !(Spot.Monitor != null && Shell.IsFullscreen(Spot.Monitor)); window.Close(); } } /* not again by itself after a game has covered it */ else if (wanted) { wanted = false; Toggle(false); }
+        }
+        protected override void Beside(bool on)
+        {
+            if (!on) { if (window != null) { wanted = window.IsOpen && !Covered; window.Close(); } } /* not again by itself after a game has covered it */ else if (wanted) { wanted = false; Toggle(false); }
         }
         protected override bool Using { get { return window != null && window.Using; } }
         void Make()
@@ -115,7 +118,7 @@ namespace MacShell
         {
             try
             {
-                Make(); if (window.IsOpen) window.Close(); else { if (focus) Shell.Claim(); window.Open(Spot, focus); }
+                Make(); if (window.IsOpen) { window.Close(); if (!focus || !Elsewhere) return; } if (focus) Shell.Claim(); window.Open(Stand(focus), focus);
             }
             catch (Exception e) { Log.Error("telegram", e); Drop(); }
         }
