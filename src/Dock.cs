@@ -102,18 +102,30 @@ namespace MacShell
         public static void Call(MonitorInfo m)
         {
             var d = OnScreen(m); if (d == null) return;
-            d.called = true; d.peek = false; d.callTimer.Stop(); d.SetVisible(true); if (d.hide) d.Show(true);
+            d.called = true; d.peek = false; d.Cover(false); d.callTimer.Stop(); d.SetVisible(true); if (d.hide) d.Show(true);
         }
         // The Dock without the menu, over a full-screen program that stays in front. The same key sends it away, and so does a press anywhere else.
-        bool peek; IntPtr below;
+        bool peek; IntPtr below; Veil veil;
         public static bool Peek(MonitorInfo m)
         {
             var d = OnScreen(m); if (d == null) return false;
-            if (d.peek) { d.peek = d.calledFrom = false; d.callTimer.Start(); d.Uncall(); return true; }
-            Call(m); d.peek = true; d.below = Native.GetForegroundWindow(); Pressing(); d.callTimer.Start(); return true;
+            if (d.peek) { d.peek = d.calledFrom = false; d.Cover(false); d.callTimer.Start(); d.Uncall(); return true; }
+            Call(m); d.peek = true; d.below = Native.GetForegroundWindow(); Pressing(); d.Cover(true); d.callTimer.Start(); return true;
         }
         static bool Pressing() { bool any = false; foreach (int k in new[] { 1, 2, 4 }) any |= (DockNative.GetAsyncKeyState(k) & 0x8001) != 0; return any; } // also a short one since the last look
-        void Unpeek() { peek = false; LeaveCalled(); }
+        void Unpeek() { peek = false; Cover(false); LeaveCalled(); }
+        // The arrow over the game while its Dock is out (Veil.cs).
+        void Cover(bool on)
+        {
+            if (!on) { if (veil != null) veil.Hide(); return; }
+            if (win == null || below == IntPtr.Zero) return; if (veil == null) veil = new Veil(Outside); veil.Show(below, mon.Bounds);
+        }
+        // A press beside the Dock is not one in the game. A window or a menu of ours that has the focus gives it back.
+        void Outside()
+        {
+            if (Native.GetForegroundWindow() != below && !IslandWindow.BackToGame() && Native.IsWindow(below)) { Shell.Claim(); Native.SetForegroundWindow(below); }
+            if (peek) Unpeek(); else Cover(false);
+        }
         internal static bool Stays(bool pressed, bool near, bool same, bool ours) { return ours || same && (!pressed || near); }
         void Peeking()
         {
@@ -237,6 +249,7 @@ namespace MacShell
             Try(delegate { if (win != null) win.Close(); });
             Try(delegate { if (glass != null) glass.Dispose(); });
             Try(delegate { if (back != null) back.DestroyHandle(); });
+            Try(delegate { if (veil != null) veil.DestroyHandle(); });
             if (owner == null) { Try(delegate { if (worker != null) worker.Stop(); }); Try(DockPins.Flush); }
         }
         static void Try(Action a) { try { a(); } catch (Exception e) { Log.Error("dock stop", e); } }

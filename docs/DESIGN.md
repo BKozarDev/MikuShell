@@ -62,6 +62,7 @@
 | Banner.cs | ToastReader, BannerWindow | читает уведомление Windows через UI Automation и рисует баннер |
 | Start.cs | StartModule, WinKey, StartPins | сочетания клавиш и закреплённые программы в `start.txt` |
 | Launcher.cs, LauncherBrowse.cs | StartWindow | оба режима Launchpad, поиск, вкладки, папки и действия |
+| Veil.cs | Veil | невидимая подложка между игрой и Dock, вызванным клавишей Windows: над ней виден курсор, фокус остаётся у игры |
 | Widgets.cs, WidgetClients.cs, WidgetArt.cs | Island, IslandPlate, WidgetClients, WidgetArt, PlayerModule, SpotifyModule, YandexModule, DiscordModule | островки у Dock и проверка запущенных программ. У островка одно подключение к своей программе и `IslandPlate` возле каждой панели, окошко одно и открывается над той плашкой, на которую нажали |
 | DevicePower.cs, PeripheralHid.cs, PowerView.cs | DevicePower, BluetoothPower, PeripheralHid, PowerView | один опрос для всех мониторов, индикация и список заряда |
 | MonitorCapture.cs, SnippingTool.cs | MonitorCapture, SnippingTool | два RegisterHotKey, выбор экрана, UI Automation только для «Ножниц» |
