@@ -13,6 +13,46 @@ namespace MacShell
     static partial class Perf
     {
         static MonitorInfo Display(string name, int left, bool first) { return new MonitorInfo { Device = name, Scale = 1, Primary = first, Bounds = new RECT { Left = left, Right = left + 1920, Bottom = 1080 } }; }
+        static void WidgetOptions()
+        {
+            var original = Config.Only; Config.Only = null;
+            try
+            {
+                var settings = new Config();
+                settings.Set("games", true); settings.Set("discord", true); settings.Set("telegram", true);
+                settings.Set("spotify", true); settings.Set("yandex", true); settings.Save();
+                var win = new SettingsWindow(delegate { });
+                try
+                {
+                    var view = (FrameworkElement)win.Content;
+                    var root = new Border { Background = win.Background }; win.Content = null; root.Child = view;
+                    TextElementFontForTiles(root);
+                    Action draw = () => { Layout(root, 684, 381); Layout(root, 684, 381); };
+                    win.Show(6); draw();
+                    win.Sync("dock on\nspotify on\ndiscord on\ntelegram on\ngames on\n"); draw();
+                    Snapshot(root, "widget-options-compact");
+                    Action<string> click = label => { Press(root, label); draw(); };
+                    click("Центрировать всю панель");
+                    win.Sync("dock on\nspotify on\ndiscord on\ntelegram on\ngames on\n"); Layout(root, 784, 561);
+                    Snapshot(root, "placement", 1.5); draw();
+                    click("Сдвинуть Discord вправо");
+                    click("Развёрнутый Telegram"); click("Сокращённый Discord");
+                    var c = Config.Load();
+                    Check(c.CenterPanel && c.Position("discord") == 1 && c.TelegramExpanded && c.DiscordCompact, "widget options were not persisted");
+                    Check(c.Wanted("games") && c.On("discord") && c.On("spotify") && c.On("telegram"), "unrelated settings lost");
+                    Layout(root, 784, 561); Snapshot(root, "widget-options-right");
+                    click("Сдвинуть Discord влево"); click("Сдвинуть Spotify влево");
+                    Check(Config.Load().Position("spotify") == -1, "wrong direction after moving a widget across the Dock");
+                    click("Вернуть порядок по умолчанию");
+                    Check(string.Join(",", Config.Load().WidgetOrder) == Config.DefaultWidgets && Config.Load().CenterPanel, "order reset changed centering");
+                    Layout(root, 784, 561); Snapshot(root, "widget-options");
+                    click("Полный Discord"); click("Сжатый Telegram"); click("Центрировать Dock");
+                    c = Config.Load(); Check(!c.CenterPanel && !c.DiscordCompact && !c.TelegramExpanded, "failed to restore defaults");
+                }
+                finally { win.Close(); }
+            }
+            finally { Config.Only = original; }
+        }
         static void DockChecks()
         {
             Screens(); Plates(); StackedScreens(); OverGame(); Sheet();

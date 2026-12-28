@@ -173,6 +173,14 @@ namespace MacShell
 
     partial class PadStage
     {
+        internal bool HeadingsAt(int scroll, int[] tops)
+        {
+            if (strip.Offset.Y != -scroll || tops.Length != bands.Length) return false;
+            for (int i = 0; i < bands.Length; i++)
+                if (bands[i] == null || bands[i].Art == null || bands[i].Sprite.Parent != strip ||
+                    bands[i].Sprite.Offset.Y != L.Grid.Y + tops[i]) return false;
+            return true;
+        }
         internal bool VisibleRowsReady()
         {
             return resident <= SurfaceLimit && pages.Count(p => p.Pic != null) == resident &&
@@ -187,7 +195,7 @@ namespace MacShell
             var area = b; area.Top += 40; area.Bottom -= 120;
             OpenOn(new MonitorInfo { Bounds = b, Work = area, Scale = 1.25 }); pump(260);
             check((stage != null) == gpu && rowTops.Count > 50, "large mixed-DPI catalogue");
-            Browse(Pins, true); check(expandedPins, "keyboard access to all pins");
+            Browse(Pins, true); check(!groups[Pins].More && groups[Pins].Total == groups[Pins].Count, "keyboard access to all pins");
             Browse(Frequent, true); check(!groups[Frequent].More || expandedUsed, "keyboard access to frequent");
             ScrollTo(0, false);
             int visits = 0; var total = Stopwatch.StartNew();
@@ -197,6 +205,7 @@ namespace MacShell
                 {
                     ScrollTo(direction == 1 ? at : Limit - at, false);
                     check(gpu ? stage != null && stage.VisibleRowsReady() : rasters.Count <= layout.Rows + 3, "evicted a visible row");
+                    if (gpu) check(stage.HeadingsAt(scroll, groups.Select(g => g.Top).ToArray()), "compositor heading lost lock with rows");
                     int row = FirstRow(scroll);
                     if (rowTops[row] < scroll) row++;
                     var expected = cells[rowFirst[row]];
@@ -235,11 +244,12 @@ namespace MacShell
             check(panel.ActualHeight > 0 && Math.Abs(panel.ActualWidth - width) < 2, "input layer layout");
             check(plane.IsVisible && viewport.IsVisible && !results.IsVisible && bar.IsVisible, "empty search");
             check(scroll == 0 && cells[0].Where == "pin" && cells[0].App == null && displayed[0].Big != null, "pins first");
-            check(groups[Pins].Count == 2 * layout.Cols && groups[Pins].Total == 23 && groups[Pins].More, "pinned preview");
+            check(groups[Pins].Count == 23 && groups[Pins].Total == 23 && !groups[Pins].More, "all pins on first open");
             check(groups[Frequent].Total == 9 && groups[Frequent].Count == Math.Min(9, layout.Cols), "frequent preview");
             check(cells[groups[Frequent].First].Where == "used" && cells[groups[All].First].Where == "all" &&
                 groups[All].First + groups[All].Count == cells.Count && groups[All].Count == 74, "one ordered catalogue");
-            check(groups[All].Top + headerHeight + layout.CellH < layout.Grid.Height, "all sections visible initially");
+            check(groups[Frequent].Top >= groups[Pins].Bottom && groups[All].Top >= groups[Frequent].Bottom, "no section overlaps");
+            check(!rail.Children.OfType<Border>().Any(band => band.Child is Button && AutomationProperties.GetName(band).StartsWith("Закреплённые")), "expand button for pinned items");
             var headings = rail.Children.OfType<Border>().Where(band => !string.IsNullOrEmpty(AutomationProperties.GetName(band))).ToArray();
             check(headings.Select(band => AutomationProperties.GetName(band)).SequenceEqual(new[] {
                 "Закреплённые · 23", "Частые · 9", "Все программы · 74" }), "named Start sections with totals");
@@ -253,18 +263,30 @@ namespace MacShell
             check(At(new Point(width / 2, layout.Grid.Y / unit + 5)) == null, "heading is not a tile");
             if (!gpu) snapshot(panel, pre);
             Console.WriteLine("{0} {1}x{2}, {3} columns, {4} rows, open {5:0.0}ms, GPU {6}", pre, layout.Width, layout.Height, layout.Cols, rowTops.Count, LastOpen, gpu);
-            ToggleGroup(Pins); pump(80);
-            check(expandedPins && groups[Pins].Count == 23 && scroll == 0, "expand pinned section");
+            if (gpu) check(stage.HeadingsAt(scroll, groups.Select(g => g.Top).ToArray()), "heading under a separate transform");
+            check(scroll == 0 && rail.Opacity == (gpu ? 0 : 1), "headings and tiles are drawn by separate presenters");
             var lastPin = cells[22];
             check(Step(lastPin, 0, 1).Where == "used" && Step(cells[groups[Frequent].First + groups[Frequent].Count - 1], 0, -1) == lastPin, "cross short row by keyboard");
             var end = Place(lastPin);
             check(At(new Point(end.X + end.Width / 2, end.Y + end.Height / 2)) == lastPin &&
                 At(new Point(end.Right + layout.CellW / unit / 2, end.Y + end.Height / 2)) == null, "empty slot hit");
             if (!gpu) snapshot(panel, pre + "-pins");
-            ToggleGroup(Pins);
             if (groups[Frequent].More)
             {
-                ToggleGroup(Frequent); check(groups[Frequent].Count == 9, "expand frequent"); ToggleGroup(Frequent);
+                var more = rail.Children.OfType<Border>().Select(band => band.Child).OfType<Button>().Single();
+                int initialScroll = scroll;
+                foreach (int delta in new[] { 0, 17, 89, 35, 3 })
+                {
+                    ScrollTo(groups[Frequent].Top - delta, false);
+                    panel.UpdateLayout();
+                    var middle = more.TranslatePoint(new Point(more.ActualWidth / 2, more.ActualHeight / 2), panel);
+                    var local = panel.TranslatePoint(middle, viewport);
+                    check(Math.Abs(local.Y * unit - groups[Frequent].Top + scroll - headerHeight / 2.0) <= 1.5, "header click box drifts vertically");
+                    var hit = panel.InputHitTest(middle) as DependencyObject;
+                    check(hit == more || hit != null && more.IsAncestorOf(hit), "frequent action not hittable after scroll");
+                }
+                more.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+                check(groups[Frequent].Count == 9, "expand frequent"); ToggleGroup(Frequent); ScrollTo(initialScroll, false);
             }
             Run(cells[0]); pump(210); check(inner.Count == 4 && cover.IsVisible, "folder");
             if (!gpu) snapshot(panel, pre + "-folder");
@@ -300,9 +322,8 @@ namespace MacShell
             Console.WriteLine("catalogue scroll, 4 passes {0:0.0} ms, {1} cached rows at most", totalScroll.Elapsed.TotalMilliseconds,
                 gpu ? stage.SurfaceLimit : layout.Rows + 3);
             ScrollTo(Limit, false); Old = true; Again(); check(scroll == Limit, "index refresh keeps bottom");
-            ToggleGroup(Pins);
             Close(true); OpenOn(m); pump(285);
-            check(IsOpen && !closing && !hidden && !filtered && !expandedPins && scroll == 0 && (stage != null) == gpu, "fast reopen");
+            check(IsOpen && !closing && !hidden && !filtered && groups[Pins].Count == 23 && !groups[Pins].More && scroll == 0 && (stage != null) == gpu, "fast reopen");
             if (gpu) check(stage.Handles.All(Native.IsWindowVisible), "missing layer");
             Close(false); pump(50);
             check(!IsOpen && !win.IsVisible && (stage == null || !stage.Handles.Any(Native.IsWindowVisible)), "close");

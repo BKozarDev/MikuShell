@@ -2,6 +2,7 @@
 using System;
 using System.Diagnostics;
 using System.Linq;
+using RepeatMode = Windows.Media.MediaPlaybackAutoRepeatMode;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
@@ -23,6 +24,18 @@ namespace MacShell
             var yandex = new TestYandex(); var spotify = new TestPlayer();
             try { YandexSessions(yandex, spotify); YandexClicks(yandex, spotify); YandexLooks(yandex); PlayerPair(yandex, spotify); }
             finally { foreach (var player in new PlayerModule[] { yandex, spotify }) ((DockWorker)Get(player, "worker")).Stop(); }
+            bool? request = null;
+            var shuffle = new ModeButton(true, 23, x => request = x);
+            var repeat = new ModeButton(false, 23, x => request = x);
+            var m = new CcMusic { CanShuffle = true, CanRepeat = true, Shuffle = true };
+            shuffle.Show(m); shuffle.View.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            Check(request == true && AutomationProperties.GetName(shuffle.View).EndsWith("· вкл."), "shuffle state and action");
+            foreach (var state in new[] { "выкл.", "все треки", "один трек", "выкл." })
+            {
+                repeat.Show(m); repeat.View.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+                Check(request == false && AutomationProperties.GetName(repeat.View).EndsWith("· " + state), "repeat state and action " + state);
+                m.Repeat = CcMusic.Next(m.Repeat);
+            }
             YandexProcess(); YandexConfig();
         }
         static void Press(DependencyObject root, string name)
@@ -49,6 +62,12 @@ namespace MacShell
                 foreach (var p in players) typeof(PlayerModule).GetMethod("Clients", Fields).Invoke(p, new object[] { new ClientPresence { Yandex = y, Spotify = s } });
             };
             clients(true, true); Layout(mine, 336, 72);
+            foreach (var root in new[] { mine, other })
+                foreach (var mode in new[] { "Случайный порядок", "Повтор" })
+                {
+                    var b = Children<Button>(root).SingleOrDefault(x => AutomationProperties.GetName(x).StartsWith(mode));
+                    Check(b != null && !b.IsEnabled, "unsupported mode missing or active: " + mode);
+                }
             Press(mine, "Открыть Яндекс Музыку"); Press(mine, "Песня, Автор");
             Check(yandex.Launches == 2 && spotify.Libraries == 0, "cover and title must open Yandex Music");
 
@@ -68,7 +87,7 @@ namespace MacShell
         }
         static void YandexLooks(TestYandex yandex)
         {
-            var songs = new[] { null, new CcMusic { Title = "Группа крови", Artist = "Кино", CanPlay = true, CanNext = true, CanPrevious = true, Playing = true },
+            var songs = new[] { null, new CcMusic { Title = "Группа крови", Artist = "Кино", CanPlay = true, CanNext = true, CanPrevious = true, CanShuffle = true, Shuffle = true, CanRepeat = true, Repeat = RepeatMode.Track, Playing = true },
                 new CcMusic { Title = "Очень длинное название песни, которое не помещается", Artist = "Исполнитель с длинным именем и ещё один", CanPlay = true } };
             foreach (var theme in new[] { "dark", "light" })
             {
@@ -106,7 +125,7 @@ namespace MacShell
         {
             Theme.Set("dark");
             Set(yandex, "music", new CcMusic { Title = "После дождя", Artist = "Вечерний город", CanPlay = true,
-                CanNext = true, CanPrevious = true, Playing = true });
+                CanNext = true, CanPrevious = true, CanShuffle = true, Shuffle = true, CanRepeat = true, Repeat = RepeatMode.Track, Playing = true });
             Set(yandex, "heard", true); Set(yandex, "level", 0.68);
             var launch = Tile(spotify, false, false); var player = Tile(yandex, false, true);
             launch.Margin = new Thickness(0, 0, 10, 0); player.Margin = new Thickness(0);

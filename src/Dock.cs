@@ -188,6 +188,7 @@ namespace MacShell
             RegisterBin();
             shellHook = Native.RegisterWindowMessage("SHELLHOOK"); DockNative.RegisterShellHookWindow(back.Handle);
             LoadApps();
+            ShelfWindow.PrepareGames(Features.Active("games"));
         }
 
         void StartPanel(MonitorInfo display)
@@ -266,7 +267,11 @@ namespace MacShell
             Try(delegate { if (glass != null) glass.Dispose(); });
             Try(delegate { if (back != null) back.DestroyHandle(); });
             Try(delegate { if (veil != null) veil.DestroyHandle(); });
-            if (owner == null) { Try(delegate { if (worker != null) worker.Stop(); }); Try(DockPins.Flush); }
+            if (owner == null)
+            {
+                ShelfWindow.PrepareGames(false);
+                Try(delegate { if (worker != null) worker.Stop(); }); Try(DockPins.Flush);
+            }
         }
         static void Try(Action a) { try { a(); } catch (Exception e) { Log.Error("dock stop", e); } }
 
@@ -353,12 +358,21 @@ namespace MacShell
             winPxW = 0; Relayout(); SetVisible(!Covered());
         }
         // Sizes both windows for the current number of icons. Grows in steps, so it rarely moves.
+        internal Island.Layout Widgets { get; private set; }
+        bool HasWidgets { get { return owner == null || Features.Active("widgetsAll"); } }
+        internal void AlignWidgets() { if (!stopped && cells.Count != 0 && granted.Width > 0) Relayout(); }
         void Fit(double restW)
         {
             if (granted.Width == 0) return;
-            double room = (mon.Bounds.Width - 16 * mon.Scale) / (restW + 2 * Overflow), unit = Math.Min(mon.Scale * size, room);
+            double compact = HasWidgets && Features.Config.CenterPanel ? Island.Minimum : 0;
+            double room = (mon.Bounds.Width - 16 * mon.Scale) / (restW + 2 * Overflow + compact), unit = Math.Min(mon.Scale * size, room);
             int px = Math.Max(16, (int)(Icon * unit + (unit < room ? 0.5 : 0))); unit = px / Icon; // whole pixels: icons at rest are drawn as they are, not scaled
-            int need = (int)Math.Ceiling(((restW + 2 * Overflow) * unit + 260 * mon.Scale) / 400) * 400;
+            int space = (int)Math.Floor(mon.Bounds.Width - (restW + 2 * Overflow) * unit - 8 * mon.Scale);
+            Widgets = HasWidgets ? Island.Measure(space, unit) : null;
+            // Keep the transparent drawing window centred. All hit tests, icons,
+            // menus and animations use the same translated cell targets.
+            int shift = Math.Abs(Widgets?.Shift ?? 0);
+            int need = (int)Math.Ceiling(((restW + 2 * Overflow) * unit + 2 * shift + 260 * mon.Scale) / 400) * 400;
             int w = Math.Min(mon.Bounds.Width, Math.Max(need, winPxW)) & ~1;
             if (w == winPxW && unit == unitPx) return;
             // Reserve vertical room for the tooltip above a magnified icon at the top of its jump.
@@ -429,7 +443,7 @@ namespace MacShell
             cells.AddRange(apps); cells.Add(sep); cells.Add(bin);
             double w = (cells.Count - 1) * Cell + SepCell;
             Fit(w + 2 * PadX);
-            double x = -Math.Floor(w / 2);
+            double x = ((Widgets?.Shift ?? 0) - Math.Floor(w * unitPx / 2)) / unitPx;
             foreach (var i in cells)
             {
                 i.Target = x; if (double.IsNaN(i.X)) i.X = x;

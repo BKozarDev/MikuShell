@@ -25,7 +25,7 @@ namespace MacShell
         void ToggleHidden(ShelfEntry item)
         {
             Prefs.Change(item.Id).Hidden = !hidden;
-            SaveAndRender();
+            SaveAndRender(); FindPosters();
         }
         void Dismiss()
         {
@@ -178,7 +178,8 @@ namespace MacShell
                 var edit = Prefs.Change(item.Id);
                 edit.Title = title.Text.Trim() == item.Title ? null : ShelfFiles.Title(title.Text, null);
                 edit.Genre = genre.Text.Trim() == item.Genre ? null : ShelfFiles.Title(genre.Text, null);
-                edit.Cover = cover; SaveAndRender();
+                if (cover != null) Pictures.Remove(ShelfPictures.Key(item, cover, false, true));
+                edit.Cover = cover; SaveAndRender(); FindPosters();
             };
             panel.Children.Add(Primary("Сохранить", apply));
             panel.PreviewKeyDown += (s, e) => { if (e.Key == System.Windows.Input.Key.Enter && e.OriginalSource is TextBox) { e.Handled = true; apply(); } };

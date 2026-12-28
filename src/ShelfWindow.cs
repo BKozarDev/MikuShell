@@ -29,6 +29,48 @@ namespace MacShell
         static readonly object saved = new object();
         static readonly ConcurrentDictionary<string, string> pending = new ConcurrentDictionary<string, string>();
 
+        // A local-only warmup runs once after the Dock is idle. Do not watch
+        // folders, poll or send titles to an online service in the background.
+        static readonly ShelfPictures games = new ShelfPictures();
+        static ShelfCatalog recent;
+        static int epoch;
+        static bool enabled;
+        public static void PrepareGames(bool on)
+        {
+            if (Log.Test || enabled == on) return;
+            enabled = on;
+            int run = Interlocked.Increment(ref epoch);
+            if (!on) { recent = null; games.Clear(); return; }
+            var idle = new DispatcherTimer(DispatcherPriority.ApplicationIdle) { Interval = TimeSpan.FromSeconds(4) };
+            idle.Tick += delegate
+            {
+                idle.Stop();
+                if (run != epoch || recent != null) return;
+                bool square = Features.Config.On("gameIcons");
+                var ui = idle.Dispatcher;
+                var reader = new DockWorker();
+                reader.Post(delegate
+                {
+                    var folder = Place("Games");
+                    var file = Path.Combine(folder, "collection.json");
+                    var prefs = ShelfPrefs.Load(file);
+                    var catalog = new ShelfCatalog(() => Volatile.Read(ref epoch) != run);
+                    new GameLibrary(catalog).Scan(prefs.Folders.ToArray(), prefs.Games.ToArray());
+                    if (catalog.Stop()) return;
+                    games.Warm(catalog, prefs, square, new GameCovers(Path.Combine(folder, "Covers")), 60);
+                    if (catalog.Stop() || ui.HasShutdownStarted) return;
+                    ui.BeginInvoke(DispatcherPriority.Background, new Action(delegate
+                    {
+                        if (run != epoch || recent != null) return;
+                        if (!choices.ContainsKey(file)) choices[file] = prefs;
+                        recent = catalog;
+                    }));
+                });
+                reader.Stop();
+            };
+            idle.Start();
+        }
+
         public ShelfWindow(bool walls) : this(walls, Button("\uE72C", "Обновить список (F5)", delegate { }),
             new Image { Width = 25, Height = 25, Source = ShelfArt.Icon(walls, 48) }) { }
         ShelfWindow(bool walls, ButtonFace refresh, Image logo)
@@ -38,7 +80,7 @@ namespace MacShell
             Wallpapers = walls;
             logo.Margin = new Thickness(13, 0, 0, 0);
             reload = refresh; reload.Click += delegate { Refresh(); };
-            browser = new ShelfBrowser(walls);
+            browser = new ShelfBrowser(walls, walls ? null : games);
             if (!walls)
             {
                 browser.Covers = new GameCovers(Path.Combine(Folder, "Covers"));
@@ -73,10 +115,15 @@ namespace MacShell
         {
             worker = new DockWorker();
             if (!Wallpapers) { Appearance(); Features.Changed += Appearance; }
+            if (!Wallpapers) Interlocked.Increment(ref epoch);
             browser.Begin();
+            ShelfPrefs savedPrefs;
+            if (!Wallpapers && recent != null && choices.TryGetValue(LibraryFile, out savedPrefs) &&
+                (browser.Catalog == null || !recent.SameItems(browser.Catalog)))
+                browser.Show(recent, savedPrefs);
             Shell.DisplaysChanged += ScreensChanged;
         }
-        protected override void Opened() { Motion.Card.Play(browser); Refresh(); rescan.Start(); }
+        protected override void Opened() { Motion.Card.Play(browser); Refresh(!Wallpapers && browser.Catalog != null); rescan.Start(); }
         protected override void Fit() { }
         protected override void Closed() { Cancel(); }
         protected override void Ended() { Cancel(); }
@@ -107,6 +154,8 @@ namespace MacShell
             ShelfPrefs prefs;
             choices.TryGetValue(file, out prefs);
             string[] paths = prefs?.Folders.ToArray(), manual = prefs?.Games.ToArray();
+            bool square = !Wallpapers && Features.Config.On("gameIcons");
+            var snapshot = Wallpapers || prefs == null ? null : prefs.ForArt();
             browser.Loading();
             worker.Post(delegate
             {
@@ -115,7 +164,11 @@ namespace MacShell
                 try
                 {
                     if (Wallpapers) WallpaperEngine.Scan(catalog);
-                    else new GameLibrary(catalog).Scan(paths ?? prefs.Folders.ToArray(), manual ?? prefs.Games.ToArray());
+                    else
+                    {
+                        new GameLibrary(catalog).Scan(paths ?? prefs.Folders.ToArray(), manual ?? prefs.Games.ToArray());
+                        if (!catalog.Stop()) games.Warm(catalog, snapshot ?? prefs, square, browser.Covers, 60);
+                    }
                 }
                 catch (Exception e) { Log.Error("collection", e); catalog.Message = "Не удалось прочитать часть библиотеки. Нажмите F5, чтобы повторить."; }
                 if (catalog.Stop()) return;
@@ -123,6 +176,12 @@ namespace MacShell
                 {
                     if (!IsOpen || generation != current) return;
                     reading = false; reload.IsEnabled = true; choices[file] = prefs;
+                    if (!Wallpapers)
+                    {
+                        recent = new ShelfCatalog(() => false);
+                        recent.Items.AddRange(catalog.Items);
+                        recent.Message = catalog.Message;
+                    }
                     if (!periodic || !catalog.SameItems(browser.Catalog)) browser.Show(catalog, prefs);
                     Watch(catalog); rescan.Start();
                     if (again) { again = false; Refresh(); }

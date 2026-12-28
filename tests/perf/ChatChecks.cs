@@ -164,6 +164,15 @@ namespace MacShell
                 var unread = type.GetField("unread", Fields);
                 set(true, 5);
                 Check((int)unread.GetValue(this) == 5 && !(panel.Child is Button), "desktop count missing");
+                Layout(panel, 72, 72);
+                Check(Span(false) == 72 && Children<Button>(panel).Count() == 1 && Children<MacText>(panel).Any(x=>x.Text == "5"), "Telegram should default to the icon with a count");
+                Features.Config.TelegramExpanded = true;
+                try
+                {
+                    var tile = Build(); Layout(tile, 206, 72);
+                    Check(Span(false) == 206 && Span(true) == 72 && Children<MacText>(tile).Any(x => x.Text == "Telegram"), "expanded Telegram");
+                }
+                finally { Features.Config.TelegramExpanded = false; }
                 set(false, 5);
                 Check((int)unread.GetValue(this) == -1 && panel.Child is Button, "stale Telegram count after exit");
                 panel.Child.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
@@ -238,9 +247,11 @@ namespace MacShell
                 var s = state.Copy(); s.CanShare = i > 0; s.Sharing = i == 2; s.InChannel = i != 3 && i != 4; if (i == 4) s.Stage = DiscordStage.Joining;
                 var chat = new DiscordModule(); Set(chat, "now", s); var tile = Tile(chat, i == 5, true); root.Children.Add(tile); Layout(root, 480, 90 * (i + 1));
                 var buttons = Children<Button>(tile).Where(b => AutomationProperties.GetName(b).Contains("экран")).ToList();
-                Check(buttons.Count == (i < 3 ? 1 : 0), "button for the screen, case " + i);
-                if (i < 3) { var b = buttons[0]; Check(AutomationProperties.GetName(b).StartsWith(i == 2 ? "Остановить" : "Показать"), "name of the button, case " + i); Check(b.TranslatePoint(new Point(b.ActualWidth, 0), tile).X <= tile.ActualWidth - 6, "button beyond the plate, case " + i); }
-                Check(tile.ActualWidth <= (i < 3 ? 383 : i == 5 ? 177 : 333) + 1, "a wide plate without need, case " + i);
+                Check(buttons.Count == (s.InChannel ? 1 : 0), "button for the screen, case " + i);
+                if (s.InChannel) { var b = buttons[0]; Check(AutomationProperties.GetName(b).StartsWith(i == 2 ? "Остановить" : "Показать"), "name of the button, case " + i); Check(b.TranslatePoint(new Point(b.ActualWidth, 0), tile).X <= tile.ActualWidth - 6, "button beyond the plate, case " + i); }
+                Check(tile.ActualWidth == (i < 3 ? 383 : i == 5 ? 177 : 72), "a wide plate without need, case " + i);
+                if (i == 5) Check(Children<Button>(tile).Count() == 4 && Children<ChatLabel>(tile).Count() <= 1, "compact channel needs just its cover and three controls");
+                if (!s.InChannel) Check(Children<Button>(tile).Count() == 1, "voice controls outside of channel");
             }
             Layout(root, 480, 540); SettleEmoji(); Layout(root, 480, 540);
             foreach (var b in Children<Button>(root)) b.RaiseEvent(new RoutedEventArgs(FrameworkElement.LoadedEvent)); // no window here: buttons paint their plates on this
@@ -249,7 +260,50 @@ namespace MacShell
             var said = new DiscordModule(); var no = state.Copy(); no.NoShare = true; Set(said, "now", no);
             Check(Children<Button>(Tile(said, false, true)).Any(b => AutomationProperties.GetName(b).Contains("не дал разрешения")), "a refusal is not told");
             Layout(root, 480, 540); Snapshot(root, "discord-screen-" + theme, 1.5);
+            Features.Config.DiscordCompact = true;
+            try
+            {
+                var test = new DiscordModule(); Set(test, "now", state);
+                var compact = Tile(test, false, true); Layout(compact, 380, 84);
+                Check(compact.Width == 177 && Children<Button>(compact).Count() == 4 && Children<ChatLabel>(compact).Count() <= 1, "compact Discord setting ignored");
+            }
+            finally { Features.Config.DiscordCompact = false; }
             var other = state.Copy(); Check(other.SameCard(state), "copy differs"); other.Sharing = true; Check(!other.SameCard(state), "the button would not follow Discord");
+        }
+        static void ChatPreview(DiscordState voice)
+        {
+            var chips = new StackPanel();
+            var sample = new Border { Background = new LinearGradientBrush(Color.FromRgb(16, 89, 104), Color.FromRgb(50, 36, 92), 18),
+                Padding = new Thickness(10), Child = chips };
+            TextElementFontForTiles(sample);
+            var tg = new TelegramModule(); Set(tg, "mode", TelegramMode.Desktop); Set(tg, "unread", 12);
+            var player = new TestPlayer();
+            try
+            {
+                Set(player, "music", new CcMusic { Title = "После дождя", Artist = "Вечерний город", Playing = true, CanPrevious = true,
+                    CanPlay = true, CanNext = true, CanShuffle = true, CanRepeat = true, Shuffle = true, Repeat = Windows.Media.MediaPlaybackAutoRepeatMode.Track });
+                Set(player, "heard", true); Set(player, "level", .65);
+                for (int i = 0; i < 3; i++)
+                {
+                    var line = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center };
+                    var chat = new DiscordModule(); var state = voice.Copy();
+                    state.InChannel = i != 2; state.Sharing = state.Mute = i == 1; state.CanShare = true;
+                    Set(chat, "now", state);
+                    Features.Config.DiscordCompact = Features.Config.TelegramExpanded = i == 1;
+                    line.Children.Add(Tile(chat, false, true));
+                    line.Children.Add(i == 2 ? Tile(player, false, true) : Tile(tg, false, true));
+                    chips.Children.Add(line);
+                }
+                Layout(sample, 500, 272);
+                foreach (var b in Children<Button>(sample)) b.RaiseEvent(new RoutedEventArgs(FrameworkElement.LoadedEvent));
+                SettleEmoji(); Layout(sample, 500, 272);
+                Snapshot(sample, "chat-modes", 2);
+            }
+            finally
+            {
+                Features.Config.DiscordCompact = Features.Config.TelegramExpanded = false;
+                ((DockWorker)Get(player, "worker")).Stop();
+            }
         }
         static void ChatChecks()
         {
@@ -285,9 +339,11 @@ namespace MacShell
                 }
                 Layout(root, 584, 504); SettleEmoji(); Layout(root, 584, 504);
                 Snapshot(root, "chat-widgets-" + theme, 1.5);
-                Check(Children<MacText>(root).Any(t => t.Text == "Telegram Web") && Children<MacText>(root).Any(t => t.Text == "Нет новых"), "Telegram source lost");
+                Check(Children<Button>(root).Any(t => AutomationProperties.GetName(t).Contains("Telegram Web")) &&
+                    Children<Button>(root).Any(t => AutomationProperties.GetName(t).Contains("Нет новых")), "Telegram source lost");
                 Check(Children<Border>(root).Count(v => v.Background is ImageBrush) >= 3, "island members missing");
                 ScreenButton(state, theme);
+                if (pictures && theme == "dark") ChatPreview(state);
             }
             Theme.Set("dark");
         }

@@ -20,7 +20,7 @@ using System.Windows.Threading;
 [assembly: AssemblyTitle("Настройки MacShell")] // the name that the Dock and the top bar show for the settings window
 [assembly: AssemblyProduct("MacShell")]
 [assembly: AssemblyCopyright("Copyright (c) 2026 fallenqwe (https://github.com/fallenqwe/MacShell)")]
-[assembly: AssemblyVersion("1.7.0.0")] // also in CHANGELOG.md
+[assembly: AssemblyVersion("1.8.0.0")] // also in CHANGELOG.md
 
 namespace MacShell
 {
@@ -86,12 +86,12 @@ namespace MacShell
             Add("Виджеты", "\uE74C", 0x1DB954,
                 R("games", "Игровая библиотека", "Игры из лаунчеров и папок в одном окне. Откройте значок геймпада в Dock.", "Игровая библиотека скрыта."),
                 R("gameIcons", "Квадратные иконки игр", "Крупные значки в квадратной сетке. Вид также можно сменить в самой библиотеке.", "Игры показаны на вертикальных обложках."),
-                R("gameArt", "Обложки из интернета", "Если на ПК нет обложки, MacShell ищет её по названию игры или ID в Microsoft Store, Steam и Википедии. Результат сохраняется на диске.", "Используются только обложки и значки с компьютера."),
+                R("gameArt", "Обложки из интернета", "При открытии библиотеки недостающие постеры ищутся по названию или ID игры в Microsoft Store, Steam, Twitch и Википедии. Обложки сохраняются на ПК.", "Используются только обложки и значки с компьютера."),
                 R("wallpapers", "Wallpaper Engine", "Выберите обои и нажмите номер экрана на карточке. Нужен запущенный Wallpaper Engine.", "Кнопка выбора обоев скрыта."),
                 R("spotify", "Spotify", "Нажмите на обложку или название, чтобы выбрать трек, плейлист или альбом. Правая кнопка открывает меню.", "Островка нет."),
-                R("yandex", "Яндекс Музыка", "Переключайте треки и меняйте громкость. Нажмите на обложку или название, чтобы открыть Яндекс Музыку.", "Островка нет."),
-                R("telegram", "Telegram", "Показывает непрочитанные сообщения. Если Telegram закрыт, нажмите для запуска. Чаты доступны по правой кнопке.", "Островка нет."),
-                R("discord", "Discord", "В голосовом канале доступны микрофон, звук и показ экрана. Для показа Discord отдельно запросит разрешение.", "Островка нет.")); sections[6].Extra = CountRow; sections[6].More = DiscordRow;
+                R("yandex", "Яндекс Музыка", "Обложка открывает Яндекс Музыку. Повтор и перемешивание доступны, если плеер разрешает управление через Windows.", "Островка нет."),
+                R("telegram", "Telegram", "Число непрочитанных видно на значке. Нажмите, чтобы открыть чаты или запустить Telegram.", "Островка нет."),
+                R("discord", "Discord", "Вне звонка виден только значок. В канале доступны микрофон, звук и показ экрана. Для показа Discord запросит разрешение.", "Островка нет.")); sections[6].Extra = CountRow; sections[6].More = DiscordRow;
             Add("Запуск", "\uE7E8", 0x8E8E93, R("auto", "Запускать вместе с Windows", "Режим macOS включается сам при входе.", "MacShell запускается только вручную."));
             Add("Обновления", "\uE895", 0x007AFF);
             Add("Обратная связь", "\uE8F2", 0x00A394);
@@ -249,7 +249,8 @@ namespace MacShell
                 PaintUpdates();
                 return;
             }
-            var list = new StackPanel(); if (sec.Rows.Count > 0) page.Children.Add(Boxed(list, 0));
+            if (n == 6) page.Children.Add(Boxed(WidgetOptions(), 0));
+            var list = new StackPanel(); if (sec.Rows.Count > 0) page.Children.Add(Boxed(list, n == 6 ? 14 : 0));
             foreach (var r in sec.Rows)
             {
                 if (list.Children.Count > 0) list.Children.Add(new Border { Height = 1, Background = Theme.Rule, Margin = new Thickness(14, 0, 14, 0) });
@@ -311,7 +312,7 @@ namespace MacShell
             }); save.Margin = new Thickness(8, 0, 0, 0); row.Children.Add(save);
             var page = Flat(Label("Страница Discord", 13, Theme.Text), Push, new Thickness(14, 5, 14, 5), 6, "Открыть страницу Discord", delegate { MenuBarModule.Launch("https://discord.com/developers/applications"); }); page.Margin = new Thickness(8, 0, 0, 0); row.Children.Add(page);
             note.Margin = new Thickness(0, 7, 0, 0); p.Children.Add(note);
-            var g = new Grid { Margin = new Thickness(0, 9, 0, 0) }; g.ColumnDefinitions.Add(new ColumnDefinition()); g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto }); g.Children.Add(Words("Значок сервера на островке", "Сервер, в голосовом канале которого вы сейчас."));
+            var g = new Grid { Margin = new Thickness(0, 9, 0, 0) }; g.ColumnDefinitions.Add(new ColumnDefinition()); g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto }); g.Children.Add(Words("Значок сервера на островке", "В полном виде показывает обложку сервера. В сокращённом она видна всегда."));
             var knob = new Switch { VerticalAlignment = VerticalAlignment.Center }; knob.Show(config.DiscordIcon); AutomationProperties.SetName(knob, "Значок сервера на островке"); knob.Click += delegate { bool on = knob.IsChecked == true; Change(c => c.DiscordIcon = on); }; Grid.SetColumn(knob, 1); g.Children.Add(knob); p.Children.Add(g); return p;
         }
         FrameworkElement BarRow()

@@ -71,6 +71,7 @@ namespace MacShell
                 if (uri.Host == "storeedgefd.dsx.mp.microsoft.com") return Task.FromResult(Encoding.UTF8.GetBytes(data));
                 if (uri.Host == "store.steampowered.com") return Task.FromResult(Encoding.UTF8.GetBytes(
                     "{\"items\":[{\"type\":\"app\",\"name\":\"Pilot II\",\"id\":3},{\"type\":\"app\",\"name\":\"Pilot\",\"id\":91}]}"));
+                if (uri.Host == "static-cdn.jtvnw.net") return Task.FromResult<byte[]>(null);
                 if (uri.Host == "en.wikipedia.org") return Task.FromResult(Encoding.UTF8.GetBytes("{}"));
                 return Task.FromResult(bytes);
             };
@@ -89,6 +90,19 @@ namespace MacShell
             Check(find(true) != null && calls.Count == 1 && calls[0].AbsolutePath.Contains("/777/"), "known Steam ID needs no title search");
             calls.Clear(); item.Id = "file:x"; item.Title = @"C:\private\file.exe";
             Check(find(true) == null && calls.Count == 0, "path leaked as title");
+            // A cropped banner or a 404 redirect must never displace actual box art.
+            var wide = File.ReadAllBytes(FixtureArt(dir, true, "Pilot", 4));
+            item.Title = "Aerial";
+            var separate = Path.Combine(dir, "wide");
+            var pick = new GameCovers(separate, (uri, token) =>
+                uri.Host == "storeedgefd.dsx.mp.microsoft.com" ? Task.FromResult(Encoding.UTF8.GetBytes(data)) :
+                uri.Host == "store-images.s-microsoft.com" ? Task.FromResult(wide) :
+                uri.Host == "static-cdn.jtvnw.net" && uri.AbsolutePath == "/ttv-boxart/Aerial-450x600.jpg" ? Task.FromResult(bytes) :
+                Task.FromResult(Encoding.UTF8.GetBytes("{}")));
+            var better = pick.Find(item, true, CancellationToken.None).GetAwaiter().GetResult();
+            Check(better != null && better.PixelHeight > better.PixelWidth, "stopped at a banner before finding a full cover");
+            var disk = new GameCovers(separate, source).Find(item, false, CancellationToken.None).GetAwaiter().GetResult();
+            Check(disk != null && disk.PixelHeight > disk.PixelWidth && calls.Count == 0, "lost the best cover offline");
             item.Title = "Unknown";
             Check(find(true) == null && calls.Count > 0, "unrelated title got another game's art");
             calls.Clear(); Check(find(true) == null && calls.Count == 0, "repeat request for missing art");
@@ -97,6 +111,19 @@ namespace MacShell
             calls.Clear(); var cancel = new CancellationTokenSource(); cancel.Cancel();
             try { covers.Find(item, true, cancel.Token).GetAwaiter().GetResult(); } catch (OperationCanceledException) { }
             Check(calls.Count == 0, "network request after closing library"); cancel.Dispose();
+            // Two installed editions can map to the same box. Keep the second
+            // request local even when both image lanes start at the same time.
+            int requests = 0;
+            var pair = new GameCovers(Path.Combine(dir, "two-editions"), async (uri, token) =>
+            {
+                Interlocked.Increment(ref requests);
+                await Task.Delay(70, token).ConfigureAwait(false);
+                return File.ReadAllBytes(Path.Combine(dir, "cover3.png"));
+            });
+            var a = pair.Find(new ShelfEntry { Id = "steam:13", Title = "one" }, true, CancellationToken.None);
+            var b = pair.Find(new ShelfEntry { Id = "steam:13", Title = "another" }, true, CancellationToken.None);
+            Task.WaitAll(a, b);
+            Check(requests == 1 && a.Result != null && b.Result != null, "same cover downloaded twice for two installations");
         }
         static void VisibleCovers(string dir)
         {
@@ -111,25 +138,70 @@ namespace MacShell
                 })
             };
             var items = new ShelfCatalog(() => false);
-            for (int i = 1; i < 80; i++) items.Items.Add(new ShelfEntry {
-                Id = "steam:" + i, Title = "Pilot " + i.ToString("D2"), Source = "Steam", Icon = icon, Art = i == 1 ? art : null });
-            var prefs = new ShelfPrefs(); prefs.Change("steam:2").Cover = art;
+            var wide = FixtureArt(dir, true, "Banner", 7);
+            for (int i = 1; i <= 15; i++) items.Items.Add(new ShelfEntry {
+                Id = "steam:" + i, Title = "Pilot " + i.ToString("D2"), Source = "Steam", Icon = icon,
+                Art = i == 1 ? art : i == 4 ? wide : null, Wide = i == 4 });
+            var prefs = new ShelfPrefs(); prefs.Change("steam:2").Cover = art; prefs.Change("steam:7").Hidden = true;
             try
             {
                 browser.Appearance(false, true); browser.Begin(); browser.Show(items, prefs);
                 Action draw = () => { Layout(browser, 546, 322); Pump(60); Layout(browser, 546, 322); };
-                draw(); draw(); Check(calls.Count == 0, "network on first paint");
+                draw(); draw();
                 var watch = Stopwatch.StartNew();
-                while (calls.Count == 0 && watch.ElapsedMilliseconds < 1500) Pump(30);
+                while (calls.Count < 12 && watch.ElapsedMilliseconds < 2400) Pump(30);
                 Pump(100);
-                Check(calls.Count == 1 && calls.Single().Contains("/3/"), "only missing art in viewport should be fetched: " + calls.Count);
-                Check(Children<Border>(browser).Count(x => x.Background is ImageBrush) >= 3, "downloaded poster did not replace icon");
-                string first; calls.TryDequeue(out first); browser.Appearance(true, true); draw(); Pump(420);
+                var fetched = calls.Select(x => x.Split('/').Reverse().Skip(1).First()).ToArray();
+                Check(calls.Count == 12 && fetched.Distinct().Count() == 12 && fetched.Contains("15") && fetched.Contains("4") &&
+                    !fetched.Intersect(new[] { "1", "2", "7" }).Any(), "initial cover fill: " + string.Join(", ", fetched));
+                Check(Children<Border>(browser).Count(x => (x.Background as ImageBrush)?.Stretch == Stretch.Uniform) >= 3, "downloaded poster did not replace icon");
+                browser.End(); browser.Begin(); Layout(browser, 546, 322);
+                Check(Children<Border>(browser).Count(x => (x.Background as ImageBrush)?.Stretch == Stretch.Uniform) >= 3, "posters disappeared for the first frame on reopen");
+                Pump(360); Check(calls.Count == 12, "reopening queried cached games");
+                string first; while (calls.TryDequeue(out first)) { }
+                items.Items.Add(new ShelfEntry { Id = "steam:16", Title = "Pilot 16", Source = "Steam", Icon = icon });
+                browser.Appearance(true, true); browser.Show(items, prefs); draw(); Pump(420);
                 Check(calls.Count == 0, "network in icon mode");
                 browser.Appearance(false, false); draw(); Pump(420);
                 Check(calls.Count == 0, "network while offline");
-                browser.Appearance(false, true); browser.Search.Text = "Pilot 25"; Pump(140); draw();
-                browser.End(); Pump(400); Check(calls.Count == 0, "search remained active after closing");
+                browser.Appearance(false, true); draw(); Pump(420);
+                Check(calls.Count == 1 && calls.Single().Contains("/16/"), "only fetch newly installed games");
+                browser.End(); Pump(120);
+                // New process, no network and a different Dock. All first-frame
+                // images must be usable from the local store, not an icon first.
+                var memory = new ShelfPictures();
+                var offline = new GameCovers(Path.Combine(dir, "visible"), (url, token) =>
+                    { calls.Enqueue("unexpected query"); return Task.FromResult<byte[]>(null); });
+                memory.Warm(items, prefs.ForArt(), false, offline, 60);
+                var other = new ShelfBrowser(false, memory) { Covers = offline, Save = () => { } };
+                try
+                {
+                    other.Begin(); other.Show(items, prefs); Layout(other, 546, 322); Layout(other, 546, 322);
+                    Check(Children<Border>(other).Count(x => (x.Background as ImageBrush)?.Stretch == Stretch.Uniform) >= 3, "cold start lost disk posters");
+                    var back = memory.Get(ShelfPictures.Key(items.Items[3], wide, false, false));
+                    Check(back != null && GameCovers.Portrait(back.Image) && !back.Search, "local logo preferred to downloaded box");
+                    Check(calls.Count == 1 && memory.Count == 15, "warmup needed a network or hidden game");
+                }
+                finally { other.End(); }
+
+                int started = 0, aborted = 0;
+                var delayed = new ShelfBrowser(false) { Covers = new GameCovers(Path.Combine(dir, "delayed"), async (url, token) =>
+                {
+                    Interlocked.Increment(ref started);
+                    try { await Task.Delay(3000, token).ConfigureAwait(false); }
+                    finally { if (token.IsCancellationRequested) Interlocked.Increment(ref aborted); }
+                    return data;
+                }) };
+                try
+                {
+                    delayed.Appearance(false, true); delayed.Begin(); delayed.Show(items, prefs); Pump(420);
+                    Check(started == 2, "unbounded cover traffic");
+                    delayed.Appearance(false, false); Pump(240);
+                    Check(aborted == 2 && started == 2, "disabling online art did not cancel requests");
+                    delayed.Appearance(false, true); Pump(400); delayed.End(); Pump(240);
+                    Check(started == 4 && aborted == 4, "request outlived the library");
+                }
+                finally { delayed.End(); }
             }
             finally { browser.End(); }
         }
@@ -333,8 +405,8 @@ namespace MacShell
                     var scroll = (ScrollViewer)Get(browser, "scroll");
                     Check(scroll.ScrollableHeight > 0, "scroll collection");
                     var clock = Stopwatch.StartNew();
-                    while (((IDictionary)Get(browser, "cache")).Count < Math.Min(6, shown.Count) && clock.ElapsedMilliseconds < 2000) Pump(30);
-                    Check(((IDictionary)Get(browser, "cache")).Count >= 5, "decode visible art");
+                    while (browser.Pictures.Count < Math.Min(6, shown.Count) && clock.ElapsedMilliseconds < 2000) Pump(30);
+                    Check(browser.Pictures.Count >= 5, "decode visible art");
                     Layout(browser, w, 658); string prefix = (walls ? "wallpapers-" : "games-") + theme;
                     Snapshot(browser, prefix);
                     if (walls)
@@ -397,7 +469,7 @@ namespace MacShell
                     }
                 }
                 finally { browser.End(); }
-                Check(((IDictionary)Get(browser, "cache")).Count == 0 && Get(browser, "worker") == null, "release previews");
+                Check((walls ? browser.Pictures.Count == 0 : browser.Pictures.Count > 0) && Get(browser, "worker") == null, "release workers, keep game previews");
             }
         }
         // Only original synthetic fixtures are rendered for published previews.

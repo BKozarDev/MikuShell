@@ -75,6 +75,22 @@ namespace MacShell
             return colors[n % colors.Length];
         }
 
+        // Check offscreen files without allocating or converting their pixels.
+        public static bool HasPoster(string file)
+        {
+            if (!ShelfFiles.Local(file)) return false;
+            try
+            {
+                using (var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                {
+                    if (stream.Length == 0 || stream.Length > 33554432) return false;
+                    var decoder = BitmapDecoder.Create(stream, BitmapCreateOptions.DelayCreation | BitmapCreateOptions.IgnoreColorProfile,
+                        BitmapCacheOption.OnDemand);
+                    return GameCovers.Portrait(decoder.Frames[0]);
+                }
+            }
+            catch { return false; }
+        }
         public static BitmapSource Read(string file, string icon, int width, out bool isIcon)
         {
             isIcon = false;

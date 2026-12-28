@@ -46,13 +46,25 @@ namespace MacShell
         public string Updates = "ask";                              // manual, ask or launch
         public string[] Corners = { "mission", "none", "pad", "desktop" }; // top left, top right, bottom left, bottom right
         public string DiscordId = "";                               // the user's own application at Discord; not a secret
-        internal string Values { get { return Engine + " " + DiscordId + " " + DiscordIcon + " " + DockSize + " " + Colours + " " + string.Join(",", Corners) + " " + TrayText + " " + PowerKey + " " + TelegramNotes + " " + string.Join(",", TelegramCount) + " " + Updates; } }
+        internal string Values { get { return Engine + " " + DiscordId + " " + DiscordIcon + " " + DockSize + " " + Colours + " " + string.Join(",", Corners) + " " + TrayText + " " + PowerKey + " " + TelegramNotes + " " + string.Join(",", TelegramCount) + " " + Updates + " " + WidgetKey; } }
         public readonly HashSet<string> HiddenPower = new HashSet<string>();
         internal string PowerKey { get { return string.Join(",", HiddenPower.OrderBy(id => id, StringComparer.Ordinal)); } }
         // Icons of programs in the bar that the user has moved himself, by TrayIcon.Name: beside the clock or behind the arrow. The rest are where Windows has them.
         public readonly Dictionary<string, bool> Tray = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
         string TrayText { get { return string.Join(";", Tray.OrderBy(p => p.Key, StringComparer.OrdinalIgnoreCase).Select(p => Uri.EscapeDataString(p.Key).Replace("'", "%27") + "=" + (p.Value ? "1" : "0"))); } }
         public bool DiscordIcon = true;                             // the picture of the server on the island
+        public bool DiscordCompact, TelegramExpanded, CenterPanel;
+        public const string DefaultWidgets = "discord,dock,spotify,yandex,telegram";
+        public string[] WidgetOrder = DefaultWidgets.Split(',');
+        internal string WidgetKey { get { return string.Join(",", WidgetOrder) + " " + CenterPanel + " " + DiscordCompact + " " + TelegramExpanded; } }
+        // Order is stored exactly as it appears on screen. The Dock separates both sides.
+        public int Position(string id) { return Array.IndexOf(WidgetOrder, id) - Array.IndexOf(WidgetOrder, "dock"); }
+        public void MoveWidget(string id, int direction)
+        {
+            int from = Array.IndexOf(WidgetOrder, id), to = from + Math.Sign(direction);
+            if (from < 0 || id == "dock" || to < 0 || to >= WidgetOrder.Length) return;
+            WidgetOrder[from] = WidgetOrder[to]; WidgetOrder[to] = id;
+        }
         public bool TelegramNotes = true;                           // cards for new messages from the Telegram window
         public static readonly string[] Counted = { "private", "groups", "channels", "bots", "muted", "archive" }; // what the number on the Telegram island can include
         public string[] TelegramCount = { "private", "groups" };
@@ -123,6 +135,14 @@ namespace MacShell
                 else if (k == "hiddenPower" && v != null) HiddenPower.UnionWith(v.Split(',').Where(id => Regex.IsMatch(id, @"\A[a-zA-Z0-9_-]{1,40}\z")));
                 else if (k == "trayIcons" && v != null) foreach (var a in v.Split(';').Select(x => x.Split('=')).Where(x => x.Length == 2 && x[0] != "" && (x[1] == "0" || x[1] == "1"))) Tray[Uri.UnescapeDataString(a[0])] = a[1] == "1";
                 else if (k == "discordIcon" && p.Value is bool) DiscordIcon = (bool)p.Value;
+                else if (k == "discordCompact" && p.Value is bool) DiscordCompact = (bool)p.Value;
+                else if (k == "telegramExpanded" && p.Value is bool) TelegramExpanded = (bool)p.Value;
+                else if (k == "centerPanel" && p.Value is bool) CenterPanel = (bool)p.Value;
+                else if (k == "widgetOrder" && v != null)
+                {
+                    var order = v.Split(',');
+                    if (order.Length == WidgetOrder.Length && WidgetOrder.All(order.Contains)) WidgetOrder = order;
+                }
                 else if (k == "telegramCount" && v != null) TelegramCount = Counted.Where(x => v.Split(',').Contains(x)).ToArray();
                 else if (k == "telegramNotes" && p.Value is bool) TelegramNotes = (bool)p.Value;
                 // Anything else is from a newer version, which may have been put back: no reason to lose all the rest.
@@ -163,6 +183,10 @@ namespace MacShell
             s.Append("  \"pad\": " + (Wanted("startFull") ? "true" : "false") + ",\r\n");
             s.Append("  \"updates\": \"" + Updates + "\",\r\n");
             if (HiddenPower.Count > 0) s.Append("  \"hiddenPower\": \"" + PowerKey + "\",\r\n");
+            if (DiscordCompact) s.Append("  \"discordCompact\": true,\r\n");
+            if (TelegramExpanded) s.Append("  \"telegramExpanded\": true,\r\n");
+            if (CenterPanel) s.Append("  \"centerPanel\": true,\r\n");
+            if (string.Join(",", WidgetOrder) != DefaultWidgets) s.Append("  \"widgetOrder\": \"" + string.Join(",", WidgetOrder) + "\",\r\n");
             if (Menu) s.Append("  \"menu\": true,\r\n"); if (!TelegramNotes) s.Append("  \"telegramNotes\": false,\r\n"); if (!TelegramCount.SequenceEqual(new[] { "private", "groups" })) s.Append("  \"telegramCount\": \"" + string.Join(",", TelegramCount) + "\",\r\n"); if (!DiscordIcon) s.Append("  \"discordIcon\": false,\r\n"); if (Tray.Count > 0) s.Append("  \"trayIcons\": \"" + TrayText + "\",\r\n"); if (DiscordId != "") s.Append("  \"discordId\": \"" + DiscordId + "\",\r\n"); s.Append("  \"dockSize\": " + DockSize + ",\r\n  \"theme\": \"" + Colours + "\",\r\n  \"corners\": \"" + string.Join(",", Corners) + "\",\r\n"); s.Append("  \"engine\": \"" + Engine + "\"\r\n}\r\n");
             Exchange.Write(FileName, s.ToString(), true);
         }

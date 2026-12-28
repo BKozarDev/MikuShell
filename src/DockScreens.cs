@@ -131,6 +131,7 @@ namespace MacShell
         void OnFeatures()
         {
             if (stopped) return;
+            ShelfWindow.PrepareGames(Features.Active("games"));
             if (Features.Active("dockAll") != allScreens) SyncScreens();
             ApplySettings();
             foreach (var d in mirrors) d.ApplySettings();

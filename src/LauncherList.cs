@@ -18,6 +18,8 @@ namespace MacShell
         {
             public int Top, Bottom, First, Count, Total;
             public bool More;
+            public DrawingGroup Art;
+            public int Height;
         }
         readonly Group[] groups = { new Group(), new Group(), new Group() };
         readonly List<int> rowTops = new List<int>(), rowFirst = new List<int>();
@@ -30,10 +32,9 @@ namespace MacShell
         readonly Dictionary<int, Image> rasters = new Dictionary<int, Image>();
         readonly Border hover = new Border { IsHitTestVisible = false, Visibility = Visibility.Hidden, CornerRadius = new CornerRadius(16) };
         readonly Stopwatch scrolling = new Stopwatch();
-        bool expandedPins, expandedUsed, updatingBar;
+        bool expandedUsed, updatingBar;
         int scroll, scrollFrom, scrollTo, middleRow, contentHeight, headerHeight;
         int Limit { get { return Math.Max(0, contentHeight - layout.Grid.Height); } }
-        int PinRows { get { return layout.Grid.Height >= 4 * layout.CellH + 3 * headerHeight + 2 * layout.SectionGap ? 2 : 1; } }
         int Pixels(double n) { return (int)Math.Round(n * unit); }
         int DrawIndex(Cell c) { return c == null || c.View != null ? -1 : c.Row * layout.Cols + c.Column; }
 
@@ -64,61 +65,88 @@ namespace MacShell
         void ResetCatalogue()
         {
             StopScroll(); scroll = scrollTo = 0; wheelFraction = 0;
-            if (expandedPins || expandedUsed) { expandedPins = expandedUsed = false; Old = true; }
+            if (expandedUsed) { expandedUsed = false; Old = true; }
         }
         static readonly Tone HistoryInk = Theme.Duo(0xFFFFC46A, 0xFF8B4D00), CatalogueInk = Theme.Duo(0xFFC2A9FF, 0xFF6140AD);
+        // The same drawing is used by both backends. With Composition the WPF
+        // rail only receives input. A section and its rows move on one visual.
         void Heading(int section, string name, bool expanded)
         {
             var g = groups[section];
+            int height = headerHeight + (g.Count == 0 ? Pixels(34) : 0);
+            var band = new Border { Width = rail.Width, Height = height / unit };
+            AutomationProperties.SetName(band, name + " · " + g.Total);
+            Canvas.SetTop(band, g.Top / unit); rail.Children.Add(band);
+            var tone = section == Pins ? Theme.AccentText : section == Frequent ? HistoryInk : CatalogueInk;
+            var ink = layout.Light ? tone.Light : tone.Dark;
             var text = layout.Light ? Theme.Text.Light : Theme.Text.Dark;
             var dim = layout.Light ? Theme.SubText.Light : Theme.SubText.Dark;
-            double inset = Full ? 6 : 1, height = headerHeight / unit;
-            var color = section == Pins ? Theme.AccentText : section == Frequent ? HistoryInk : CatalogueInk;
-            var ink = layout.Light ? color.Light : color.Dark;
-            var tint = ink.Color;
-            var head = new Grid { Margin = new Thickness(Full ? 14 : 11, 0, 5, 0) };
-            var band = new Border
+            string glyph = section == Pins ? "\uE718" : section == Frequent ? "\uE81C" : "\uE80A";
+            string action = expanded ? "Свернуть" : "Показать все";
+            double k = unit, inset = (Full ? 6 : 1) * k, mid = headerHeight / 2.0;
+            double right = layout.Grid.Width - inset - 5 * k, buttonWidth = (expanded ? 104 : 124) * k;
+            var buttonRect = new Rect(right - buttonWidth, mid - (Full ? 15 : 13) * k, buttonWidth, (Full ? 30 : 26) * k);
+            Button more = null;
+            void Draw(bool repaint)
             {
-                Width = rail.Width - 2 * inset, Height = height - 4, CornerRadius = new CornerRadius(Full ? 13 : 11),
-                Background = Theme.Frozen((byte)(layout.Light ? 20 : 26), tint.R, tint.G, tint.B), Child = head
-            };
-            AutomationProperties.SetName(band, name + " · " + g.Total);
-            var line = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-            line.Children.Add(new MacText { Text = section == Pins ? "\uE718" : section == Frequent ? "\uE81C" : "\uE80A",
-                FontFamily = Theme.Icons, FontSize = Full ? 18 : 16, Foreground = ink, Margin = new Thickness(0, 0, 9, 0), VerticalAlignment = VerticalAlignment.Center });
-            line.Children.Add(new MacText { Text = name, FontFamily = Theme.Font, FontSize = Full ? 19 : 16, FontWeight = FontWeights.SemiBold,
-                Foreground = text, VerticalAlignment = VerticalAlignment.Center });
-            if (g.Total > 0) line.Children.Add(new Border
-            {
-                CornerRadius = new CornerRadius(10), Margin = new Thickness(9, 0, 0, 0), Padding = new Thickness(7, 1, 7, 1),
-                Background = Theme.Frozen(27, tint.R, tint.G, tint.B), VerticalAlignment = VerticalAlignment.Center,
-                Child = new MacText { Text = g.Total.ToString(), FontFamily = Theme.Font, FontSize = Full ? 14 : 12,
-                    FontWeight = FontWeights.SemiBold, Foreground = ink }
-            });
-            head.Children.Add(line);
+                var art = new DrawingGroup();
+                using (var dc = art.Open())
+                {
+                    void Write(string value, double left, double size, Brush brush, bool symbol = false, bool center = false, double y = 0)
+                    {
+                        var line = new MacLine(value, symbol ? Theme.Icons : Theme.Font, size * k,
+                            symbol ? FontWeights.Normal : FontWeights.SemiBold, brush, 0, scale: k);
+                        line.Draw(dc, new Point(Math.Round(left - (center ? line.Width * .5 : 0)),
+                            Math.Round((y > 0 ? y : mid) - line.Height * .5)), directGlyphs: true);
+                    }
+                    var c = ink.Color;
+                    dc.DrawRectangle(Brushes.Transparent, null, new Rect(0, 0, layout.Grid.Width, height));
+                    dc.DrawRoundedRectangle(Theme.Frozen((byte)(layout.Light ? 20 : 26), c.R, c.G, c.B), null,
+                        new Rect(inset, 2 * k, layout.Grid.Width - 2 * inset, headerHeight - 4 * k), 11 * k, 11 * k);
+                    double x = inset + (Full ? 14 : 11) * k;
+                    Write(glyph, x, Full ? 18 : 16, ink, true);
+                    x += (Full ? 28 : 25) * k;
+                    var title = PadArt.Text(name, (Full ? 19 : 16) * k, text, FontWeights.SemiBold, 0, k);
+                    title.Draw(dc, new Point(Math.Round(x), Math.Round(mid - title.Height * .5)), directGlyphs: true);
+                    if (g.Total > 0)
+                    {
+                        x += title.Width + 9 * k;
+                        var total = g.Total.ToString();
+                        double width = (14 + total.Length * (Full ? 8.5 : 7.5)) * k;
+                        dc.DrawRoundedRectangle(Theme.Frozen(27, c.R, c.G, c.B), null,
+                            new Rect(x, mid - 9 * k, width, 18 * k), 9 * k, 9 * k);
+                        Write(total, x + width * .5, Full ? 14 : 12, ink, center: true);
+                    }
+                    if (more != null)
+                    {
+                        byte alpha = (byte)(more.IsPressed ? 57 : more.IsMouseOver ? 40 : layout.Light ? 17 : 23);
+                        dc.DrawRoundedRectangle(layout.Light ? Theme.Frozen(alpha, 0, 0, 0) : Theme.Frozen(alpha, 255, 255, 255),
+                            null, buttonRect, 12 * k, 12 * k);
+                        Write(action, buttonRect.Left + (buttonWidth - 16 * k) / 2, Full ? 13.5 : 12.5, text, center: true);
+                        Write(expanded ? "\uE70E" : "\uE70D", right - 15 * k, 10, dim, true, true);
+                    }
+                    if (g.Count == 0) Write(Empty(section), inset + 12 * k, Full ? 14 : 13, dim, y: headerHeight + 16 * k);
+                }
+                art.Freeze(); g.Art = art; g.Height = height;
+                band.Background = new DrawingBrush(art);
+                if (repaint && stage != null)
+                {
+                    try { stage.Section(section, g.Top, height, art); }
+                    catch (Exception e) { WithoutGpu(e); PositionRows(scroll); }
+                }
+            }
             if (g.More)
             {
-                string label = expanded ? "Свернуть" : "Показать все";
-                var face = new StackPanel { Orientation = Orientation.Horizontal };
-                face.Children.Add(new MacText { Text = label, FontFamily = Theme.Font, FontSize = Full ? 13.5 : 12.5, FontWeight = FontWeights.Medium,
-                    Foreground = text, VerticalAlignment = VerticalAlignment.Center });
-                face.Children.Add(new MacText { Text = expanded ? "\uE70E" : "\uE70D", FontFamily = Theme.Icons, FontSize = 10, Foreground = dim,
-                    Margin = new Thickness(7, 1, 0, 0), VerticalAlignment = VerticalAlignment.Center });
-                var more = new MenuBarModule.FlatButton(face, new Thickness(11, 0, 11, 0), 12)
-                {
-                    Height = Full ? 29 : 25, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center,
-                    NormalBrush = layout.Light ? Theme.Frozen(17, 0, 0, 0) : Theme.Frozen(23, 255, 255, 255),
-                    HoverBrush = layout.Light ? Theme.Pressed.Light : Theme.Pressed.Dark
-                };
-                AutomationProperties.SetName(more, label + " · " + name);
+                more = new Button { Width = buttonWidth / k, Height = buttonRect.Height / k, Opacity = 0,
+                    Focusable = false, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 0, inset / k + 5, 0) };
+                band.Child = more;
+                AutomationProperties.SetName(more, action + " · " + name);
                 more.Click += delegate { ToggleGroup(section); };
-                head.Children.Add(more);
+                more.MouseEnter += delegate { if (band.Parent == rail) Draw(true); };
+                more.MouseLeave += delegate { if (band.Parent == rail) Draw(true); };
+                more.IsMouseCaptureWithinChanged += delegate { if (band.Parent == rail) Draw(true); };
             }
-            Canvas.SetLeft(band, inset); Canvas.SetTop(band, g.Top / unit + 2); rail.Children.Add(band);
-            if (g.Count != 0) return;
-            var empty = new MacText { Text = Empty(section), FontFamily = Theme.Font, FontSize = Full ? 14 : 13,
-                Foreground = dim, Width = band.Width - 24, Height = 29 };
-            Canvas.SetLeft(empty, inset + 12); Canvas.SetTop(empty, (g.Top + headerHeight) / unit + 2); rail.Children.Add(empty);
+            Draw(false);
         }
         void AddGroup(int section, string name, List<Cell> entries, int rows, bool expanded)
         {
@@ -168,13 +196,12 @@ namespace MacShell
         {
             if (down || dragging || !groups[section].More) return;
             StopScroll(); box.Focus();
-            if (section == Pins) expandedPins = !expandedPins; else expandedUsed = !expandedUsed;
+            expandedUsed = !expandedUsed;
             int y = Math.Min(scroll, groups[section].Top);
             RefreshGrid(false); ScrollTo(y, false);
         }
         void RevealPin(string id)
         {
-            if (groups[Pins].More && !expandedPins) { expandedPins = true; RefreshGrid(false); }
             var c = cells.FirstOrDefault(x => x.Where == "pin" && x.App != null && x.App.Id == id);
             if (c != null) FocusCell(c);
         }
@@ -194,7 +221,7 @@ namespace MacShell
                 if (pin.IsFolder ? !pin.Items.Any(known.ContainsKey) : !known.TryGetValue(pin.Id, out app)) continue;
                 pins.Add(new Cell { App = app, Pin = pin, Where = "pin" });
             }
-            AddGroup(Pins, "Закреплённые", pins, PinRows, expandedPins);
+            AddGroup(Pins, "Закреплённые", pins, 0, true);
             AddGroup(Frequent, "Частые", usedList == null ? new List<Cell>() :
                 usedList.Select(a => new Cell { App = a, Where = "used" }).ToList(), 1, expandedUsed);
             AddGroup(All, "Все программы", shown.Select(a => new Cell { App = a, Where = "all" }).ToList(), 0, true);
@@ -232,6 +259,8 @@ namespace MacShell
                 try
                 {
                     stage.SetItems(displayed, "", AppIndex.Loaded, revision, rowTops: rowTops);
+                    for (int i = 0; i < groups.Length; i++) stage.Section(i, groups[i].Top, groups[i].Height, groups[i].Art);
+                    rail.Opacity = 0;
                     stage.Catalogue(!filtered);
                 }
                 catch (Exception e) { WithoutGpu(e); }

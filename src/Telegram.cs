@@ -25,9 +25,7 @@ namespace MacShell
     {
         protected override string Id { get { return "telegram"; } }
         protected override string Title { get { return "Telegram"; } }
-        protected override bool OnLeft { get { return false; } }
-        protected override int Rank { get { return 2; } }           // outside of the players
-        protected override double Wide(bool small) { return small ? 72 : 206; }
+        protected override double Wide(bool small) { return small || !Features.Config.TelegramExpanded ? 72 : 206; }
         protected override bool Off { get { return mode == TelegramMode.Closed; } }
 
         TelegramWindow window; DispatcherTimer look; BannerWindow card; int since, tries; int unread = -1, web = -1; bool wanted; // unread: -1 when nobody says
@@ -43,8 +41,10 @@ namespace MacShell
             look.Start();
         }
         protected override void End() { look.Stop(); NoCard(); AppIndex.Release(); var w = window; window = null; if (w != null) w.Dispose(); }
+        bool expanded = Features.Config.TelegramExpanded;
         protected override void Changed()
         {
+            if (expanded != Features.Config.TelegramExpanded) { expanded = Features.Config.TelegramExpanded; Fill(); Reflow(); }
             if (card != null && card.Light != Theme.Light && !card.IsOpen) NoCard();
             if (window != null && window.Light != Theme.Light)
             {
@@ -198,7 +198,7 @@ namespace MacShell
             if (unread > 0) face.Children.Add(new Border { MinWidth = 20, Height = 20, CornerRadius = new CornerRadius(10), Background = Theme.Badge, Padding = new Thickness(5, 0, 5, 0), Margin = new Thickness(0, -5, -5, 0), HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top, Child = Count(unread > 99 ? "99+" : unread.ToString()) });
             var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(9, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center }; var button = Plain(title + ", " + second, face, Pic, Toggle);
             button.ToolTip = title + " · " + second; row.Children.Add(button);
-            if (!small) { var b = Plain(title + ", " + second, Lines(title, second), 124, Toggle); b.Margin = new Thickness(12, 0, 0, 0); row.Children.Add(b); } return row;
+            if (!small && Features.Config.TelegramExpanded) { var b = Plain(title + ", " + second, Lines(title, second), 124, Toggle); b.Margin = new Thickness(12, 0, 0, 0); row.Children.Add(b); } return row;
         }
         static MacText Count(string s) { var t = MenuBarModule.Label(s, 11, FontWeights.SemiBold); t.Foreground = Brushes.White; t.HorizontalAlignment = HorizontalAlignment.Center; t.VerticalAlignment = VerticalAlignment.Center; return t; }
     }

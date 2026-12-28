@@ -142,20 +142,56 @@ namespace MacShell
         static void WidgetWidths()
         {
             var first = new TestPlayer(); var second = new TestYandex();
-            var row = new List<Island> { first, second, new TelegramModule() };
+            var telegram = new TelegramModule();
+            var row = new List<Island> { first, second, telegram };
+            int Width(Island item, int room, double scale)
+            {
+                return new Island.Layout(row.SkipWhile(i => i != item), (room + (int)Math.Round(Island.Gap * scale)) * 2, scale, false).Width(item);
+            }
             try
             {
-                Check(first.WidthFor(row, 196 + 10 + 196 + 10 + 72, 1) == 196, "room for both players and Telegram");
-                Check(first.WidthFor(row, 336 + 10 + 196 + 10 + 72, 1) == 336, "room for the full player");
-                Check(first.WidthFor(row, 195, 1) == 0, "do not clip playback controls");
+                Check(Width(first, 196 + 10 + 196 + 10 + 72, 1) == 196, "room for both players and Telegram");
+                Check(Width(first, 336 + 10 + 196 + 10 + 72, 1) == 336, "room for the full player");
+                Check(Width(first, 195, 1) == 0, "do not clip playback controls");
+                var config = Features.Config;
+                try
+                {
+                    Features.Config = new Config();
+                    var discord = new DiscordModule();
+                    Set(discord, "now", new DiscordState { Stage = DiscordStage.Ready, InChannel = true });
+                    var four = new List<Island> { discord, first, second, telegram };
+                    var c = Features.Config;
+                    Check(!c.CenterPanel && !c.DiscordCompact && !c.TelegramExpanded && c.Position("telegram") == 3, "upgraded widget defaults");
+                    foreach (double scale in new[] { .75, 1.0, 1.25, 1.5, 2.0 })
+                    {
+                        c.WidgetOrder = Config.DefaultWidgets.Split(',');
+                        c.MoveWidget("discord", 1);
+                        Check(c.Position("discord") == 1 && c.Position("spotify") == 2, "send Discord to the right");
+                        var right = new Island.Layout(four, 2400, scale, true);
+                        Check(right.Left == 0 && right.Right > 0 && right.Shift < 0 && Math.Abs(right.Shift * 2 + right.Right) <= 1, "all widgets on right");
+                        Check(new Island.Layout(four, 2400, scale, false).Shift == 0, "preserve Dock centre");
+                        c.WidgetOrder = c.WidgetOrder.Reverse().ToArray();
+                        var left = new Island.Layout(four, 2400, scale, true);
+                        Check(left.Left == right.Right && left.Right == 0 && left.Shift == -right.Shift, "mirror layout");
+                        int compact = (int)Math.Round(177 * scale) + 2 * (int)Math.Round(196 * scale) + (int)Math.Round(72 * scale) + 4 * (int)Math.Round(10 * scale);
+                        var tight = new Island.Layout(four, compact, scale, true);
+                        Check(tight.Left == compact && four.All(i => tight.Width(i) > 0), "compact row clipped on mixed DPI");
+                        c.WidgetOrder = Config.DefaultWidgets.Split(',');
+                        var split = new Island.Layout(four, 2400, scale, true);
+                        Check(Math.Abs(split.Shift * 2 - split.Left + split.Right) <= 1 && split.Left > 0 && split.Right > 0, "group not centered");
+                    }
+                    Features.Config.MoveWidget("spotify", -1);
+                    Check(Width(first, 336, 1) == 336, "player wrongly reserves space for widgets on the opposite side");
+                }
+                finally { Features.Config = config; }
                 foreach (var player in new PlayerModule[] { first, second })
                 {
                     Plate(player);
                     Set(player, "hear", new DispatcherTimer());
                     typeof(PlayerModule).GetMethod("Clients", Fields).Invoke(player, new object[] { new ClientPresence() });
                 }
-                Check(first.WidthFor(row, 72, 1) == 72 && second.WidthFor(row, 90, 1.25) == 90, "closed clients fit small gaps");
-                Check(second.WidthFor(row, 89, 1.25) == 0, "no partial icon");
+                Check(Width(first, 72, 1) == 72 && Width(second, 90, 1.25) == 90, "closed clients fit small gaps");
+                Check(Width(second, 89, 1.25) == 0, "no partial icon");
             }
             finally { foreach (var p in new PlayerModule[] { first, second }) ((DockWorker)Get(p, "worker")).Stop(); }
         }

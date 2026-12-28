@@ -21,6 +21,7 @@ using Windows.Devices.Enumeration;
 using Windows.Devices.Radios;
 using Windows.Foundation;
 using Windows.Media.Control;
+using RepeatMode = Windows.Media.MediaPlaybackAutoRepeatMode;
 using Windows.Networking.Connectivity;
 
 namespace MacShell
@@ -42,6 +43,7 @@ namespace MacShell
         readonly Row net, wifi, bluetooth; Row armed; readonly Stopwatch armedFor = new Stopwatch();
         readonly List<Screen> screens = new List<Screen>(); FrameworkElement display, music;
         MacText song, artist; Border cover; MacText coverNote; MenuBarModule.FlatButton previous, play, next; MacText playGlyph; CcMusic nowPlaying;
+        ModeButton shuffle, repeat;
         readonly SoundBox sound, mic;
         int tick; bool closed;
 
@@ -294,7 +296,9 @@ namespace MacShell
             playGlyph = MenuBarModule.Glyph("\uF8AE", 17);
             previous = Control(MenuBarModule.Glyph("\uF8AC", 15), "Предыдущая", -1); play = Control(playGlyph, "Пауза", 0); next = Control(MenuBarModule.Glyph("\uF8AD", 15), "Следующая", 1);
             var d = new DockPanel(); DockPanel.SetDock(cover, Dock.Left); d.Children.Add(cover);
-            var buttons = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6, 0, -4, 0), Children = { previous, play, next } };
+            shuffle = new ModeButton(true, 26, MusicMode); repeat = new ModeButton(false, 26, MusicMode);
+            var buttons = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(6, 0, -4, 0), Children = { shuffle.View, previous, play, next, repeat.View } };
             DockPanel.SetDock(buttons, Dock.Right); d.Children.Add(buttons);
             d.Children.Add(new StackPanel { VerticalAlignment = VerticalAlignment.Center, Children = { song, artist } });
             return Box(d, new Thickness(10));
@@ -311,6 +315,13 @@ namespace MacShell
             };
             return b;
         }
+        void MusicMode(bool random)
+        {
+            var m = nowPlaying;
+            if (m == null || !m.Supports(random)) return;
+            Run("player", 3000, () => m.Toggle(random), ok =>
+                Run("music", 3000, () => system.Music(nowPlaying), ShowMusic, delegate { }), delegate { });
+        }
         void PaintPlay(CcMusic m) { playGlyph.Text = m.Playing ? "\uF8AE" : "\uF5B0"; AutomationProperties.SetName(play, m.Playing ? "Пауза" : "Играть"); }
         void ShowMusic(CcMusic m)
         {
@@ -320,6 +331,7 @@ namespace MacShell
             {
                 song.Text = m.Title; artist.Text = m.Artist; artist.Visibility = m.Artist == "" ? Visibility.Collapsed : Visibility.Visible;
                 previous.IsEnabled = m.CanPrevious; play.IsEnabled = m.CanPlay; next.IsEnabled = m.CanNext; PaintPlay(m);
+                shuffle.Show(m); repeat.Show(m);
                 // Built here: a bitmap made on a pool thread would leave a dispatcher and its hidden window there.
                 if (m.Image == null && m.Pixels != null) { var b = BitmapSource.Create(m.Width, m.Height, 96, 96, PixelFormats.Bgr32, null, m.Pixels, m.Width * 4); b.Freeze(); var i = new ImageBrush(b) { Stretch = Stretch.UniformToFill }; i.Freeze(); m.Image = i; m.Pixels = null; }
                 cover.Background = m.Image ?? (Brush)CoverBack; coverNote.Visibility = m.Image == null ? Visibility.Visible : Visibility.Hidden;
@@ -368,10 +380,62 @@ namespace MacShell
 
     class CcNet { public string Kind = "none", Text = "Не подключено", Wifi; }           // Wifi: the network this PC is connected to
     class CcRadios { public bool? Wifi, Bluetooth; }                                     // null: this PC has none
+    // Both surfaces control the selected app's Windows media session. Never
+    // send global media keys: a different player can be active in the meantime.
+    sealed class ModeButton
+    {
+        readonly bool shuffle;
+        readonly MacText icon;
+        public readonly MenuBarModule.FlatButton View;
+        public ModeButton(bool shuffle, double size, Action<bool> click)
+        {
+            this.shuffle = shuffle;
+            icon = MenuBarModule.Glyph(shuffle ? "\uE8B1" : "\uE8EE", 14);
+            icon.HorizontalAlignment = HorizontalAlignment.Center;
+            icon.VerticalAlignment = VerticalAlignment.Center;
+            View = new MenuBarModule.FlatButton(icon, new Thickness(0), size / 2) {
+                Width = size, Height = 32, VerticalAlignment = VerticalAlignment.Center };
+            ToolTipService.SetShowOnDisabled(View, true);
+            View.Click += delegate { if (View.IsEnabled) click(shuffle); };
+        }
+        public void Show(CcMusic music)
+        {
+            bool allowed = music != null && music.Supports(shuffle);
+            bool active = music != null && (shuffle ? music.Shuffle : music.Repeat != RepeatMode.None);
+            bool one = !shuffle && music?.Repeat == RepeatMode.Track;
+            if (!shuffle) icon.Text = one ? "\uE8ED" : "\uE8EE";
+            icon.Foreground = active ? Theme.AccentText : Theme.Text;
+            View.IsEnabled = allowed;
+            string name = shuffle ? "Случайный порядок" : "Повтор";
+            string state = !active ? "выкл." : shuffle ? "вкл." : one ? "один трек" : "все треки";
+            AutomationProperties.SetName(View, name + " · " + (allowed ? state : "недоступно"));
+            View.ToolTip = !allowed ? name + (music == null ? " · выберите трек" : " · плеер не поддерживает команду") :
+                shuffle ? active ? "Выключить случайный порядок" : "Включить случайный порядок" :
+                one ? "Выключить повтор" : active ? "Повторять один трек" : "Повторять все треки";
+        }
+    }
     class CcMusic
     {
         public string Title = "", Artist = "", App = ""; public bool Playing, CanPlay, CanPrevious, CanNext;
         public byte[] Pixels; public int Width, Height, Reads; public ImageBrush Image; public object Session;
+        public bool Shuffle, CanShuffle, CanRepeat;
+        public RepeatMode Repeat;
+        public bool Supports(bool shuffle) { return shuffle ? CanShuffle : CanRepeat; }
+        public static RepeatMode Next(RepeatMode mode)
+        {
+            return mode == RepeatMode.None ? RepeatMode.List : mode == RepeatMode.List ? RepeatMode.Track : RepeatMode.None;
+        }
+        public bool Toggle(bool shuffle)
+        {
+            var session = Session as GlobalSystemMediaTransportControlsSession;
+            if (session == null || !Supports(shuffle)) return false;
+            // Read again at execution time. Another window may have changed the mode.
+            var info = session.GetPlaybackInfo();
+            if (shuffle) return info.Controls.IsShuffleEnabled &&
+                CcSystem.Wait(session.TryChangeShuffleActiveAsync(!(info.IsShuffleActive ?? Shuffle)));
+            return info.Controls.IsRepeatEnabled &&
+                CcSystem.Wait(session.TryChangeAutoRepeatModeAsync(Next(info.AutoRepeatMode ?? Repeat)));
+        }
     }
 
     // Brightness of one monitor. All calls to the monitor go one after another on a pool thread, because each takes 50 ms and more.
@@ -511,6 +575,8 @@ namespace MacShell
             if (!playing && state != GlobalSystemMediaTransportControlsSessionPlaybackStatus.Paused && state != GlobalSystemMediaTransportControlsSessionPlaybackStatus.Changing) return null;
             var p = Wait(s.TryGetMediaPropertiesAsync()); if (p == null || string.IsNullOrWhiteSpace(p.Title)) return null;
             var c = i.Controls; var m = new CcMusic { Title = p.Title, Artist = p.Artist ?? "", App = s.SourceAppUserModelId, Playing = playing, CanPlay = c.IsPlayPauseToggleEnabled || c.IsPauseEnabled || c.IsPlayEnabled, CanPrevious = c.IsPreviousEnabled, CanNext = c.IsNextEnabled, Session = s };
+            m.Shuffle = i.IsShuffleActive == true; m.Repeat = i.AutoRepeatMode ?? RepeatMode.None;
+            m.CanShuffle = c.IsShuffleEnabled; m.CanRepeat = c.IsRepeatEnabled;
             bool same = old != null && old.Title == m.Title && old.Artist == m.Artist && old.App == m.App;
             if (same) { m.Image = old.Image; m.Reads = old.Reads; }
             if (m.Reads < 3) { m.Reads++; try { Cover(p.Thumbnail, m); } catch (Exception e) { Log.Write("control centre, cover: " + e.GetBaseException().GetType().Name); } } // players send the cover after the title

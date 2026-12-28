@@ -303,7 +303,7 @@ namespace MacShell
                 L.Compact == l.Compact && L.Light == l.Light && L.CellH == l.CellH && L.Continuous == l.Continuous;
             if (gpu != null && gpu.Lost) { Log.Write("launchpad: the graphics device was restarted"); Cool(); gpu.Dispose(); gpu = null; }
             if (gpu == null) gpu = new PadGpu(); if (L == null) same = false;
-            L = l; if (same) return; StopPainter(); key = null; foreach (var p in pages) Drop(p); pages.Clear(); resident = 0;
+            L = l; if (same) return; StopPainter(); key = null; ClearSections(); foreach (var p in pages) Drop(p); pages.Clear(); resident = 0;
             root.Clip = l.Compact ? PadComp.Round(l.Width, l.Height, Theme.PanelRadius * l.K) : null;
             var tint = l.Compact ? ((SolidColorBrush)Theme.Glass).Color : Colors.Black;
             dim.Brush = PadComp.Colour(255, tint.R, tint.G, tint.B);
@@ -346,6 +346,41 @@ namespace MacShell
                 bool reuse = i < n && p.Pic != null && p.Contents.Matches(items, i, L.PerPage, note);
                 if (p.Drawn != reuse) p.Box.IsVisible = reuse;
                 p.Drawn = reuse;
+            }
+        }
+        sealed class Band
+        {
+            public dynamic Sprite;
+            public PadSurface Pic;
+            public DrawingGroup Art;
+        }
+        readonly Band[] bands = new Band[3];
+        public void Section(int index, int y, int height, DrawingGroup art)
+        {
+            var b = bands[index];
+            if (b == null)
+            {
+                b = bands[index] = new Band { Sprite = PadComp.C.CreateSpriteVisual() };
+                strip.Children.InsertAtTop(b.Sprite);
+            }
+            if (b.Pic == null || b.Pic.W != L.Grid.Width || b.Pic.H != height)
+            {
+                if (b.Pic != null) b.Pic.Dispose();
+                b.Pic = gpu.Surface(L.Grid.Width, height); b.Art = null;
+            }
+            Put(b.Sprite, b.Pic, L.Grid.X, L.Grid.Y + y);
+            if (art == b.Art) return;
+            gpu.Paint(b.Pic, dc => dc.DrawDrawing(art));
+            b.Art = art;
+        }
+        void ClearSections()
+        {
+            for (int i = 0; i < bands.Length; i++)
+            {
+                var b = bands[i]; if (b == null) continue;
+                strip.Children.Remove(b.Sprite); b.Sprite.Dispose();
+                if (b.Pic != null) b.Pic.Dispose();
+                bands[i] = null;
             }
         }
         public void ScrollRows(int y, int first, int last)
@@ -629,7 +664,7 @@ namespace MacShell
         {
             StopPainter();
             foreach (var v in new[] { sel, press }) { if (v.Parent != null) v.Parent.Children.Remove(v); v.IsVisible = false; }
-            foreach (var p in pages) Drop(p); pages.Clear(); resident = 0; key = null; items = new List<AppEntry>();
+            ClearSections(); foreach (var p in pages) Drop(p); pages.Clear(); resident = 0; key = null; items = new List<AppEntry>();
             foreach (var s in new[] { searchPic, dotsPic, pressPic }) if (s != null) s.Dispose(); searchPic = dotsPic = pressPic = null;
             if (gpu != null) gpu.Rest(); L = null;
         }

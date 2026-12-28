@@ -41,13 +41,13 @@ namespace MacShell
         {
             if (walls || (icons == squares && online == download)) return;
             squares = icons; online = download;
-            if (active && Prefs != null) { Toolbar(); Filter(true); }
+            if (active && Prefs != null) { Toolbar(); Filter(true); FindPosters(); }
         }
         List<ShelfEntry> filtered = new List<ShelfEntry>();
         static readonly Thickness gap = new Thickness(0, 0, 6, 0);
-        public ShelfBrowser(bool wallpapers)
+        public ShelfBrowser(bool wallpapers, ShelfPictures pictures = null)
         {
-            walls = wallpapers;
+            walls = wallpapers; Pictures = pictures ?? new ShelfPictures();
             Background = Theme.Duo(0xFF191B21, 0xFFF2F4F8);
             Children.Add(page); Children.Add(modal);
             var bar = new DockPanel { Height = 36, Margin = new Thickness(20, 16, 20, 0) };
@@ -159,12 +159,14 @@ namespace MacShell
         public void Begin()
         {
             active = true; hidden = false; worker = new DockWorker();
-            if (Catalog != null && Prefs != null) { Toolbar(); Filter(true); }
+            if (Catalog != null && Prefs != null) { Toolbar(); Filter(true); FindPosters(); }
         }
         public void End()
         {
             active = false; filter.Stop(); Dismiss(); search.Clear(); ClearCards();
-            worker?.Stop(); worker = null; cache.Clear(); bytes = 0; empty.Child = null;
+            CancelPosters(); worker?.Stop(); worker = null;
+            if (walls) Pictures.Clear();
+            empty.Child = null;
         }
         public void Loading()
         {
@@ -175,7 +177,7 @@ namespace MacShell
             if (!active) return;
             bool first = Catalog == null;
             Catalog = catalog; Prefs = prefs; Toolbar();
-            Filter(first);
+            Filter(first); FindPosters();
         }
         public void Note(string message, bool error = false)
         {

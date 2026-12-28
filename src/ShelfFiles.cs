@@ -160,6 +160,16 @@ namespace MacShell
             }
             return new ShelfPrefs();
         }
+        public ShelfPrefs ForArt()
+        {
+            var copy = new ShelfPrefs { Order = Order };
+            foreach (var entry in Entries)
+            {
+                var e = entry.Value;
+                copy.Entries[entry.Key] = new Edit { Hidden = e.Hidden, Star = e.Star, Title = e.Title, Cover = e.Cover, Genre = e.Genre };
+            }
+            return copy;
+        }
         public string Serialize() { return new JavaScriptSerializer().Serialize(this); }
         public List<ShelfEntry> Select(List<ShelfEntry> source, string query, bool hidden, bool wallpapers = false)
         {

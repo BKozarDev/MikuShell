@@ -41,6 +41,8 @@ namespace MacShell
                 if (args.Contains("update-live") || args.Contains("update-download")) { UpdateLive(args.Contains("update-download")); Console.WriteLine("PASS"); return 0; }
                 if (args.Contains("update-package")) { UpdatePackage(args[1]); Console.WriteLine("PASS"); return 0; }
                 if (args.Contains("feedback")) { FeedbackChecks(); Console.WriteLine("PASS"); return 0; }
+                if (args.Contains("widget-options")) { WidgetOptions(); Console.WriteLine("PASS"); return 0; }
+                if (args.Contains("players")) { YandexChecks(); Console.WriteLine("PASS"); return 0; }
                 if (args.Contains("shelves")) { ShelfChecks(); Console.WriteLine("PASS"); return 0; }
                 if (args.Contains("shelves-live")) { ShelfLive(); Console.WriteLine("PASS"); return 0; }
                 UpdateChecks();
@@ -462,7 +464,11 @@ namespace MacShell
                 var status = labels.Where(t => t.Text == "Не запущен").ToArray();
                 Check(status.Length == 6 && status.All(t => t.ToolTip == null && t.ActualWidth > 0), "missing or truncated status");
 #endif
+#if CURRENT
+                Check(labels.Any(t => t.Text == "Ничего не играет") && Children<Button>(root).Any(b => AutomationProperties.GetName(b).Contains("Нет связи с Discord")) &&
+#else
                 Check(labels.Any(t => t.Text == "Ничего не играет") && labels.Any(t => t.Text == "Нет связи с Discord") &&
+#endif
                       labels.Any(t => t.Text == "Пауза"), "playback or connection state lost");
                 foreach (var b in Children<Button>(root).Where(b => AutomationProperties.GetName(b).Contains("не запущен")))
                     Check(!Children<Button>(b).Any() && !Children<Slider>(b).Any(), "hidden controls still interactive");
@@ -474,7 +480,11 @@ namespace MacShell
                 }
                 Set(discord, "now", new DiscordState { Stage = DiscordStage.NoId });
                 var missing = Tile(discord, false, true); Layout(missing, 380, 84);
+#if CURRENT
+                Check(Children<Button>(missing).Any(b => AutomationProperties.GetName(b).Contains("Укажите Client ID")), "missing setup hint");
+#else
                 Check(Children<MacText>(missing).Any(t => t.Text == "Укажите Client ID"), "missing setup hint");
+#endif
             }
             ((DockWorker)Get(spotify, "worker")).Stop();
             Features.Config.DiscordIcon = true;

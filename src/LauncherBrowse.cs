@@ -36,7 +36,7 @@ namespace MacShell
         {
             if (open != null) Shut();
             box.Clear(); box.Focus(); Choose(null, false);
-            if (expand && groups[target].More && !(target == Pins ? expandedPins : expandedUsed)) ToggleGroup(target);
+            if (expand && target == Frequent && groups[Frequent].More && !expandedUsed) ToggleGroup(target);
             ScrollTo(groups[target].Top);
         }
         public void Again()

@@ -156,13 +156,13 @@ namespace MacShell
         {
             string query = box.Text; var folder = open; var previous = before;
             var recent = usedList; var source = shown; var anchor = Anchor();
-            bool pins = expandedPins, used = expandedUsed;
+            bool used = expandedUsed;
             return delegate (StartWindow w)
             {
                 if (!w.IsOpen) return;
                 w.before = previous;
                 if (w.shown == source) w.usedList = recent;
-                w.expandedPins = pins; w.expandedUsed = used; w.RefreshGrid(false);
+                w.expandedUsed = used; w.RefreshGrid(false);
                 w.Restore(anchor);
                 if (query.Length != 0) { w.box.Text = query; w.box.CaretIndex = query.Length; }
                 else if (folder != null && StartPins.List != null && StartPins.List.Contains(folder)) w.Folder(folder);
@@ -232,7 +232,7 @@ namespace MacShell
         void WithoutGpu(Exception e)
         {
             Log.Error("launcher surface", e); noGpu = true;
-            var old = stage; stage = null;
+            var old = stage; stage = null; rail.Opacity = 1;
             if (old != null) try { old.Dispose(); } catch (Exception ex) { Log.Error("launcher dispose", ex); }
             panel.Background = Full ? Theme.Frozen(174, 16, 21, 30) : Theme.Glass;
         }
