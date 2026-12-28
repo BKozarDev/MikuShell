@@ -71,6 +71,7 @@ namespace MacShell
                 R("notes", "Уведомления как на Mac", "Всплывают справа сверху в виде баннеров Mac, часы открывают центр уведомлений.", "Всплывают справа снизу, часы открывают панель Windows.")); sections[1].Extra = BarRow;
             Add("Программы и окна", "\uECA5", 0xFF9F0A, R("start", "Launchpad", "Win и первая кнопка Dock открывают одно меню. Ctrl+Esc открывает «Пуск» Windows.", "Win и первая кнопка Dock открывают «Пуск» Windows."),
                 R("startFull", "На весь экран", "Сетка на весь экран. F11 меняет размер открытого меню.", "Компактное окно над Dock. F11 развернёт его на весь экран."),
+                R("winDock", "В игре только Dock", "Поверх полноэкранной программы Win показывает один Dock, игра остаётся на переднем плане.", "Поверх игры Win открывает Launchpad."),
                 R("shot", "Снимок монитора", "Win+Shift+X делает снимок в «Ножницах». Вставьте его по Ctrl+V.", "Win+Shift+X свободно для других программ."),
                 R("record", "Запись монитора", "Win+Shift+Z запускает и останавливает «Ножницы». Записывается системный звук без микрофона.", "Win+Shift+Z свободно для других программ."),
                 R("captureWindow", "По активному окну", "Для снимков и видео выбирать экран с активным окном.", "Сейчас выбирается монитор под указателем мыши."),
@@ -601,6 +602,7 @@ namespace MacShell
                 r.Knob.Show(want && !other); r.Knob.IsEnabled = can && !(busy && r.Id == "cursors");
                 r.Note.Foreground = !can ? Theme.Text : failed ? Theme.ErrorText : Theme.SubText;
                 r.Note.Text = !can && r.Id == "barOnWin" ? "Нужны верхняя полоса и Launchpad."
+                    : !can && r.Id == "winDock" ? "Нужны Dock и Launchpad."
                     : !can && r.Id == "captureWindow" ? "Включите снимки или запись монитора."
                     : !can ? (Config.Needs(r.Id)[0] == "bar" ? "Нужна " : "Нужен ") + string.Join(" или ", Config.Needs(r.Id).Select(Needed)) + "." : failed && !fresh ? "Не запустилось: " + now.Substring(5).Trim() : busy ? (want ? "Включается…" : "Выключается…")
                     : other ? "В Windows выбраны другие курсоры, они не тронуты." : !want ? r.Off : s.Length == 0 && r.Id != "auto" ? "Программа не запущена." : r.Id == "notes" && !config.On("bar") ? "Центр уведомлений открывают часы, для них нужна верхняя полоса." : "";

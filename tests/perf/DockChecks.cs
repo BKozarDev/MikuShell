@@ -26,6 +26,22 @@ namespace MacShell
             Check(StartModule.Same(at, new List<MonitorInfo> { Display("b", 1920, false), now }), "a game that gives up full screen closes the menu and opens it again");
             now.Bounds.Right = 1280; Check(!StartModule.Same(at, new List<MonitorInfo> { now }), "the menu keeps the size of another resolution");
             now.Bounds.Right = at.Bounds.Right; now.Scale = 1.25; Check(!StartModule.Same(at, new List<MonitorInfo> { now }), "the menu keeps another scale"); Check(!StartModule.Same(at, new List<MonitorInfo>()), "a menu on a monitor that has gone");
+
+            var c = new Config(); Check(Config.Ids.Contains("winDock") && !c.On("winDock"), "the menu over a game is still the default"); c.Set("winDock", true); Check(c.Wanted("winDock"), "the Dock alone stays off");
+            c.Set("start", false); Check(!c.Wanted("winDock"), "the Windows key is not ours"); c.Set("start", true); c.Set("dock", false); Check(!c.Wanted("winDock"), "no Dock to show");
+
+            Check(DockModule.Stays(false, false, true, false), "the Dock goes by itself"); Check(DockModule.Stays(true, true, true, false), "a press on the Dock closes it"); Check(!DockModule.Stays(true, false, true, false), "a press in the game leaves the Dock there");
+            Check(!DockModule.Stays(false, true, false, false), "the Dock stays after another program has come to the front"); Check(DockModule.Stays(true, false, false, true), "the Dock goes while its own menu is in front");
+
+            var slot = typeof(DockModule).GetField("current", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic); var before = slot.GetValue(null);
+            var d = new DockModule(); at.Handle = new IntPtr(1); Set(d, "mon", at); Set(d, "visible", true); Set(d, "callTimer", new DispatcherTimer()); Func<string> state = () => (bool)Get(d, "called") + " " + (bool)Get(d, "peek");
+            try
+            {
+                slot.SetValue(null, d);
+                Check(DockModule.Peek(at) && state() == "True True", "the key does not bring the Dock: " + state()); DockModule.Call(at); Check(state() == "True False", "the menu opened from the Dock goes with it: " + state());
+                Set(d, "called", false); Check(!DockModule.Peek(Display("c", 9000, false)), "a Dock on a monitor that has none");
+            }
+            finally { ((DispatcherTimer)Get(d, "callTimer")).Stop(); slot.SetValue(null, before); }
         }
         static void Screens()
         {

@@ -102,7 +102,23 @@ namespace MacShell
         public static void Call(MonitorInfo m)
         {
             var d = OnScreen(m); if (d == null) return;
-            d.called = true; d.callTimer.Stop(); d.SetVisible(true); if (d.hide) d.Show(true);
+            d.called = true; d.peek = false; d.callTimer.Stop(); d.SetVisible(true); if (d.hide) d.Show(true);
+        }
+        // The Dock without the menu, over a full-screen program that stays in front. The same key sends it away, and so does a press anywhere else.
+        bool peek; IntPtr below;
+        public static bool Peek(MonitorInfo m)
+        {
+            var d = OnScreen(m); if (d == null) return false;
+            if (d.peek) { d.peek = d.calledFrom = false; d.callTimer.Start(); d.Uncall(); return true; }
+            Call(m); d.peek = true; d.below = Native.GetForegroundWindow(); Pressing(); d.callTimer.Start(); return true;
+        }
+        static bool Pressing() { bool any = false; foreach (int k in new[] { 1, 2, 4 }) any |= (DockNative.GetAsyncKeyState(k) & 0x8001) != 0; return any; } // also a short one since the last look
+        void Unpeek() { peek = false; LeaveCalled(); }
+        internal static bool Stays(bool pressed, bool near, bool same, bool ours) { return ours || same && (!pressed || near); }
+        void Peeking()
+        {
+            POINT p; Native.GetCursorPos(out p); IntPtr f = Native.GetForegroundWindow(); uint pid; Native.GetWindowThreadProcessId(f, out pid);
+            if (!Stays(Pressing(), Near(p) || IslandWindow.Holds(mon, p), f == below || f == IntPtr.Zero, pid == GapsNative.GetCurrentProcessId())) Unpeek();
         }
         // Where this Dock is now, for the islands beside it (Widgets.cs). Pixels; Down: how far it has slid out of sight; RestLeft, RestRight: not magnified.
         public class Place_ { public bool Visible; public double Left, Right, RestLeft, RestRight, Down, Unit = 1; public int Bottom; public MonitorInfo Monitor; }
@@ -278,6 +294,7 @@ namespace MacShell
         void Uncall()
         {
             if (stopped || !called) { callTimer.Stop(); return; }
+            if (peek) { Peeking(); return; }
             bool click = calledFrom && (unchecked(Environment.TickCount - calledAt) < 700 || new[] { 1, 2, 4 }.Any(k => (DockNative.GetAsyncKeyState(k) & 0x8000) != 0));
             if (click || shelf?.Using == true || Island.Busy(this) || Island.Used(this) || dragging || sizing || menu != null || notice != null) return;
             callTimer.Stop(); called = false; SetVisible(!Covered()); if (hide && !visible) { shown = false; away = 1; edge = 0; } // else it would come out when the game ends

@@ -45,6 +45,19 @@ namespace MacShell
             if (m == null) { Windows_(); return; }
             m.Request();
         }
+        // The Windows key. With "winDock" the Dock comes alone over a full-screen program, which keeps the focus: a game that loses it leaves full screen.
+        void Pressed()
+        {
+            var m = IsOpen || !Features.Active("winDock") ? null : InFront();
+            if (m != null && (IslandWindow.BackToGame() || DockModule.Peek(m))) return;
+            Request();
+        }
+        // The monitor that the program in front covers.
+        static MonitorInfo InFront()
+        {
+            IntPtr on = Native.MonitorFromWindow(Native.GetForegroundWindow(), 0);
+            return MonitorInfo.All().FirstOrDefault(m => m.Handle == on && Shell.IsFullscreen(m));
+        }
         void Request()
         {
             Shell.Claim(); failed = false; Guard(ToggleNow); if (failed) Windows_();
@@ -62,7 +75,7 @@ namespace MacShell
                 int at = Environment.TickCount; ui.BeginInvoke(DispatcherPriority.Send, new Action(delegate
                 {
                     key.Taken(); if (stopped || unchecked(Environment.TickCount - at) > 1500) return; // the user has long given up
-                    Request();
+                    Pressed();
                 }));
             }); key.Arm(true); listen = new DispatcherTimer { Interval = TimeSpan.FromSeconds(10) }; listen.Tick += delegate { Listen(); }; Shell.ExplorerRestarted += Listen; Listen();
         }
