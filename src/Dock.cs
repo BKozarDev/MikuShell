@@ -696,7 +696,7 @@ namespace MacShell
             return busy;
         }
 
-        static readonly Tone Dot = Theme.Duo(0xD9FFFFFF, 0xB3000000), Line = Theme.Duo(0x40FFFFFF, 0x38000000), Bubble = Theme.Duo(0xF02A2A2D, 0xF5F7F7F9);
+        static readonly Tone Dot = Theme.Duo(0xF874FFDF, 0xFF00716D), Line = Theme.Duo(0x40FFFFFF, 0x38000000), Bubble = Theme.Duo(0xF0102933, 0xF5EEFCFA);
         static readonly Brush Catch = Theme.Frozen(1, 0, 0, 0), Blank = Theme.Frozen(0x40, 0x8E, 0x8E, 0x93);
         static readonly Pen[] Hairs = { FrozenPen(Theme.DockStroke.Dark), FrozenPen(Theme.DockStroke.Light) }, BubbleEdges = { FrozenPen(Theme.Stroke.Dark), FrozenPen(Theme.Stroke.Light) };
         static readonly Brush[] Reflections = { Reflection(21), Reflection(58) }, Lights = { Halo(62, 255), Halo(37, 255) };

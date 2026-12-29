@@ -171,7 +171,7 @@ namespace MacShell
     public static class Log
     {
         static readonly object Gate = new object();
-        public static readonly string Home = AppDomain.CurrentDomain.BaseDirectory; // application files only, replaced during an update
+        public static readonly string Home = Path.GetDirectoryName(typeof(Log).Assembly.Location) + Path.DirectorySeparatorChar; // application files only, replaced during an update
         // Builds under \build\ are tests. Each keeps its files beside itself and has its own name, so it can run beside the copy the user works with.
         public static readonly bool Test = Home.IndexOf("\\build\\", StringComparison.OrdinalIgnoreCase) >= 0;
         // Everything that belongs to the user of this PC: settings, pins, sign-ins, the log, what Windows was like before. So the
@@ -202,15 +202,15 @@ namespace MacShell
 
     public static class Theme
     {
-        public static readonly FontFamily Font = new FontFamily("SF Pro Display, Segoe UI Variable Text, Segoe UI");
+        public static readonly FontFamily Font = new FontFamily("Segoe UI Variable Text, Segoe UI");
         // Glyph icons: Segoe Fluent Icons ships with Windows 11.
         public static readonly FontFamily Icons = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets");
-        public static readonly Tone Text = Duo(0xFFF5F5F7, 0xFF1D1D1F);
+        public static readonly Tone Text = Duo(0xFFF0FCFA, 0xFF123238);
         // Small labels need stable ink even when the wallpaper changes behind the glass.
-        public static readonly Tone SubText = Duo(0xFFDADAE2, 0xFF4B4B53), ErrorText = Duo(0xFFFFA9A3, 0xFFAC1828);
-        public static readonly Tone Accent = Duo(0xFF0A84FF, 0xFF007AFF), AccentText = Duo(0xFF96CDFF, 0xFF004EA9);
-        // White type needs a deeper blue than a switch or a focus ring.
-        public static readonly Tone Selection = Duo(0xFF0964CD, 0xFF0060C9), Badge = Duo(0xFFD62F3E, 0xFFCF293A);
+        public static readonly Tone SubText = Duo(0xFFADC6C9, 0xFF46646A), ErrorText = Duo(0xFFFFA9A3, 0xFFAC1828);
+        public static readonly Tone Accent = Duo(0xFF24C6B8, 0xFF00877E), AccentText = Duo(0xFF69E9D9, 0xFF006B64);
+        // White type needs a deeper teal than a switch or a focus ring.
+        public static readonly Tone Selection = Duo(0xFF096D69, 0xFF006C66), Badge = Duo(0xFFCD3469, 0xFFC92763);
         public static readonly SolidColorBrush OnAccent = Brushes.White;
         public const double ControlRadius = 8, CardRadius = 12, PanelRadius = 20;
         public const double CaptionSize = 12, PressOpacity = 0.72, DisabledOpacity = 0.55;
@@ -219,18 +219,18 @@ namespace MacShell
         public const int SlideIn = 175, SlideOut = 150;
         public static double EaseOut(double t) { return 1 - Math.Pow(1 - t, 3); }
         public const float DesktopShade = 0.56f, DesktopShadePlain = 0.62f;
-        public static readonly Tone Panel = Duo(0xE61E1E20, 0xEBF4F4F6), WindowHeader = Duo(0xFF2A2A2D, 0xFFEFEFF2);
-        public static readonly Tone BarTint = Duo(0xC01A1A1C, 0xC6F6F6F7);
-        public static readonly Tone Glass = Duo(0xD21C1C20, 0xD6F4F4F7), Solid = Duo(0xFF242427, 0xFFF4F4F7), Rim = Duo(0x40FFFFFF, 0x80FFFFFF);
-        public static readonly Tone Menu = Duo(0xF428282B, 0xF8F7F7F9), Stroke = Duo(0x33FFFFFF, 0x26000000), Rule = Duo(0x28FFFFFF, 0x20000000);
-        public static readonly Tone Card = Duo(0x1AFFFFFF, 0xA6FFFFFF), CardHover = Duo(0x24FFFFFF, 0xD9FFFFFF), CardStroke = Duo(0x1FFFFFFF, 0x1A000000);
+        public static readonly Tone Panel = Duo(0xEE0C1D25, 0xF2EFFAF8), WindowHeader = Duo(0xFF122932, 0xFFE7F5F3);
+        public static readonly Tone BarTint = Duo(0xCE091B22, 0xD9F0FCFA);
+        public static readonly Tone Glass = Duo(0xDF0A2028, 0xE5EEF9F7), Solid = Duo(0xFF11272E, 0xFFF2FBFA), Rim = Duo(0x4598E8DF, 0xBBFFFFFF);
+        public static readonly Tone Menu = Duo(0xF5122832, 0xF9F5FFFD), Stroke = Duo(0x3DA4DAD7, 0x30243C3E), Rule = Duo(0x268BB7BB, 0x1F114040);
+        public static readonly Tone Card = Duo(0x1887E1D9, 0xB9FFFFFF), CardHover = Duo(0x24FFFFFF, 0xD9FFFFFF), CardStroke = Duo(0x2182CAC5, 0x23174A51);
         public static readonly Tone Hover = Duo(0x24FFFFFF, 0x14000000), Pressed = Duo(0x36FFFFFF, 0x22000000);
-        public static readonly Tone FocusFill = Duo(0x665097F4, 0x40006BDB);
-        public static readonly Tone Inactive = Duo(0x33FFFFFF, 0x1F000000), SwitchOff = Duo(0xFF68686D, 0xFFADADB4);
+        public static readonly Tone FocusFill = Duo(0x5935CFBF, 0x4000998C);
+        public static readonly Tone Inactive = Duo(0x33FFFFFF, 0x1F000000), SwitchOff = Duo(0xFF4F696E, 0xFF9BB6B7);
         public static readonly Tone Dismiss = Duo(0xFF5A5A5F, 0xFFF0F0F3), DismissHover = Duo(0xFF6A6A70, 0xFFFFFFFF);
         // The Dock and its islands sit directly on the desktop, with no second layer under their labels.
-        public static readonly Tone DockTint = Duo(0xB8242428, 0xB8F2F2F6), DockSolid = Duo(0xE0242428, 0xEBF2F2F6);
-        public static readonly Tone DockStroke = Duo(0x38FFFFFF, 0x80FFFFFF), DockDetail = Duo(0xFFE1E1E6, 0xFF39393F);
+        public static readonly Tone DockTint = Duo(0xB5071B25, 0xCEEBF9F7), DockSolid = Duo(0xE00E252E, 0xEBF2FDFA);
+        public static readonly Tone DockStroke = Duo(0x5081DBD1, 0xC0FFFFFF), DockDetail = Duo(0xFFABEEE7, 0xFF14615F);
         // The native acrylic APIs take blue before red.
         public static uint Acrylic(SolidColorBrush brush) { var c = brush.Color; return (uint)c.A << 24 | (uint)c.B << 16 | (uint)c.G << 8 | c.R; }
         public static SolidColorBrush Frozen(byte a, byte r, byte g, byte b) { var x = new SolidColorBrush(Color.FromArgb(a, r, g, b)); x.Freeze(); return x; }

@@ -1,24 +1,24 @@
-﻿# Build the distribution from the installed copy, or from build\base on a clean checkout.
+# Build the distribution from the installed copy, or from build\base on a clean checkout.
 param([switch]$FromBuild)
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
-$from = if ($FromBuild) { "$root\build\base" } else { Join-Path (Split-Path $root) 'Program' }
-$exe = "$from\MacShell.exe"
+$from = if ($FromBuild) { "$root\build\base" } else { Join-Path (Split-Path $root) 'MikuShell-Portable' }
+$exe = "$from\MikuShell.exe"
 $info = [Diagnostics.FileVersionInfo]::GetVersionInfo($exe)
 $version = $info.FileVersion -replace '(\.0){1,2}$', ''
-$changes = [IO.File]::ReadAllText("$root\CHANGELOG.md")
-$manifest = [xml][IO.File]::ReadAllText("$root\src\app.manifest")
+$changes = [IO.File]::ReadAllText("$root\docs\miku-changes.md")
+$manifest = [xml][IO.File]::ReadAllText("$root\build\base\generated\app.manifest")
 if (!$version -or $info.FileVersion -ne $manifest.assembly.assemblyIdentity.version -or !$changes.Contains("## $version (")) {
-    throw "Version mismatch between MacShell.exe, app.manifest and CHANGELOG.md"
+    throw "Version mismatch between MikuShell.exe, app.manifest and CHANGELOG.md"
 }
 
 # A standalone EXE must carry the same notice and terms as the archive.
 $license = "$root\LICENSE"
 $notice = [IO.File]::ReadAllLines($license) | Where-Object { $_.StartsWith('Copyright (c) ') } | Select-Object -First 1
-if (!$notice -or $notice -cne $info.LegalCopyright) { throw "Copyright in MacShell.exe differs from LICENSE" }
+if (!$notice -or $notice -cne $info.LegalCopyright) { throw "Copyright in MikuShell.exe differs from LICENSE" }
 $assembly = [Reflection.Assembly]::Load([IO.File]::ReadAllBytes($exe))
-$stream = $assembly.GetManifestResourceStream('MacShell.LICENSE')
-if (!$stream) { throw "The license is missing from MacShell.exe" }
+$stream = $assembly.GetManifestResourceStream('MikuShell.LICENSE')
+if (!$stream) { throw "The license is missing from MikuShell.exe" }
 try {
     if ((Get-FileHash -InputStream $stream).Hash -ne (Get-FileHash -LiteralPath $license).Hash) {
         throw "The embedded license differs from LICENSE"
@@ -27,10 +27,10 @@ try {
 
 # Only these four paths can enter the ZIP, even when a build directory also contains test data.
 $files = [ordered]@{
-    'MacShell.exe' = $exe
+    'MikuShell.exe' = $exe
     'LICENSE.txt' = $license
-    'Прочитай меня.txt' = "$root\docs\friend.txt"
-    'Что нового.txt' = "$root\CHANGELOG.md"
+    'Прочитай меня.txt' = "$root\docs\miku-guide.txt"
+    'Что нового.txt' = "$root\docs\miku-changes.md"
 }
 if (!$FromBuild) {
     $extra = Get-ChildItem -LiteralPath $from -Force | Where-Object { $_.PSIsContainer -or !$files.Contains($_.Name) }
@@ -43,7 +43,7 @@ if (!$FromBuild) {
 }
 
 Add-Type -AssemblyName System.IO.Compression.FileSystem
-$zip = "$root\build\MacShell-$version.zip"
+$zip = "$root\build\MikuShell-$version.zip"
 $stage = "$zip.$([Guid]::NewGuid().ToString('N')).tmp"
 $archive = [IO.Compression.ZipFile]::Open($stage, 'Create', [Text.Encoding]::UTF8)
 try {

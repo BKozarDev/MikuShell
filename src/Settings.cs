@@ -46,13 +46,13 @@ namespace MacShell
         readonly Grid pages = new Grid();
         Config config = Config.Load(); Dictionary<string, string> state = new Dictionary<string, string>(); readonly DispatcherTimer poll; int shown; string last; DateTime asked = DateTime.MinValue;
 
-        static readonly Tone Card = Theme.Duo(0xFF2C2C2E, 0xFFFFFFFF), Push = Theme.Duo(0xFF4A4A4E, 0xFFE4E4E9), Rail = Theme.Duo(0xFF3A3A3C, 0xFFE4E4E9), Chosen = Theme.Duo(0xFF636367, 0xFFFFFFFF);
+        static readonly Tone Card = Theme.Duo(0xFF122830, 0xFFFFFFFF), Push = Theme.Duo(0xFF23434B, 0xFFDDF0ED), Rail = Theme.Duo(0xFF0A1D25, 0xFFD8EBE9), Chosen = Theme.Duo(0xFF23534F, 0xFFFFFFFF);
         readonly ScrollViewer scroll, sidebar; readonly Border left; DateTime written, stateWritten, trayWritten, powerWritten; string values, stateText, trayText, powerText, paintedTheme; readonly DispatcherTimer later;
         bool telegramSigned;
 
         public SettingsWindow(Action signal)
         {
-            this.signal = signal; Title = Name_; Width = 800; Height = 600; MinWidth = 700; MinHeight = 420; WindowStartupLocation = WindowStartupLocation.CenterScreen;
+            this.signal = signal; Title = Name_; Width = 970; Height = 730; MinWidth = 765; MinHeight = 420; WindowStartupLocation = WindowStartupLocation.CenterScreen;
             FontFamily = Theme.Font; FontSize = 13; UseLayoutRounding = true;
             Add("Dock", "\uE90E", 0x0A84FF, R("dock", "Dock", "Панель со значками программ внизу экрана.", "Снова работает панель задач Windows."),
                 R("dockAll", "Dock на всех мониторах", "Закрепления, игры и обои общие. На виртуальных экранах Dock нет.", "Dock только на основном мониторе."),
@@ -98,7 +98,12 @@ namespace MacShell
             Add("Обновления", "\uE895", 0x007AFF);
             Add("Обратная связь", "\uE8F2", 0x00A394);
 
-            var g = new Grid(); g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(218) }); g.ColumnDefinitions.Add(new ColumnDefinition());
+            Add("Обои", "\uE91B", 0x39C5BB);
+            Add("Мини-Мику", "\uEB51", 0xF16698);
+            sections[CompanionTab].Extra = MikuCompanion.Settings;
+            shown = GalleryTab;
+
+            var g = new Grid(); g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(226) }); g.ColumnDefinitions.Add(new ColumnDefinition());
             sidebar = new ScrollViewer { Content = side, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Focusable = false };
             sidebar.Resources[typeof(ScrollBar)] = ScrollStyle();
             g.Children.Add(left = new Border { BorderThickness = new Thickness(0, 0, 1, 0), Child = sidebar });
@@ -118,7 +123,7 @@ namespace MacShell
         // The colours of the window itself; the page is made again with them.
         void Dress()
         {
-            Theme.Set(config.Colours); Background = Theme.Duo(0xFF1E1E20, 0xFFF5F5F8); Foreground = Theme.Text; left.Background = Theme.Duo(0xFF28282B, 0xFFEAEAEE); left.BorderBrush = Theme.Rule;
+            Theme.Set(config.Colours); Background = Theme.Duo(0xFF091B23, 0xFFEFF8F7); Foreground = Theme.Text; left.Background = Theme.Duo(0xFF0D212A, 0xFFE5F3F1); left.BorderBrush = Theme.Rule;
             paintedTheme = config.Colours; pages.Children.Clear(); updatePanel = null;
             foreach (var s in sections) { s.ClearPage(); s.Host = null; }
             Sidebar(); Show(shown); TitleBar();
@@ -126,7 +131,7 @@ namespace MacShell
         void TitleBar()
         {
             IntPtr h = new WindowInteropHelper(this).Handle; if (h == IntPtr.Zero) return;
-            int on = Theme.Light ? 0 : 1; Native.DwmSetWindowAttribute(h, 20, ref on, 4); int c = Theme.Pick(0x002B2828, 0x00EEEAEA); Native.DwmSetWindowAttribute(h, 35, ref c, 4); // title bar in the colour of the sidebar
+            int on = Theme.Light ? 0 : 1; Native.DwmSetWindowAttribute(h, 20, ref on, 4); int c = Theme.Pick(0x002A210D, 0x00F1F3E5); Native.DwmSetWindowAttribute(h, 35, ref c, 4); // title bar in the colour of the sidebar
         }
         static Row R(string id, string title, string text, string off) { return new Row { Id = id, Title = title, Text = text, Off = off }; }
         void Add(string title, string glyph, int rgb, params Row[] rows) { var s = new Section { Title = title, Glyph = glyph, Color = Color.FromRgb((byte)(rgb >> 16), (byte)(rgb >> 8), (byte)rgb) }; s.Rows.AddRange(rows); sections.Add(s); }
@@ -139,24 +144,24 @@ namespace MacShell
             heading.Children.Add(AppMark.Image(36));
             var v = typeof(Program).Assembly.GetName().Version;
             var brand = new StackPanel { Margin = new Thickness(10, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
-            brand.Children.Add(Label("MacShell", 16, Theme.Text, FontWeights.SemiBold));
-            brand.Children.Add(Label("Версия " + v.ToString(v.Build > 0 ? 3 : 2), 12, Theme.SubText));
+            brand.Children.Add(Label("MikuShell", 18, Theme.Text, FontWeights.SemiBold));
+            brand.Children.Add(Label("v" + v.ToString(v.Build > 0 ? 3 : 2), 12, Theme.SubText));
             heading.Children.Add(brand); side.Children.Add(heading);
             var face = new FrameworkElementFactory(typeof(Border), "face");
             face.SetValue(Border.BackgroundProperty, Brushes.Transparent);
             face.SetValue(Border.CornerRadiusProperty, new CornerRadius(Theme.ControlRadius));
-            face.SetValue(Border.PaddingProperty, new Thickness(9, 6, 6, 6));
+            face.SetValue(Border.PaddingProperty, new Thickness(9, 7, 6, 7));
             face.AppendChild(new FrameworkElementFactory(typeof(ContentPresenter)));
             var textStyle = new Style(typeof(RadioButton)) { Setters = { new Setter(ForegroundProperty, (Brush)Theme.Text) } };
             var template = new ControlTemplate(typeof(RadioButton)) { VisualTree = face };
             template.Triggers.Add(new Trigger { Property = IsMouseOverProperty, Value = true, Setters = { new Setter(Border.BackgroundProperty, (Brush)Theme.Hover, "face") } });
             template.Triggers.Add(new Trigger { Property = ToggleButton.IsCheckedProperty, Value = true, Setters = {
                 new Setter(Border.BackgroundProperty, (Brush)Theme.Selection, "face"), new Setter(ForegroundProperty, Theme.OnAccent) } });
-            for (int i = 0; i < sections.Count; i++)
+            foreach (int i in new[] { GalleryTab, CompanionTab }.Concat(Enumerable.Range(0, GalleryTab)))
             {
-                if (i == 4 || i == 7) side.Children.Add(new Border { Background = Theme.Rule, Height = 1, Margin = new Thickness(9, 7, 9, 7) });
+                if (i == 0 || i == 7) side.Children.Add(new Border { Background = Theme.Rule, Height = 1, Margin = new Thickness(9, 7, 9, 7) });
                 int k = i; var s = sections[i]; var p = new StackPanel { Orientation = Orientation.Horizontal };
-                p.Children.Add(new Border { Width = 22, Height = 22, CornerRadius = new CornerRadius(5.5), Background = new LinearGradientBrush(Color.Multiply(s.Color, 1.12f), s.Color, 90), Child = new MacText { Text = s.Glyph, FontFamily = Theme.Icons, FontSize = 12.5, Foreground = Brushes.White, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, LayoutTransform = s.Glyph == "\uE75B" ? new RotateTransform(180) : null } });
+                p.Children.Add(new Border { Width = 22, Height = 22, CornerRadius = new CornerRadius(5.5), Background = Brushes.Transparent, Child = new MacText { Text = s.Glyph, FontFamily = Theme.Icons, FontSize = 15, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, LayoutTransform = s.Glyph == "\uE75B" ? new RotateTransform(180) : null } });
                 p.Children.Add(new MacText { Text = s.Title, FontSize = 13, Margin = new Thickness(9, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center });
                 if (i == UpdatesTab) AddUpdateBadge(p);
                 var choice = new RadioButton { Content = p, IsChecked = i == shown, Template = template, Margin = new Thickness(0, 1, 0, 1),
@@ -206,8 +211,8 @@ namespace MacShell
                 if (refresh) RefreshExtra();
             }
             target.Host.Visibility = Visibility.Visible;
-            if (n >= UpdatesTab) sidebar.ScrollToBottom();
-            else if (n == 0) sidebar.ScrollToTop();
+            if (n >= GalleryTab) sidebar.ScrollToTop();
+            else if (n >= UpdatesTab) sidebar.ScrollToBottom();
             else if (changed && target.Button.IsVisible) target.Button.BringIntoView();
             if (changed) scroll.ScrollToTop();
             last = null; Sync();
@@ -243,6 +248,7 @@ namespace MacShell
         void BuildPage(int n)
         {
             var sec = sections[n]; var h = Label(sec.Title, 22, Theme.Text, FontWeights.Bold); h.Margin = new Thickness(2, 0, 0, 14);
+            if (n == GalleryTab) { BuildGallery(); return; }
             if (n == FeedbackTab) { BuildFeedback(h); return; }
             page.Children.Add(h);
             if (n == UpdatesTab)
@@ -423,12 +429,12 @@ namespace MacShell
         }
         static void PaintDesktop(DrawingContext dc, bool dark)
         {
-            var sky = new LinearGradientBrush(dark ? Color.FromRgb(29, 29, 81) : Color.FromRgb(85, 153, 250),
-                dark ? Color.FromRgb(104, 67, 165) : Color.FromRgb(252, 176, 179), 52);
+            var sky = new LinearGradientBrush(dark ? Color.FromRgb(8, 43, 60) : Color.FromRgb(104, 213, 211),
+                dark ? Color.FromRgb(16, 132, 127) : Color.FromRgb(254, 205, 213), 52);
             dc.DrawRectangle(sky, null, new Rect(0, 0, 144, 90));
-            dc.DrawGeometry(dark ? Theme.Frozen(255, 91, 65, 170) : Theme.Frozen(255, 157, 116, 235), null,
+            dc.DrawGeometry(dark ? Theme.Frozen(255, 19, 154, 145) : Theme.Frozen(255, 116, 211, 199), null,
                 Geometry.Parse("M0,58 C36,17 75,103 144,22 L144,90 0,90 Z"));
-            dc.DrawGeometry(dark ? Theme.Frozen(255, 39, 47, 122) : Theme.Frozen(255, 73, 109, 219), null,
+            dc.DrawGeometry(dark ? Theme.Frozen(255, 16, 75, 91) : Theme.Frozen(255, 37, 155, 162), null,
                 Geometry.Parse("M0,82 C35,38 93,95 144,43 L144,90 0,90 Z"));
             var panel = dark ? Theme.Solid.Dark : Theme.Solid.Light;
             var ink = dark ? Theme.SubText.Dark : Theme.SubText.Light;

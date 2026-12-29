@@ -34,7 +34,7 @@ namespace MacShell
         static NotesModule current; internal static NotesSystem Source = new NotesSystem(); // tests replace it
         NotesWindow window; NotesToasts toasts; BannerStack banner; DispatcherTimer prewarm; bool stopped, mac; readonly Dispatcher ui = Dispatcher.CurrentDispatcher;
         // All toasts that are up, on the UI thread. Whatever goes wrong here, the toasts of Windows are shown.
-        void Banner(List<Toast> l) { if (stopped) return; try { if (banner == null) banner = new BannerStack(toasts); banner.Show(l); if (IsOpen) window.Refresh(); } catch (Exception e) { NotesSystem.Fail("banner window", e); NoBanner(); foreach (var t in l) toasts.Native(t); } }
+        void Banner(List<Toast> l) { if (stopped) return; try { if (banner == null) banner = new BannerStack(toasts); banner.Show(l); MikuCompanion.Observe(l); if (IsOpen) window.Refresh(); } catch (Exception e) { NotesSystem.Fail("banner window", e); NoBanner(); foreach (var t in l) toasts.Native(t); } }
         void Near() { if (banner == null) return; try { banner.Place(); } catch (Exception e) { NotesSystem.Fail("banner place", e); NoBanner(); } }
         void NoBanner() { var b = banner; banner = null; if (b != null) try { b.Dispose(); } catch (Exception e) { NotesSystem.Fail("banner stop", e); } }
 

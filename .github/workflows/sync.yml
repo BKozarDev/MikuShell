@@ -1,0 +1,98 @@
+name: Sync MacShell main
+
+on:
+  schedule:
+    - cron: '17 */6 * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Проверить сборку и пропустить публикацию в main
+        type: boolean
+        required: true
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sync-macshell-main
+  cancel-in-progress: false
+
+env:
+  UPSTREAM: https://github.com/fallenqwe/MacShell.git
+
+jobs:
+  check:
+    if: github.repository == 'BKozarDev/MikuShell' && github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    timeout-minutes: 15
+    outputs:
+      tip: ${{ steps.merge.outputs.tip }}
+      tree: ${{ steps.merge.outputs.tree }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: merge
+        name: Preview the merge without committing
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --no-recurse-submodules "$UPSTREAM" refs/heads/main
+          tip=$(git rev-parse FETCH_HEAD)
+          if git merge-base --is-ancestor "$tip" HEAD; then
+            echo "MacShell $tip уже в main." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          tree=$(bash tools/sync-upstream.sh "$tip")
+          git read-tree -m -u HEAD "$tree"
+          echo "tip=$tip" >> "$GITHUB_OUTPUT"
+          echo "tree=$tree" >> "$GITHUB_OUTPUT"
+          echo "Проверяем MacShell $tip поверх MikuShell $GITHUB_SHA." >> "$GITHUB_STEP_SUMMARY"
+      - name: Build and test MikuShell
+        if: steps.merge.outputs.tip != '' || github.event_name == 'workflow_dispatch'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          ./build.ps1
+          if (!(Test-Path -LiteralPath ./build/base/MikuShell.exe -PathType Leaf)) { throw 'MikuShell.exe is missing' }
+          ./tools/test-miku.ps1
+
+  push:
+    needs: check
+    if: needs.check.outputs.tip != '' && (github.event_name == 'schedule' || inputs.dry_run == false)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+      # Only the original fork checkout runs with write permission. Never
+      # check out the candidate or run an artifact from the previous job.
+      - name: Recompute and publish the verified merge
+        shell: bash
+        env:
+          TESTED_TIP: ${{ needs.check.outputs.tip }}
+          TESTED_TREE: ${{ needs.check.outputs.tree }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --no-recurse-submodules "$UPSTREAM" refs/heads/main
+          tip=$(git rev-parse FETCH_HEAD)
+          base=$(git ls-remote --exit-code --refs origin refs/heads/main | cut -f1)
+          if [[ "$tip" != "$TESTED_TIP" || "$base" != "$GITHUB_SHA" || "$(git rev-parse HEAD)" != "$base" ]]; then
+            echo "::error::Одна из веток изменилась после проверки. Запустите синхронизацию заново."
+            exit 1
+          fi
+          tree=$(bash tools/sync-upstream.sh "$tip")
+          if [[ "$tree" != "$TESTED_TREE" ]]; then
+            echo "::error::Результат слияния отличается от проверенного."
+            exit 1
+          fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          merge=$(git commit-tree "$tree" -p "$base" -p "$tip" -m "Merge fallenqwe/MacShell main ($tip) into MikuShell")
+          git push origin "$merge:refs/heads/main"
+          echo "Обновление в main — $merge." >> "$GITHUB_STEP_SUMMARY"

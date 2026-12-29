@@ -43,10 +43,17 @@ namespace MacShell
         public string Engine = "google";                            // web search: google or yandex
         public int DockSize = 100;                                  // per cent, 50 to 150
         public string Colours = "dark";                             // dark, light or auto: as Windows
-        public string Updates = "ask";                              // manual, ask or launch
+        public string Updates = "launch";                              // manual, ask or launch
+        public string Scene = "Signal", SceneFile = "";
+        public bool ScenePaused;
+        public int SceneFps = 20;
+        public List<string> Library = new List<string>();
+        internal string SceneKey { get { return Scene + "|" + SceneFile + "|" + ScenePaused + "|" + SceneFps; } }
+        static string EncodePath(string path) { return Uri.EscapeDataString(path).Replace("'", "%27"); }
+        public static readonly string[] Scenes = { "Signal", "Mint", "Orbit", "Portrait", "Custom", "Off" };
         public string[] Corners = { "mission", "none", "pad", "desktop" }; // top left, top right, bottom left, bottom right
         public string DiscordId = "";                               // the user's own application at Discord; not a secret
-        internal string Values { get { return Engine + " " + CalendarRemind + " " + DiscordId + " " + DiscordIcon + " " + DockSize + " " + Colours + " " + string.Join(",", Corners) + " " + TrayText + " " + PowerKey + " " + TelegramNotes + " " + string.Join(",", TelegramCount) + " " + Updates + " " + WidgetKey; } }
+        internal string Values { get { return SceneKey + " " + string.Join("|", Library) + " " + Engine + " " + CalendarRemind + " " + DiscordId + " " + DiscordIcon + " " + DockSize + " " + Colours + " " + string.Join(",", Corners) + " " + TrayText + " " + PowerKey + " " + TelegramNotes + " " + string.Join(",", TelegramCount) + " " + Updates + " " + WidgetKey; } }
         public readonly HashSet<string> HiddenPower = new HashSet<string>();
         internal string PowerKey { get { return string.Join(",", HiddenPower.OrderBy(id => id, StringComparer.Ordinal)); } }
         // Icons of programs in the bar that the user has moved himself, by TrayIcon.Name: beside the clock or behind the arrow. The rest are where Windows has them.
@@ -129,6 +136,13 @@ namespace MacShell
                 else if (k == "pad" && p.Value is bool) legacyPad = (bool)p.Value;
                 else if (k == "menu" && p.Value is bool) Menu = (bool)p.Value;
                 else if (k == "engine" && (v == "google" || v == "yandex")) Engine = v;
+                else if (k == "scene" && Scenes.Contains(v)) Scene = v;
+                else if (k == "scenePaused" && p.Value is bool) ScenePaused = (bool)p.Value;
+                else if (k == "sceneFps" && p.Value is int fps && (fps == 12 || fps == 20 || fps == 30 || fps == 60)) SceneFps = fps;
+                else if (k == "library" && v != null)
+                    Library = v.Split('|').Where(x => x.Length > 0).Select(Uri.UnescapeDataString)
+                        .Where(x => ShelfFiles.Local(x) && MikuWallpaper.Accepts(x)).Distinct(StringComparer.OrdinalIgnoreCase).Take(120).ToList();
+                else if (k == "sceneFile" && !string.IsNullOrWhiteSpace(v)) SceneFile = Uri.UnescapeDataString(v);
                 else if (k == "theme" && (v == "dark" || v == "light" || v == "auto")) Colours = v;
                 else if (k == "updates" && (v == "manual" || v == "ask" || v == "launch")) Updates = v;
                 else if (k == "dockSize" && p.Value is int n && n >= 50 && n <= 150) DockSize = n;
@@ -185,6 +199,11 @@ namespace MacShell
             // Preserve a sensible Dock choice when an earlier build reads a 1.3 settings file.
             s.Append("  \"pad\": " + (Wanted("startFull") ? "true" : "false") + ",\r\n");
             s.Append("  \"updates\": \"" + Updates + "\",\r\n");
+            s.Append("  \"scene\": \"" + Scene + "\",\r\n");
+            s.Append("  \"scenePaused\": " + (ScenePaused ? "true" : "false") + ",\r\n");
+            s.Append("  \"sceneFps\": " + SceneFps + ",\r\n");
+            if (Library.Count > 0) s.Append("  \"library\": \"" + string.Join("|", Library.Select(EncodePath)) + "\",\r\n");
+            if (SceneFile.Length > 0) s.Append("  \"sceneFile\": \"" + EncodePath(SceneFile) + "\",\r\n");
             if (HiddenPower.Count > 0) s.Append("  \"hiddenPower\": \"" + PowerKey + "\",\r\n");
             if (DiscordCompact) s.Append("  \"discordCompact\": true,\r\n");
             if (TelegramExpanded) s.Append("  \"telegramExpanded\": true,\r\n");
@@ -258,7 +277,12 @@ namespace MacShell
                     if (DesktopLayout.Changes(Config, next, !initialized)) await DesktopLayout.Before();
                     if (stopped) break;
                     if (again) continue;
+                    bool sceneChanged = !initialized || Config.SceneKey != next.SceneKey ||
+                        (Config.Only == null && !string.IsNullOrEmpty(MikuWallpaper.Error));
                     initialized = true; Config = next; Theme.Set(Config.Colours);
+                    if (sceneChanged && Config.Only == null)
+                        try { MikuWallpaper.Apply(next.Scene, next.SceneFile, next.ScenePaused, next.SceneFps); }
+                        catch (Exception e) { Log.Error("wallpaper", e); }
                     foreach (string id in Config.Ids.Reverse()) if (modules.ContainsKey(id) && !Good(id)) await Off(id);
                     foreach (string id in Config.Ids)
                     {
