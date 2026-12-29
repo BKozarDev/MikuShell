@@ -898,7 +898,7 @@ namespace MacShell
         {
             int last = apps.Count - 1;
             if (First(pressed).Pin != null) { last = 0; foreach (var i in apps) if (i != pressed && First(i).Pin != null) last++; }
-            int to = Math.Max(0, Math.Min(last, (int)Math.Floor((x - start.Target - (Features.Active("mission") ? 2 : 1) * Cell) / Cell))); // the slot under the cursor
+            int to = Math.Max(0, Math.Min(last, (int)Math.Floor((x - start.Target) / Cell) - cells.FindIndex(i => i.Kind == Kind.App))); // the slot under the cursor, counted from the first program
             if (apps.IndexOf(pressed) == to) return;
             apps.Remove(pressed); apps.Insert(to, pressed); Relayout();
         }

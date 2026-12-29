@@ -31,8 +31,30 @@ namespace MacShell
             }
             finally { if (!had) on.Remove("peek"); }
         }
+        // A dragged icon lands in the slot under the cursor, whatever other buttons stand before the programs.
+        static void Drags()
+        {
+            var on = (HashSet<string>)typeof(Features).GetField("active", BindingFlags.Static | BindingFlags.NonPublic).GetValue(null); var ids = new[] { "mission", "games", "wallpapers" }; var had = ids.Where(on.Contains).ToList();
+            try
+            {
+                for (int mask = 0; mask < 8; mask++)
+                {
+                    for (int n = 0; n < 3; n++) if ((mask >> n & 1) != 0) on.Add(ids[n]); else on.Remove(ids[n]);
+                    var d = new DockModule(); Set(d, "mon", new MonitorInfo { Scale = 1 }); var apps = (IList)Get(d, "apps");
+                    for (int n = 0; n < 6; n++) apps.Add(typeof(DockModule).GetMethod("NewItem", Fields).Invoke(d, new object[] { new DockPin { Name = "P" + n } }));
+                    typeof(DockModule).GetMethod("Relayout", Fields).Invoke(d, null); var spots = apps.Cast<object>().Select(a => (double)Get(a, "Target")).ToList(); var me = apps[1]; Set(d, "pressed", me);
+                    foreach (int to in new[] { 2, 5, 0, 3, 1 }) foreach (double part in new[] { 2.0, 30, 58 })
+                    {
+                        typeof(DockModule).GetMethod("DragTo", Fields).Invoke(d, new object[] { spots[to] + part }); Check(apps.IndexOf(me) == to, "dragged to " + to + ", landed at " + apps.IndexOf(me) + ", buttons " + mask);
+                    }
+                }
+                Console.WriteLine("  a dragged icon lands under the cursor");
+            }
+            finally { foreach (var i in ids) if (had.Contains(i)) on.Add(i); else on.Remove(i); }
+        }
         static void Copies()
         {
+            Drags();
             string exe = Assembly.GetExecutingAssembly().Location; var made = new List<Process>(); DockWorker worker = null;
             var match = typeof(DockModule).GetMethod("Match", BindingFlags.Static | BindingFlags.NonPublic); Func<string, string, bool> pair = (pin, run) => (bool)match.Invoke(null, new object[] { new DockPin { Target = pin }, new DockWin { Exe = run } });
             Check(pair(@"C:\Blender\blender-launcher.exe", @"C:\Blender\blender.exe") && pair(@"C:\Blender\blender.exe", @"C:\Blender\blender.exe"), "a pinned starter does not know its program"); Check(!pair(@"C:\A\blender-launcher.exe", @"C:\B\blender.exe") && !pair(@"C:\A\other-launcher.exe", @"C:\A\blender.exe"), "a strange program under a pin");
