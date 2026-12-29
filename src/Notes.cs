@@ -34,13 +34,14 @@ namespace MacShell
         static NotesModule current; internal static NotesSystem Source = new NotesSystem(); // tests replace it
         NotesWindow window; NotesToasts toasts; BannerStack banner; DispatcherTimer prewarm; bool stopped, mac; readonly Dispatcher ui = Dispatcher.CurrentDispatcher;
         // All toasts that are up, on the UI thread. Whatever goes wrong here, the toasts of Windows are shown.
-        void Banner(List<Toast> l) { if (stopped) return; try { if (banner == null) banner = new BannerStack(toasts); banner.Show(l); } catch (Exception e) { NotesSystem.Fail("banner window", e); NoBanner(); foreach (var t in l) toasts.Native(t); } }
+        void Banner(List<Toast> l) { if (stopped) return; try { if (banner == null) banner = new BannerStack(toasts); banner.Show(l); if (IsOpen) window.Refresh(); } catch (Exception e) { NotesSystem.Fail("banner window", e); NoBanner(); foreach (var t in l) toasts.Native(t); } }
         void Near() { if (banner == null) return; try { banner.Place(); } catch (Exception e) { NotesSystem.Fail("banner place", e); NoBanner(); } }
         void NoBanner() { var b = banner; banner = null; if (b != null) try { b.Dispose(); } catch (Exception e) { NotesSystem.Fail("banner stop", e); } }
 
         // ---------------------------------------------------------------- for the other modules, UI thread only
         internal static int Beside { get { return current == null || current.toasts == null ? 0 : current.toasts.Beside; } } // the width our panel takes at the right edge
-        public static bool IsOpen { get { return current != null && current.window != null && current.window.IsOpen; } }
+        internal static Func<bool> OpenForTests;
+        public static bool IsOpen { get { return OpenForTests != null ? OpenForTests() : current != null && current.window != null && current.window.IsOpen; } }
         internal static bool HostedOn(MonitorInfo m) { return IsOpen && current.window.Hosted && current.window.Monitor.Device == m.Device; }
         internal static bool OwnsInput(IntPtr h) { return IsOpen && current.window.Hosted && (current.window.Handle == h || current.window.Plate == h); }
         public static void Toggle() { Toggle(null); }
@@ -52,6 +53,7 @@ namespace MacShell
         {
             current = this; mac = Features.Active("icons"); toasts = new NotesToasts(l => ui.BeginInvoke(new Action(delegate { Banner(l); })), () => ui.BeginInvoke(new Action(delegate { BannerRow.Gone(); if (banner != null) banner.Gone(); })), () => ui.BeginInvoke(new Action(delegate { if (banner != null) banner.Out(); })));
             Shell.DisplaysChanged += OnDisplays; Shell.FullscreenChanged += OnFullscreen; Shell.ForegroundChanged += OnForeground; Shell.WindowsChanged += toasts.Check; Features.Changed += OnFeatures;
+            CalendarService.Start();
             // Making the window and the first question to Windows take longer than the panel may need to appear.
             prewarm = new DispatcherTimer(DispatcherPriority.ApplicationIdle) { Interval = TimeSpan.FromSeconds(2) }; prewarm.Tick += delegate { prewarm.Stop(); Guard(delegate { Make(); window.Warm(); }); }; prewarm.Start();
         }
@@ -59,11 +61,12 @@ namespace MacShell
         {
             if (stopped) return; stopped = true; if (current == this) current = null;
             prewarm.Stop(); Shell.DisplaysChanged -= OnDisplays; Shell.FullscreenChanged -= OnFullscreen; Shell.ForegroundChanged -= OnForeground; Shell.WindowsChanged -= toasts.Check; Features.Changed -= OnFeatures;
-            Drop(); toasts.Stop(); NoBanner(); BannerRow.Gone();
+            Drop(); CalendarService.Stop(); toasts.Stop(); NoBanner(); BannerRow.Gone();
         }
         void Guard(Action a) { try { a(); } catch (Exception e) { NotesSystem.Fail("panel", e); Drop(); } }
         void Drop() { var w = window; window = null; if (w != null) try { w.Dispose(); } catch (Exception e) { NotesSystem.Fail("stop", e); } }
-        void Make() { if (window == null) window = new NotesWindow(delegate (int px) { toasts.Avoid(px); Near(); }); }
+        void Make() { if (window == null) window = new NotesWindow(delegate (int px) { toasts.Avoid(px); Near(); }) { Shown = Hush }; }
+        void Hush(bool on) { try { if (on && banner != null) banner.Hush(); BannerWindow.Hush(on); } catch (Exception e) { NotesSystem.Fail("banner hush", e); } }
         void ToggleNow(MonitorInfo m)
         {
             Make(); if (window.IsOpen) { window.Close(); return; } if (window.JustClosed) return; // this very click has closed it
@@ -279,12 +282,15 @@ namespace MacShell
         readonly Dictionary<uint, int> gone = new Dictionary<uint, int>();      // removed by the user, and when; Windows may still list them for a moment
         readonly HashSet<string> open = new HashSet<string>();                  // stacks that are spread out
         readonly Dictionary<string, ImageSource> icons = new Dictionary<string, ImageSource>(); readonly HashSet<string> asking = new HashSet<string>(); readonly List<KeyValuePair<string, Border>> places = new List<KeyValuePair<string, Border>>(); int iconPx, iconRun; bool mac;
+        readonly StackPanel agenda = new StackPanel(); readonly Border place = new Border(); readonly ScrollViewer agendaScroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Hidden, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Focusable = false, MaxHeight = 176 }; bool low;
         bool hidden = true, disposed, held, suppress, hotkey; int openedAt, frames, released; double from, to, shift = Travel; readonly Stopwatch run = new Stopwatch(); POINT origin; int pxW, pxH;
         internal bool Hosted { get; private set; }
         public bool IsOpen { get; private set; } public MonitorInfo Monitor { get; private set; } public int Age { get { return unchecked(Environment.TickCount - openedAt); } }
         public bool JustClosed { get { return suppress && (held || unchecked(Environment.TickCount - released) < 250); } }
         internal static double LastOpen, LastIn; internal static MonitorInfo Test; readonly Stopwatch opening = new Stopwatch(); // for the tests
 
+        public Action<bool> Shown; // it opens or closes
+        public void Refresh() { if (IsOpen) Read(); }
         public NotesWindow(Action<int> avoid)
         {
             this.avoid = avoid; plate = new SpotPlate(); glass = DockGlass.Create(plate.Handle); mac = Features.Active("icons");
@@ -300,7 +306,10 @@ namespace MacShell
             var name = new MenuBarModule.FlatButton(monthName, new Thickness(7, 0, 7, 0), 6) { Height = 24, HorizontalAlignment = HorizontalAlignment.Left }; name.Click += delegate { Month(0); };
             var arrows = new StackPanel { Orientation = Orientation.Horizontal, Children = { Arrow("\uE76B", "Предыдущий месяц", -1), Arrow("\uE76C", "Следующий месяц", 1) } }; DockPanel.SetDock(arrows, Dock.Right);
             var top = new DockPanel { Margin = new Thickness(0, 0, 0, 4), Children = { arrows, name } };
-            foot = new Border { Child = new StackPanel { Children = { top, month } }, Background = Theme.Card, BorderBrush = Theme.CardStroke, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(Theme.CardRadius), Padding = new Thickness(8, 8, 8, 8), Margin = new Thickness(Side, 8, Side, Side) };
+            foot = new Border { Child = new StackPanel { Children = { top, month, place } }, Background = Theme.Card, BorderBrush = Theme.CardStroke, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(Theme.CardRadius), Padding = new Thickness(8, 8, 8, 8), Margin = new Thickness(Side, 8, Side, Side) };
+
+            month.Pick += delegate (DateTime d) { month.Selected = d; if (d.Year != shown.Year || d.Month != shown.Month) Turn(new DateTime(d.Year, d.Month, 1)); else { month.InvalidateVisual(); Agenda(); } };
+            CalendarService.Changed += Events;
 
             foreach (var h in new[] { GridLength.Auto, new GridLength(1, GridUnitType.Star), GridLength.Auto }) rows.RowDefinitions.Add(new RowDefinition { Height = h });
             rows.Children.Add(head); Grid.SetRow(scroll, 1); rows.Children.Add(scroll); Grid.SetRow(notice, 1); rows.Children.Add(notice); Grid.SetRow(foot, 2); rows.Children.Add(foot);
@@ -333,10 +342,10 @@ namespace MacShell
             pxW = (int)Math.Round((Wide + Gap + Pad) * k); pxH = mon.Inner.Height; origin = new POINT { X = mon.Inner.Right - (int)Math.Round((Wide + Gap) * k), Y = mon.Inner.Top + (int)Math.Round(Gap * k) };
             double high = Math.Floor(pxH / k) - 2 * Gap; panel.Height = high; shadow.Fit(Wide, high); list.BeginAnimation(UIElement.OpacityProperty, null);
             // With little room the calendar scrolls away together with the notifications.
-            bool low = high < 620; if (low != content.Children.Contains(foot)) { if (low) { rows.Children.Remove(foot); content.Children.Add(foot); } else { content.Children.Remove(foot); rows.Children.Add(foot); } }
+            low = high < (CalendarService.Connected ? 780 : 660); if (low != content.Children.Contains(foot)) { if (low) { rows.Children.Remove(foot); content.Children.Add(foot); } else { content.Children.Remove(foot); rows.Children.Add(foot); } }
             notice.VerticalAlignment = low ? VerticalAlignment.Top : VerticalAlignment.Center;
-            answer = null; failed = false; readNumber++; // The user may have cleared the list or revoked access while the panel was closed.
-            Clock(); Month(0); Show(); scroll.ScrollToTop(); Read();
+            if (Shown != null) Shown(true); answer = null; failed = false; readNumber++; // The user may have cleared the list or revoked access while the panel was closed.
+            Clock(); Month(0); Show(); scroll.ScrollToTop(); Read(); CalendarService.Refresh();
 
             run.Reset(); CompositionTarget.Rendering -= Frame; MissionStage.Cloak(hwnd, true); MissionStage.Cloak(plate.Handle, true); // it would show the picture from the last time
             Native.SetWindowPos(hwnd, Native.HWND_TOPMOST, mon.Inner.Right - pxW, mon.Inner.Top, pxW, pxH, Native.SWP_NOACTIVATE);
@@ -361,10 +370,10 @@ namespace MacShell
         public void Close()
         {
             if (!IsOpen) return; IsOpen = false; answer = null; readNumber++; if (hotkey) MenuBarModule.Win.UnregisterHotKey(hwnd, 1); hotkey = false; avoid(0); if (!held) watch.Stop();
-            if (hidden) { CompositionTarget.Rendering -= Frame; Vanish(); } else Go(Travel);
+            if (hidden) { CompositionTarget.Rendering -= Frame; Vanish(); } else Go(Travel); if (Shown != null) Shown(false);
         }
         // Nothing of the notifications stays in the pictures of a hidden window.
-        void Vanish() { win.Hide(); Native.ShowWindow(plate.Handle, Native.SW_HIDE); list.Children.Clear(); places.Clear(); }
+        void Vanish() { win.Hide(); Native.ShowWindow(plate.Handle, Native.SW_HIDE); list.Children.Clear(); places.Clear(); agenda.Children.Clear(); agendaScroll.Content = null; }
 
         void Watch()
         {
@@ -382,7 +391,7 @@ namespace MacShell
         }
         public void Dispose()
         {
-            if (disposed) return; if (IsOpen) Close(); disposed = true; watch.Stop(); CompositionTarget.Rendering -= Frame; iconRun++; worker.Stop(); answer = null; list.Children.Clear();
+            if (disposed) return; if (IsOpen) Close(); disposed = true; CalendarService.Changed -= Events; agenda.Children.Clear(); watch.Stop(); CompositionTarget.Rendering -= Frame; iconRun++; worker.Stop(); answer = null; list.Children.Clear();
             avoid(0); if (glass != null) glass.Dispose(); plate.DestroyHandle(); win.Close();
         }
 
@@ -396,9 +405,42 @@ namespace MacShell
         }
         void Month(int step)
         {
-            var t = DateTime.Today; shown = step == 0 ? new DateTime(t.Year, t.Month, 1) : shown.AddMonths(step); month.Month = shown; month.Today = t; month.InvalidateVisual();
-            monthName.Text = Big(shown.ToString("MMMM yyyy", Ru)); AutomationProperties.SetName(month, monthName.Text);
+            var t = DateTime.Today; if (step == 0) month.Selected = t; Turn(step == 0 ? new DateTime(t.Year, t.Month, 1) : shown.AddMonths(step));
         }
+        void Turn(DateTime first)
+        {
+            shown = first; month.Month = shown; month.Today = DateTime.Today;
+            monthName.Text = Big(shown.ToString("MMMM yyyy", Ru)); AutomationProperties.SetName(month, monthName.Text); Events();
+        }
+
+        // ---------------------------------------------------------------- the events of Google Calendar
+        void Events()
+        {
+            if (!IsOpen) return;
+            try { month.Busy = CalendarService.Connected ? CalendarService.Page(month.First) : null; month.InvalidateVisual(); Agenda(); } catch (Exception e) { NotesSystem.Fail("calendar", e); }
+        }
+        // What there is to do on the chosen day. Another month can be leafed to meanwhile.
+        void Agenda()
+        {
+            agenda.Children.Clear(); var rule = new Border { Height = 1, Background = Theme.Rule, Margin = new Thickness(0, 6, 0, 5) }; agenda.Children.Add(rule);
+            if (!CalendarService.Connected)
+            {
+                var add = Button("Подключить Google Календарь…", "Подключить Google Календарь", delegate { Close(); Program.Open("--calendar"); }); add.HorizontalAlignment = HorizontalAlignment.Center; add.Margin = new Thickness(0, 3, 0, 1); agenda.Children.Add(add); Put(agenda); return;
+            }
+            var d = month.Selected; var head = new DockPanel { Margin = new Thickness(7, 0, 0, 2) }; var g = MenuBarModule.Glyph("\uE8A7", 11); g.HorizontalAlignment = HorizontalAlignment.Center;
+            var web = new MenuBarModule.FlatButton(g, new Thickness(0), 6) { Width = 26, Height = 22, ToolTip = "Открыть в Google Календаре" }; AutomationProperties.SetName(web, "Открыть этот день в Google Календаре"); web.Click += delegate { Google(d); }; DockPanel.SetDock(web, Dock.Right); head.Children.Add(web);
+            var name = MenuBarModule.Label(CalendarView.DayName(d, DateTime.Today), 12.5, FontWeights.SemiBold); name.TextTrimming = TextTrimming.CharacterEllipsis; head.Children.Add(name); agenda.Children.Add(head);
+            var from = d.AddDays(-(((int)d.DayOfWeek + 6) % 7)); var l = CalendarView.Day(d, CalendarService.Page(from), DateTime.Now, Google);
+            if (l.Children.Count == 0) l.Children.Add(CalendarView.Say(CalendarService.Waiting ? "Загружаю события…" : "Событий нет")); agendaScroll.Content = null; place.Child = null;
+            if (low) agenda.Children.Add(l); else
+            {
+                agendaScroll.Content = l; agenda.Children.Add(agendaScroll); int past = d == DateTime.Today ? l.Children.OfType<FrameworkElement>().TakeWhile(e => e.Opacity < 1).Count() : 0; Put(agenda); foot.UpdateLayout();
+                agendaScroll.ScrollToVerticalOffset(past > 0 && past < l.Children.Count ? l.Children[past].TranslatePoint(new Point(), l).Y : past > 0 ? 100000 : 0); // what comes next first
+            }
+            if (CalendarService.Error != null) { var bad = CalendarView.Say(CalendarService.Error); bad.Foreground = Theme.ErrorText; agenda.Children.Add(bad); } Put(agenda);
+        }
+        void Put(UIElement e) { if (place.Child != e) place.Child = e; }
+        void Google(DateTime d) { Close(); CalendarView.Open(d); }
         FrameworkElement Arrow(string glyph, string name, int step)
         {
             var g = MenuBarModule.Glyph(glyph, 10); g.HorizontalAlignment = HorizontalAlignment.Center; var b = new MenuBarModule.FlatButton(g, new Thickness(0), 6) { Width = 26, Height = 24 };
@@ -554,18 +596,28 @@ namespace MacShell
     // One month, Monday first, always six weeks high so that the panel does not jump.
     class NotesMonth : FrameworkElement
     {
-        const double Head = 24, Line = 28; public DateTime Month, Today;
+        const double Head = 24, Line = 28; public DateTime Month, Today, Selected; public List<CalEvent> Busy; public event Action<DateTime> Pick;
+        public DateTime First { get { return Month.AddDays(-(((int)Month.DayOfWeek + 6) % 7)); } }
+        // Without a calendar there is nothing to see on another day.
+        protected override void OnMouseLeftButtonUp(System.Windows.Input.MouseButtonEventArgs e)
+        {
+            base.OnMouseLeftButtonUp(e); var p = e.GetPosition(this); if (Busy == null || p.X < 0 || p.X >= ActualWidth || p.Y < Head || p.Y >= Head + 6 * Line) return; Choose(First.AddDays((int)((p.Y - Head) / Line) * 7 + (int)(p.X / (ActualWidth / 7)))); e.Handled = true;
+        }
+        internal void Choose(DateTime d) { var x = Pick; if (x != null) x(d); }
         static readonly string[] Names = { "пн", "вт", "ср", "чт", "пт", "сб", "вс" }; static readonly Tone Other = Theme.Duo(0x78EBEBF5, 0x853C3C43);
         protected override Size MeasureOverride(Size a) { return new Size(double.IsInfinity(a.Width) ? 300 : a.Width, Head + 6 * Line); }
         protected override void OnRender(DrawingContext dc)
         {
             if (Month.Year < 2) return; double w = ActualWidth / 7, px = VisualTreeHelper.GetDpi(this).PixelsPerDip;
             for (int i = 0; i < 7; i++) Put(dc, Names[i], 11, FontWeights.SemiBold, Theme.SubText, i * w, 0, w, Head, px);
-            var d = Month.AddDays(-(((int)Month.DayOfWeek + 6) % 7));
+            var d = First; dc.DrawRectangle(Brushes.Transparent, null, new Rect(0, 0, ActualWidth, ActualHeight)); // clicks between the numbers count as well
             for (int i = 0; i < 42; i++, d = d.AddDays(1))
             {
                 double x = i % 7 * w, y = Head + i / 7 * Line; bool here = d.Month == Month.Month, now = d == Today;
-                if (now) dc.DrawEllipse(Theme.Badge, null, new Point(x + w / 2, y + Line / 2), 12.5, 12.5);
+                if (now) dc.DrawEllipse(Theme.Badge, null, new Point(x + w / 2, y + Line / 2), 12.5, 12.5); else if (Busy != null && d == Selected) dc.DrawEllipse(Theme.Selection, null, new Point(x + w / 2, y + Line / 2), 12.5, 12.5);
+                // One dot for each calendar that has something on this day, three at most.
+                var dots = Busy == null ? null : Busy.Where(e => e.On(d)).Select(e => e.Calendar).Distinct().OrderBy(c => c).Take(3).ToList();
+                if (dots != null) for (int n = 0; n < dots.Count; n++) dc.DrawEllipse(now ? Theme.OnAccent : d == Selected ? Theme.Text : CalendarView.Colour(dots[n]), null, new Point(x + w / 2 + (n - (dots.Count - 1) / 2.0) * 4.5, y + 23), 1.6, 1.6);
                 Put(dc, d.Day.ToString(CultureInfo.InvariantCulture), 13, now ? FontWeights.SemiBold : FontWeights.Normal, now ? Theme.OnAccent : !here ? Other : i % 7 > 4 ? Theme.SubText : Theme.Text, x, y, w, Line, px);
             }
         }

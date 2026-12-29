@@ -10,6 +10,7 @@ namespace MacShell
     // MacShell.exe                        run what settings.json says; if it runs already, open the settings window
     // MacShell.exe --autostart            the same, but never opens a window (sign-in, the watchdog)
     // MacShell.exe --settings             open the settings window, start the program first if needed
+    // MacShell.exe --calendar             the same, at the address of the calendar
     // MacShell.exe --updates              open the Updates page in that same settings window
     // MacShell.exe --off                  ask, then quit and put the previous cursors back
     // MacShell.exe --only dock,bar,look   run some functions (names: Config.Ids), without settings.json, cursors and shortcuts
@@ -31,14 +32,14 @@ namespace MacShell
             if (cmd == "--quit") { Leave(); return Taskbar.Lost ? 1 : 0; }
             if (cmd == "--off") return ShowWindow("Off", "Выключить MacShell", delegate { return new OffWindow(); });
             if (Startup.Installed && (!given || (cmd == "--autostart" && args.Length == 1)) && !Running() && UpdateInstaller.TryQueued()) return 0;
-            if (cmd == "--settings" || cmd == "--updates" || (!given && Running()))
+            if (cmd == "--settings" || cmd == "--updates" || cmd == "--calendar" || (!given && Running()))
             {
                 if (!Running()) Process.Start(new ProcessStartInfo(typeof(Program).Assembly.Location, "--autostart --from-settings") { UseShellExecute = false });
                 if (cmd == "--updates") Signal(".ShowUpdates");
                 return ShowWindow("Settings", SettingsWindow.Name_, delegate
                 {
                     var w = new SettingsWindow(delegate { Signal(".Changed"); });
-                    if (cmd == "--updates") w.ShowUpdates();
+                    if (cmd == "--updates") w.ShowUpdates(); if (cmd == "--calendar") w.ShowCalendar();
                     var request = new EventWaitHandle(false, EventResetMode.AutoReset, Name + ".ShowUpdates");
                     var wait = ThreadPool.RegisterWaitForSingleObject(request, delegate
                     {

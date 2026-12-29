@@ -372,7 +372,7 @@ namespace MacShell
             using (var d = v.RenderOpen())
             {
                 var c = new Point(S / 2, S / 2); if (p != null) d.DrawEllipse(new ImageBrush(p) { Stretch = Stretch.UniformToFill }, null, c, S / 2, S / 2);
-                else { d.DrawEllipse(blue, null, c, S / 2, S / 2); string first = Title.Length == 0 ? "T" : System.Globalization.StringInfo.GetNextTextElement(Title).ToUpper(); Put(d, first, Theme.Font, 17, c); }
+                else { d.DrawEllipse(blue, null, c, S / 2, S / 2); string name = MacLine.Clean(Title).Trim(), first = name.Length == 0 ? "T" : System.Globalization.StringInfo.GetNextTextElement(name).ToUpper(); Put(d, first, Theme.Font, 17, c); }
                 var at = new Point(S - 7.5, S - 7.5); d.DrawEllipse(Brushes.White, null, at, 7.5, 7.5); d.DrawImage(WidgetArt.Telegram(13).Source, new Rect(at.X - 6.5, at.Y - 6.5, 13, 13));
             }
             var r = new System.Windows.Media.Imaging.RenderTargetBitmap((int)S * 3, (int)S * 3, 288, 288, PixelFormats.Pbgra32); r.Render(v); r.Freeze(); return r;

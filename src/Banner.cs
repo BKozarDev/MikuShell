@@ -21,7 +21,7 @@ using System.Windows.Threading;
 
 namespace MacShell
 {
-    class Toast { public ImageSource Picture; public Action Click; /* both only for a card of our own, see BannerWindow.Own */ public int Number; public bool Hard, Lasting; /* it stays until it is answered */ public string Key, View; /* View: its place in the window of Windows, Key: with the text */ public string Sender = "", Title = "", Body = ""; public List<string> Buttons = new List<string>(); public bool Reply; }
+    class Toast { public ImageSource Picture; public Action Click; public int Stay; public Func<Toast, bool> Again; /* before it is shown a second time: false when it makes no sense any more */ /* these only for a card of our own, see BannerWindow.Own; Stay: ms, 0 is the usual time. A card with a time of its own gives way to no other */ public int Number; public bool Hard, Lasting; /* it stays until it is answered */ public string Key, View; /* View: its place in the window of Windows, Key: with the text */ public string Sender = "", Title = "", Body = ""; public List<string> Buttons = new List<string>(); public bool Reply; }
 
     // On its own thread: the program that shows toasts can be slow to answer.
     class ToastReader
@@ -140,8 +140,12 @@ namespace MacShell
         readonly HashSet<string> closed = new HashSet<string>(), held = new HashSet<string>(); // put away by the user, but Windows still has them; held: only for half a minute, a reminder must not vanish for good
         readonly DispatcherTimer hold = new DispatcherTimer { Interval = TimeSpan.FromSeconds(30) };
         public BannerStack(NotesToasts toasts) { this.toasts = toasts; hold.Tick += delegate { Return(); }; }
+        // The notification centre is open and lists them all: the cards go, and new ones do not come up. A call or an alarm waits for an answer and stays.
+        bool Listed(Toast t) { return NotesModule.IsOpen && !t.Lasting; }
+        public void Hush() { foreach (var t in now.Where(Listed)) { closed.Add(t.Key); toasts.Claim(t); } foreach (var c in cards) c.Listed(); }
         public void Show(List<Toast> l)
         {
+            foreach (var t in l.Where(Listed)) closed.Add(t.Key);
             now = l; var keys = l.Select(t => t.Key).ToList(); closed.IntersectWith(keys); held.IntersectWith(keys); if (l.All(t => t.Lasting)) BannerRow.Gone();
             foreach (var c in cards) if (c.IsOpen && !l.Any(t => t.View == c.View)) c.Gone();
             foreach (var t in l.OrderByDescending(t => t.Lasting)) if (closed.Contains(t.Key)) toasts.Claim(t); else Card(t, false);
@@ -172,7 +176,7 @@ namespace MacShell
         readonly DockWorker worker = new DockWorker(); readonly Dispatcher ui = Dispatcher.CurrentDispatcher; readonly DispatcherTimer leave; readonly Dictionary<string, KeyValuePair<string, ImageSource>> icons = new Dictionary<string, KeyValuePair<string, ImageSource>>(); // by the name of the sender: its program and picture
         Toast now; string app; Border place; FrameworkElement cross; bool gone, open, hidden, disposed; double shift = Travel, from, to, high; int frames, avoid; readonly Stopwatch run = new Stopwatch(); MonitorInfo mon;
         internal static double LastOpen; readonly Stopwatch opening = new Stopwatch(); // for the tests
-        internal IntPtr Handle { get { return hwnd; } } internal bool IsOpen { get { return open; } } internal bool Idle { get { return !open && now == null; } } internal string View { get { return now == null ? null : now.View; } }
+        internal IntPtr Handle { get { return hwnd; } } internal bool IsOpen { get { return open; } } internal bool Idle { get { return !open && now == null && later == null; } } internal string View { get { return now == null ? null : now.View; } }
 
         // A card of our own, not a toast of Windows (toasts: null): Telegram.cs shows one for a new message; only one of them at a time, lower.
         // all: every card there is, they share the corner. down: how far below the first place this one stands.
@@ -208,9 +212,9 @@ namespace MacShell
         // anyway: also when the row it came in was hidden.
         public void Show(Toast t, bool anyway = false)
         {
-            opening.Restart(); if (MonitorInfo.All().All(i => !i.Primary)) { if (!Own) toasts.Native(t); return; }
+            if (Own && NotesModule.IsOpen) { later = t; return; } opening.Restart(); if (MonitorInfo.All().All(i => !i.Primary)) { if (!Own) toasts.Native(t); return; }
             if (!anyway && !BannerRow.Next(t.Key, open && !gone, t.Lasting)) { Claim(t); if (!Own) stack.Hold(t); return; } // it stays out of sight until Windows puts it away
-            if (Own && lower != this)
+            if (Own && t.Stay == 0 && lower != this)
             {
                 // A time-sensitive Telegram notification can supersede a release reminder.
                 if (lower != null && lower.open) lower.Out();
@@ -219,10 +223,21 @@ namespace MacShell
             if (open && !hidden && !Claim(t)) return; now = t; gone = false; leave.Stop(); app = null; panel.Child = Content(t); shownAt = Environment.TickCount; Place(); if (!Own) Icon(t); else { Put(t.Picture); if (!hidden) Linger(); }
         }
         // The same toast in a new list: only another one beside it has come or gone. False: it is not the same.
+        // Cards of our own are in no list. A message was seen, but what comes while the notification centre is open waits until it is closed,
+        // and so does a reminder.
+        Toast later;
+        public static void Hush(bool on)
+        {
+            foreach (var c in all.Where(i => i.Own).ToList())
+                if (on) { if (c.open && c.now != null && c.now.Stay > 0) c.later = c.now; c.Out(); }
+                else if (c.later != null) { var t = c.later; c.later = null; if (t.Again == null || t.Again(t)) c.Show(t, true); }
+        }
+        // It has been put into the list of the notification centre.
+        public void Listed() { if (open && now != null && !now.Lasting) Out(); }
         public bool Renew(Toast t) { if (!open || gone || now == null || now.Key != t.Key) return false; now.Number = t.Number; if (!hidden) Claim(now); return true; }
         // Put away by the user.
         void Away() { if (!Own && !gone && now != null) stack.Closed(now); Out(); }
-        void Linger() { gone = true; if (!root.IsMouseOver) Wait(StayMs); }
+        void Linger() { gone = true; if (!root.IsMouseOver) Wait(now.Stay > 0 ? now.Stay : StayMs); }
         // The first free place from the top for a card of this height, among cards at (down, high). No room: over the others, at the bottom.
         internal static double Free(IEnumerable<KeyValuePair<double, double>> others, double high, double room)
         {

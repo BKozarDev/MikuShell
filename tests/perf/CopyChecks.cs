@@ -24,12 +24,27 @@ namespace MacShell
                 Set(d, "visible", true); Set(d, "over", true); Set(d, "hovered", item); Action click = () => typeof(DockModule).GetMethod("Click", Fields).Invoke(d, new[] { item }); click(); var peek = (DockPeek)Get(d, "tiles"); Check(peek != null && peek.IsOpen && peek.Count == l.Count, "a click does not show the windows"); ToastPump(300);
                 Console.WriteLine("  {0} pictures, {1} live", peek.Count, peek.Live); Snapshot(peek.View, "peek"); click(); Check(!peek.IsOpen, "the second click does not close them"); click(); Check(peek.IsOpen, "no third time");
                 var tiles = ((Canvas)((Border)peek.View).Child).Children.Cast<Border>().ToList(); Check(tiles.All(t => t.ActualWidth > 100 && Canvas.GetLeft(t) >= 0 && Canvas.GetLeft(t) + t.ActualWidth <= peek.View.ActualWidth), "a tile outside");
-                var wins = (List<DockWin>)Get(item, "Wins"); int n = wins.FindIndex(x => x.Handle == low);
+                var wins = (List<DockWin>)Get(item, "Wins"); int n = wins.FindIndex(x => x.Handle == low); ((System.Windows.Threading.DispatcherTimer)Get(d, "tilesTimer")).Stop(); WindowPlaces(peek, tiles, wins); ((System.Windows.Threading.DispatcherTimer)Get(d, "tilesTimer")).Start();
                 tiles[n].RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left) { RoutedEvent = UIElement.MouseLeftButtonUpEvent }); var w = Stopwatch.StartNew(); while (w.ElapsedMilliseconds < 3000 && Native.IsIconic(low)) ToastPump(50); Check(!Native.IsIconic(low) && !peek.IsOpen, "the picture does not bring its window");
                 click(); ToastPump(600); Check(peek.IsOpen, "closed by itself");
                 peek.Update(l.Take(2).ToList(), null); Check(peek.Count == 2, "a closed window stays"); peek.Close(); Console.WriteLine("  a click opens, chooses and closes");
             }
             finally { if (!had) on.Remove("peek"); }
+        }
+        // Peek: the window at its place on the monitor, nothing else changes.
+        static void WindowPlaces(DockPeek peek, List<Border> tiles, List<DockWin> wins)
+        {
+            Func<string> order = () => { var s = new System.Text.StringBuilder(); Native.EnumWindows(delegate (IntPtr h, IntPtr p) { if (wins.Any(x => x.Handle == h)) s.Append(h + " "); return true; }, IntPtr.Zero); return s.ToString(); };
+            RECT at; Native.GetWindowRect(peek.Surface, out at); string before = order(); IntPtr front = Native.GetForegroundWindow();
+            for (int n = 0; n < tiles.Count; n++)
+            {
+                var p = new POINT { X = at.Left + (int)(Canvas.GetLeft(tiles[n]) + 30), Y = at.Top + (int)(Canvas.GetTop(tiles[n]) + 60) }; peek.Look(p); if (n == 0) { ToastPump(150); peek.Look(p); Check(peek.Peek.Target == IntPtr.Zero, "peek without waiting"); ToastPump(300); peek.Look(p); }
+                ToastPump(250); IntPtr h = wins[n].Handle; Check(peek.Peek.Target == h && peek.Peek.Shown == 1, "no peek"); RECT r = peek.Peek.At, real; bool small = Native.IsIconic(h);
+                if (!small) { MissionNative.DwmGetWindowAttribute(h, 9, out real, 16); Check(Math.Abs(r.Left - real.Left) <= 8 && Math.Abs(r.Top - real.Top) <= 2, "peek at another place"); }
+                else { Native.ShowWindow(h, 4); ToastPump(300); MissionNative.DwmGetWindowAttribute(h, 9, out real, 16); Native.ShowWindow(h, Native.SW_MINIMIZE); ToastPump(300); Check(Math.Abs(r.Left - real.Left) <= 8 && Math.Abs(r.Top - real.Top) <= 2 && r.Right - r.Left > 200, "peek of a minimised window: " + r.Left + "," + r.Top + " instead of " + real.Left + "," + real.Top); before = order(); }
+            }
+            Check(order() == before && Native.GetForegroundWindow() == front, "peek changes the windows"); Check((Native.GetWindowLongPtr(peek.Peek.Handle, Native.GWL_EXSTYLE).ToInt64() & 0x08000028) == 0x08000028, "peek takes clicks");
+            peek.Look(new POINT { X = -30000 }); ToastPump(300); Check(peek.Peek.Target == IntPtr.Zero && !Native.IsWindowVisible(peek.Peek.Handle), "peek stays"); Console.WriteLine("  peek at {0} windows, one of them minimised", tiles.Count);
         }
         // A dragged icon lands in the slot under the cursor, whatever other buttons stand before the programs.
         static void Drags()

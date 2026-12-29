@@ -14,7 +14,7 @@ namespace MacShell
     // Laid out once, drawn many times. Width and height are known after creation.
     public class MacLine
     {
-        class Part { public Geometry Shape; public double At, Low, For; public GlyphTypeface Face; public ushort[] Glyphs; public double[] Steps; public double X; }
+        class Part { public Face Emoji; public Geometry Shape; public double At, Low, For; public GlyphTypeface Face; public ushort[] Glyphs; public double[] Steps; public double X; }
         class Row { public readonly List<Part> Parts = new List<Part>(); public double Width; }
         readonly List<Row> rows = new List<Row>(); readonly FormattedText plain; readonly Brush brush; readonly double size, line, rise;
         public double Width { get; private set; } public double Height { get; private set; } public double WidthIncludingTrailingWhitespace { get; private set; }
@@ -77,12 +77,12 @@ namespace MacShell
 
         public MacLine(string text, FontFamily family, double size, FontWeight weight, Brush brush, double max = 0, bool wrap = false, bool cut = true, double high = 0, int most = int.MaxValue, double scale = 1, bool checkTip = false)
         {
-            this.brush = brush; this.size = size; text = Clean(text ?? ""); line = high > 0 ? high : Math.Ceiling(family.LineSpacing * size); rise = family.Baseline * size + (line - family.LineSpacing * size) / 2;
+            this.brush = brush; this.size = size; text = Emoji(Clean(text ?? "")); line = high > 0 ? high : Math.Ceiling(family.LineSpacing * size); rise = family.Baseline * size + (line - family.LineSpacing * size) / 2;
             var f = Faces(family, weight);
             // Emoji, right-to-left and joined scripts need the full layout of WPF.
-            if (f.First == null || text.Any(c => c > 0x7F && !char.IsWhiteSpace(c) && (char.IsSurrogate(c) || (c >= 0x300 && c <= 0x36F) || (c >= 0x590 && c < 0x1100) || f.Find(c) == null)))
+            if (f.First == null || text.Any(c => c > 0x7F && !char.IsWhiteSpace(c) && !char.IsLowSurrogate(c) && (char.IsHighSurrogate(c) || (c >= 0x300 && c <= 0x36F) || (c >= 0x590 && c < 0x1100) || f.Find(c) == null)))
             {
-                plain = new FormattedText(text, CultureInfo.CurrentUICulture, FlowDirection.LeftToRight, new Typeface(family, FontStyles.Normal, weight, FontStretches.Normal), size, brush ?? Brushes.White, 1) { Trimming = cut || wrap ? TextTrimming.CharacterEllipsis : TextTrimming.None };
+                text = Restore(text); plain = new FormattedText(text, CultureInfo.CurrentUICulture, FlowDirection.LeftToRight, new Typeface(family, FontStyles.Normal, weight, FontStretches.Normal), size, brush ?? Brushes.White, 1) { Trimming = cut || wrap ? TextTrimming.CharacterEllipsis : TextTrimming.None };
                 if (checkTip && !wrap && max > 0) Trimmed = text.IndexOf('\n') >= 0 || plain.Width > max;
                 if (max > 0) plain.MaxTextWidth = max; if (high > 0) plain.LineHeight = high;
                 double full = checkTip && wrap && most < int.MaxValue ? plain.Height : 0;
@@ -102,11 +102,52 @@ namespace MacShell
             }
             foreach (var r in rows) Width = Math.Max(Width, r.Width); Height = rows.Count * line;
         }
-        // Without characters that are not meant to be seen: control characters, soft hyphens, marks without a width.
-        static string Clean(string s) { return s.Any(Unseen) ? new string(s.Select(c => c == '\t' ? ' ' : c).Where(c => !Unseen(c)).ToArray()) : s; }
-        static bool Unseen(char c) { return (char.IsControl(c) && c != '\n') || c == 0xAD || c == 0x200B || c == 0x2060 || c == 0xFEFF; }
+        // Without characters that are not meant to be seen, for which Windows' fonts have a frame with letters in it: control characters,
+        // soft hyphens, marks without a width or of the direction of writing (Telegram puts U+2068 and U+2069 around names). What joins
+        // the parts of an emoji, or letters of scripts that need it, stays. Halves of a pair that was cut in two go as well.
+        internal static string Clean(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return ""; bool plain = true; foreach (char c in s) if (c > 0x7E || c < 0x20) { plain = false; break; } if (plain) return s;
+            var b = new System.Text.StringBuilder(s.Length); bool joined = s.Any(c => c >= 0x590 && c < 0x1100);
+            for (int i = 0; i < s.Length; i++)
+            {
+                char c = s[i]; if (char.IsHighSurrogate(c)) { if (i + 1 < s.Length && char.IsLowSurrogate(s[i + 1])) { b.Append(c); b.Append(s[++i]); } continue; }
+                if (c == '\t') b.Append(' '); else if (!char.IsLowSurrogate(c) && !Unseen(c, joined)) b.Append(c);
+            }
+            return b.ToString();
+        }
+        static bool Unseen(char c, bool joined)
+        {
+            if (c == '\n' || (c >= 0x600 && c <= 0x605) || c == 0x6DD || c == 0x70F || c == 0x8E2) return false; if (c == 0x200C) return !joined;
+            return char.IsControl(c) || c == 0x34F || c == 0xFFFC || (c >= 0xFE00 && c <= 0xFE0D) || (c != 0x200D && char.GetUnicodeCategory(c) == UnicodeCategory.Format);
+        }
+
+        // An emoji in colour takes the place of one letter: the lower half of a pair, which never stands alone after Clean, and its number.
+        // A single sign without colours is a letter like any other.
+        class Face { public string Text; public ImageSource Picture; public FormattedText Ink; } // Ink: one without colours, for example a flag, which Windows writes as two letters
+        List<Face> emoji; const double EmojiSide = EmojiInk.Side;
+        string Emoji(string s)
+        {
+            bool any = false; foreach (char c in s) if (c > 0xA8 && (c < 0x400 || c >= 0x2000)) { any = true; break; } if (!any) return s;
+            var b = new System.Text.StringBuilder(s.Length);
+            for (int i = 0; i < s.Length;)
+            {
+                int n = ChatLabel.EmojiLength(s, i);
+                if (n > 0 && (emoji == null || emoji.Count < 0x400)) { string e = s.Substring(i, n); var p = EmojiInk.Get(e); if (p != null || n > 2 || (n == 2 && e[1] != 0xFE0F)) { if (emoji == null) emoji = new List<Face>(); b.Append((char)(0xDC00 + emoji.Count)); emoji.Add(new Face { Text = e, Picture = p }); i += n; continue; } }
+                n = Math.Max(n, char.IsSurrogatePair(s, i) ? 2 : 1); string part = s.Substring(i, n); i += n; b.Append(part.Length == 1 && (part[0] == 0x200D || part[0] == 0xFE0E || part[0] == 0xFE0F) && !s.Any(c => c >= 0x590 && c < 0x1100) ? "" : part.Length == 2 && !char.IsSurrogate(part[0]) && part[1] == 0xFE0F ? part.Substring(0, 1) : part);
+            }
+            return b.ToString();
+        }
+        // For the layout of WPF, which knows only whole pairs.
+        string Restore(string s)
+        {
+            if (emoji == null) return s; var b = new System.Text.StringBuilder();
+            for (int i = 0; i < s.Length; i++) if (char.IsHighSurrogate(s[i])) { b.Append(s[i]); if (i + 1 < s.Length) b.Append(s[++i]); } else if (char.IsLowSurrogate(s[i])) b.Append(emoji[s[i] - 0xDC00].Text); else b.Append(s[i]);
+            return b.ToString();
+        }
         static double Step(FontSet f, char c, double size, double add, out GlyphTypeface face, out ushort glyph)
         {
+            if (char.IsLowSurrogate(c)) { face = null; glyph = 0; return EmojiSide * size + add; }
             var g = f.Find(c);
             if (g == null) { face = f.First; glyph = 0; return face.AdvanceWidths[0] * size + add; }
             face = g.Face; glyph = g.Index;
@@ -138,7 +179,9 @@ namespace MacShell
             Action flush = delegate { if (g.Count > 0) r.Parts.Add(new Part { Face = now, Glyphs = g.ToArray(), Steps = st.ToArray(), X = start }); g.Clear(); st.Clear(); start = x; };
             foreach (char c in s)
             {
-                GlyphTypeface face; ushort glyph; double w = Step(f, c, size, add, out face, out glyph); if (face != now) { flush(); now = face; }
+                GlyphTypeface face; ushort glyph; double w = Step(f, c, size, add, out face, out glyph);
+                if (face == null) { flush(); r.Parts.Add(new Part { Emoji = emoji[c - 0xDC00], X = x }); x += w; start = x; now = null; continue; }
+                if (face != now) { flush(); now = face; }
                 g.Add(glyph); st.Add(w); x += w;
             }
             flush(); r.Width = Math.Max(0, x - (s.Length > 0 ? add : 0));
@@ -151,7 +194,18 @@ namespace MacShell
             foreach (var r in rows)
             {
                 double x = p.X + (room > 0 ? (room - r.Width) * (align == TextAlignment.Center ? 0.5 : align == TextAlignment.Right ? 1 : 0) : 0); x = Math.Round(x * px) / px;
-                foreach (var t in r.Parts) Letters(dc, other ?? brush, t, x + t.X, Math.Round(y * px) / px, px, directGlyphs);
+                foreach (var t in r.Parts) if (t.Emoji != null)
+                {
+                    if (t.Emoji.Picture == null)
+                    {
+                        double most = EmojiSide * size; var k = t.Emoji.Ink; if (k == null) t.Emoji.Ink = k = new FormattedText(t.Emoji.Text, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, new Typeface(EmojiInk.Font, FontStyles.Normal, FontWeights.Normal, FontStretches.Normal), size, Brushes.White, 1);
+                        k.SetForegroundBrush(other ?? brush ?? Brushes.White); dc.DrawText(k, new Point(x + t.X + (most - k.Width) / 2, y - k.Baseline)); continue;
+                    }
+                    // Around the middle of a capital letter. The picture is made larger than it is shown.
+                    double side = EmojiSide * size, top = Math.Round((y - 0.36 * size - side / 2) * px) / px; var g = new DrawingGroup(); RenderOptions.SetBitmapScalingMode(g, BitmapScalingMode.HighQuality);
+                    g.Children.Add(new ImageDrawing(t.Emoji.Picture, new Rect(Math.Round((x + t.X) * px) / px, top, side, side))); g.Freeze(); dc.DrawDrawing(g);
+                }
+                else Letters(dc, other ?? brush, t, x + t.X, Math.Round(y * px) / px, px, directGlyphs);
                 y += line;
             }
         }

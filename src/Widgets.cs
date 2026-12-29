@@ -276,6 +276,7 @@ namespace MacShell
             }
             var button = new MenuBarModule.FlatButton(row, new Thickness(0), Radius - 1)
             {
+                HoverBrush = Brushes.Transparent, // the plate itself answers
                 HorizontalContentAlignment = HorizontalAlignment.Stretch, ToolTip = Title + " · " + state + (action == null ? "" : " · " + action)
             };
             AutomationProperties.SetName(button, (string)button.ToolTip);
@@ -303,11 +304,42 @@ namespace MacShell
         public IntPtr Handle { get; private set; }
         Window win; SpotPlate back; DockGlass glass; readonly ScaleTransform zoom = new ScaleTransform(1, 1);
 
+        // Under the mouse the plate gets lighter and a little larger, a press takes that back and more. Both windows are larger than the plate
+        // by Room on every side, so they never move for it, and nothing beside the plate does. Without animations only the light changes.
+        const double Room = 5, Grow = 0.025, Down = -0.6; double unit = 1; // units of the Dock
+        readonly ScaleTransform lift = new ScaleTransform(1, 1); SolidColorBrush fill; bool over, press, moving; double at, speed; TimeSpan last;
+        int Edge { get { return (int)Math.Ceiling(Room * unit); } }
+        double Target { get { return !Motion.Enabled ? 0 : press ? Down : over ? 1 : 0; } }
+        void Feel(bool isOver, bool isPress)
+        {
+            if (isOver == over && isPress == press) return; over = isOver; press = isPress; Light(true); if (!Motion.Enabled) { Rest(); return; }
+            if (!moving && at != Target) { moving = true; last = TimeSpan.Zero; CompositionTarget.Rendering += Frame; }
+        }
+        void Frame(object s, EventArgs e)
+        {
+            var now = ((RenderingEventArgs)e).RenderingTime; if (now == last) return; double dt = last == TimeSpan.Zero ? 1.0 / 60 : Math.Min(0.05, (now - last).TotalSeconds); last = now;
+            if (!Motion.Approach(ref at, ref speed, Target, 38, dt)) Still(); Draw();
+        }
+        void Still() { if (moving) CompositionTarget.Rendering -= Frame; moving = false; }
+        void Rest() { Still(); at = speed = 0; Draw(); }
+        void Draw()
+        {
+            double w = At.Right - At.Left, h = At.Bottom - At.Top, k = Math.Min(Grow, Wide > 0 ? 2 * (Room - 0.5) / Wide : Grow) * at, x = w * k / 2, y = h * k / 2; lift.ScaleX = lift.ScaleY = 1 + k;
+            if (glass != null && w > 0) glass.Shape(Edge - x, Edge + w + x, h + 2 * y, Island.Radius * unit * (1 + k), Edge - y);
+        }
+        void Light(bool soft)
+        {
+            SolidColorBrush b = glass != null ? Theme.DockTint : Theme.DockSolid; var c = b.Color;
+            if (over) { double a = Theme.Light ? 0.28 : 0.09, under = c.A / 255.0 * (1 - a), all = a + under; Func<byte, byte> mix = v => (byte)Math.Round((255 * a + v * under) / all); c = Color.FromArgb((byte)Math.Round(all * 255), mix(c.R), mix(c.G), mix(c.B)); }
+            if (fill == null) Panel.Background = fill = new SolidColorBrush(c); Motion.Tint(fill, c, soft && Motion.Enabled ? 150 : 0);
+        }
+
         // Never active, and not closed from outside.
         public void Open(string title, Func<bool> stopped)
         {
             back = new SpotPlate(); glass = DockGlass.Create(back.Handle);
-            Panel = new Border { Height = Island.High, CornerRadius = new CornerRadius(Island.Radius), BorderThickness = new Thickness(1), VerticalAlignment = VerticalAlignment.Top, HorizontalAlignment = HorizontalAlignment.Left }; Dress();
+            Panel = new Border { Height = Island.High, CornerRadius = new CornerRadius(Island.Radius), BorderThickness = new Thickness(1), VerticalAlignment = VerticalAlignment.Top, HorizontalAlignment = HorizontalAlignment.Left, RenderTransform = lift, RenderTransformOrigin = new Point(0.5, 0.5) }; Dress();
+            Panel.MouseEnter += delegate { Feel(true, false); }; Panel.MouseLeave += delegate { Feel(false, false); }; Panel.PreviewMouseLeftButtonDown += delegate { Feel(true, true); }; Panel.PreviewMouseLeftButtonUp += delegate { Feel(over, false); };
             var outer = new Grid { LayoutTransform = zoom }; outer.Children.Add(Panel);
             win = new Window { Title = title, WindowStyle = WindowStyle.None, AllowsTransparency = true, Background = Brushes.Transparent, ResizeMode = ResizeMode.NoResize, ShowInTaskbar = false, ShowActivated = false, Topmost = true, Focusable = false, Content = outer, UseLayoutRounding = true, SnapsToDevicePixels = true, Width = 10, Height = 10, Left = -32000, Top = -32000 };
             TextOptions.SetTextRenderingMode(win, TextRenderingMode.Grayscale); Handle = new WindowInteropHelper(win).EnsureHandle(); Native.MakeOverlay(Handle, false);
@@ -315,27 +347,27 @@ namespace MacShell
             HwndSource.FromHwnd(Handle).AddHook(delegate (IntPtr h, int msg, IntPtr w, IntPtr l, ref bool handled) { if (msg == 0x21) { handled = true; return new IntPtr(3); } if (msg == 0x10 && !closing && !stopped()) handled = true; return IntPtr.Zero; });
         }
         bool closing;
-        public void Close() { closing = true; Shown = false; if (glass != null) glass.Dispose(); if (back != null) back.DestroyHandle(); if (win != null) win.Close(); }
+        public void Close() { closing = true; Still(); Shown = false; if (glass != null) glass.Dispose(); if (back != null) back.DestroyHandle(); if (win != null) win.Close(); }
         public void Dress()
         {
-            Panel.Background = glass != null ? Theme.DockTint : Theme.DockSolid; Panel.BorderBrush = Theme.DockStroke;
+            Light(false); Panel.BorderBrush = Theme.DockStroke;
         }
         // To At, in pixels; u: pixels for one unit of the Dock.
         public void Move(bool size, double u)
         {
-            int w = At.Right - At.Left, h = At.Bottom - At.Top;
-            Native.SetWindowPos(back.Handle, IntPtr.Zero, At.Left, At.Top, w, h, Native.SWP_NOACTIVATE | Native.SWP_NOZORDER); Native.SetWindowPos(Handle, IntPtr.Zero, At.Left, At.Top, w, h, Native.SWP_NOACTIVATE | Native.SWP_NOZORDER);
+            unit = u; int e = Edge, w = At.Right - At.Left + 2 * e, h = At.Bottom - At.Top + 2 * e;
+            Native.SetWindowPos(back.Handle, IntPtr.Zero, At.Left - e, At.Top - e, w, h, Native.SWP_NOACTIVATE | Native.SWP_NOZORDER); Native.SetWindowPos(Handle, IntPtr.Zero, At.Left - e, At.Top - e, w, h, Native.SWP_NOACTIVATE | Native.SWP_NOZORDER);
             if (!size) return;
-            Panel.Width = Wide; Zoom(u); if (glass != null) glass.Shape(0, w, h, Island.Radius * u);
+            Panel.Width = Wide; Panel.Margin = new Thickness(e / u); Zoom(u); Draw();
         }
         void Zoom(double u) { zoom.ScaleX = zoom.ScaleY = u / HwndSource.FromHwnd(Handle).CompositionTarget.TransformToDevice.M11; }
         public void Show(double u)
         {
             Shown = true; win.Show();
-            Native.SetWindowPos(Handle, Native.HWND_TOPMOST, At.Left, At.Top, At.Right - At.Left, At.Bottom - At.Top, Native.SWP_NOACTIVATE); Native.SetWindowPos(back.Handle, Handle, 0, 0, 0, 0, Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE | Native.SWP_SHOWWINDOW);
+            Native.SetWindowPos(Handle, Native.HWND_TOPMOST, At.Left - Edge, At.Top - Edge, At.Right - At.Left + 2 * Edge, At.Bottom - At.Top + 2 * Edge, Native.SWP_NOACTIVATE); Native.SetWindowPos(back.Handle, Handle, 0, 0, 0, 0, Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE | Native.SWP_SHOWWINDOW);
             Zoom(u); // the monitor may have another scale than the one before
         }
-        public void Hide() { Shown = false; win.Hide(); Native.ShowWindow(back.Handle, Native.SW_HIDE); }
+        public void Hide() { Shown = false; over = press = false; Light(false); Rest(); win.Hide(); Native.ShowWindow(back.Handle, Native.SW_HIDE); }
     }
 
     // ==================================================================== music players

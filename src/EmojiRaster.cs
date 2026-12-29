@@ -10,7 +10,7 @@ namespace MacShell
     // The only font involved is the system font. No emoji pack or network dependency.
     sealed class EmojiRaster : IDisposable
     {
-        const int Size = 64;
+        internal const int Size = 64; internal const float Em = 51;
         [StructLayout(LayoutKind.Sequential)] struct Target
         {
             public int Type, Format, Alpha; public float DpiX, DpiY; public int Usage, Level;
@@ -58,7 +58,7 @@ namespace MacShell
                 Check(Method<CreateTarget>(d2d, 13)(d2d, image, ref props, out target));
                 id = new Guid("b859ee5a-d838-4b5b-a2e8-1adc7d93db48");
                 Check(DWriteCreateFactory(0, ref id, out dw));
-                Check(Method<CreateFormat>(dw, 15)(dw, "Segoe UI Emoji", IntPtr.Zero, 400, 0, 5, 51, "ru-RU", out format));
+                Check(Method<CreateFormat>(dw, 15)(dw, "Segoe UI Emoji", IntPtr.Zero, 400, 0, 5, Em, "ru-RU", out format));
                 Check(Method<Align>(format, 3)(format, 2)); // centre
                 Check(Method<Align>(format, 4)(format, 2));
                 Check(Method<Align>(format, 5)(format, 1)); // no wrap

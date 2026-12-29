@@ -20,7 +20,7 @@ using System.Windows.Threading;
 [assembly: AssemblyTitle("Настройки MacShell")] // the name that the Dock and the top bar show for the settings window
 [assembly: AssemblyProduct("MacShell")]
 [assembly: AssemblyCopyright("Copyright (c) 2026 fallenqwe (https://github.com/fallenqwe/MacShell)")]
-[assembly: AssemblyVersion("1.11.1.0")] // also in CHANGELOG.md
+[assembly: AssemblyVersion("1.12.0.0")] // also in CHANGELOG.md
 
 namespace MacShell
 {
@@ -93,7 +93,7 @@ namespace MacShell
                 R("spotify", "Spotify", "Нажмите на обложку или название, чтобы выбрать трек, плейлист или альбом. Правая кнопка открывает меню.", "Островка нет."),
                 R("yandex", "Яндекс Музыка", "Обложка открывает Яндекс Музыку. Повтор и перемешивание доступны, если плеер разрешает управление через Windows.", "Островка нет."),
                 R("telegram", "Telegram", "Число непрочитанных видно на значке. Нажмите, чтобы открыть чаты или запустить Telegram.", "Островка нет."),
-                R("discord", "Discord", "Вне звонка виден только значок. В канале доступны микрофон, звук и показ экрана. Для показа Discord запросит разрешение.", "Островка нет.")); sections[6].Extra = CountRow; sections[6].More = DiscordRow;
+                R("discord", "Discord", "Вне звонка виден только значок. В канале доступны микрофон, звук и показ экрана. Для показа Discord запросит разрешение.", "Островка нет.")); sections[6].Extra = CountRow; sections[6].More = DiscordRow; sections[1].More = CalendarRow;
             Add("Запуск", "\uE7E8", 0x8E8E93, R("auto", "Запускать вместе с Windows", "MacShell запускается при входе в систему.", "MacShell запускается только вручную."));
             Add("Обновления", "\uE895", 0x007AFF);
             Add("Обратная связь", "\uE8F2", 0x00A394);

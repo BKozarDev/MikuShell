@@ -26,7 +26,7 @@ namespace MacShell
         }
         internal void SetCaption(string text)
         {
-            text = text ?? "";
+            text = MacLine.Clean(text);
             if (caption == text) return;
             caption = text; AutomationProperties.SetName(this, text);
             Inlines.Clear();
@@ -77,11 +77,33 @@ namespace MacShell
                 if (Scalar(s, i) == 0xFE0E) return 0;
                 if (Scalar(s, i) == 0xFE0F) i++;
                 int next = Scalar(s, i); if (next >= 0x1F3FB && next <= 0x1F3FF) i += 2;
+                if (cp == 0x1F3F4) while (Scalar(s, i) >= 0xE0020 && Scalar(s, i) <= 0xE007F) i += 2; // the flags of England, Scotland and Wales
                 if (Scalar(s, i) != 0x200D || i - start > 25 || !Icon(cp = Scalar(s, i + 1))) break;
                 i++;
             } while (true);
             return i - start;
         }
+    }
+
+    // Emoji for MacLine, on any thread and at once: a line is often drawn into a picture that is not made again. Only the emoji
+    // themselves are kept, never a text.
+    static class EmojiInk
+    {
+        internal static readonly FontFamily Font = new FontFamily("Segoe UI Emoji, Segoe UI Symbol"); internal const double Side = EmojiRaster.Size / EmojiRaster.Em; const int Limit = 256; static readonly object gate = new object();
+        static readonly Dictionary<string, BitmapSource> ready = new Dictionary<string, BitmapSource>(); static readonly Queue<string> order = new Queue<string>();
+        static EmojiRaster raster; static bool failed; static System.Threading.Timer rest;
+        // Null: it has no colours, or Windows cannot draw it.
+        public static BitmapSource Get(string s)
+        {
+            lock (gate)
+            {
+                BitmapSource p; if (ready.TryGetValue(s, out p)) return p; if (failed) return null;
+                try { if (raster == null) raster = new EmojiRaster(); p = raster.Render(s); } catch (Exception e) { failed = true; Log.Write("emoji rendering: " + e.GetType().Name); Rest(); return null; }
+                if (order.Count >= Limit) ready.Remove(order.Dequeue()); order.Enqueue(s); ready[s] = p;
+                if (rest == null) rest = new System.Threading.Timer(delegate { lock (gate) Rest(); }); rest.Change(10000, -1); return p; // what draws them is not needed for long
+            }
+        }
+        static void Rest() { if (raster != null) raster.Dispose(); raster = null; }
     }
 
     static class EmojiCache

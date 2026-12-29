@@ -203,7 +203,7 @@ namespace MacShell
                         delay = status.Checked.AddDays(1) - DateTime.UtcNow;
                         if (delay < TimeSpan.FromMinutes(5) || delay > TimeSpan.FromDays(1)) delay = TimeSpan.FromHours(2);
                         if (status.Release == null || status.Failed || !prepared) continue;
-                        if (quiet || BannerWindow.CardVisible || MonitorInfo.All().Any(Shell.IsFullscreen))
+                        if (quiet || NotesModule.IsOpen || BannerWindow.CardVisible || MonitorInfo.All().Any(Shell.IsFullscreen))
                         { delay = TimeSpan.FromMinutes(10); continue; }
                         if (!Show(status)) { delay = TimeSpan.FromMinutes(10); continue; }
                         await Task.Run(() => Exchange.Write(UpdateStore.Local.Notified, status.Release.Number, false), cancel);

@@ -111,10 +111,13 @@ namespace MacShell
                 typeof(BannerWindow).GetMethod("HideAll", BindingFlags.Static | BindingFlags.NonPublic).Invoke(null, null); wait("hide all", () => open() == "", 1000); take("message"); ToastPump(900); Check(open() == "", "came back at once"); wait("the reminder returns as a card", () => open() == "Reminder" && away(), 4000); Check(natives == before, "it returned as that of Windows");
                 ((DispatcherTimer)typeof(BannerStack).GetField("hold", Fields).GetValue(stack)).Interval = TimeSpan.FromSeconds(30);
                 press("Reminder"); wait("cross of the reminder", () => dismissed("reminder") == 1 && open() == "", 4000); take("all"); ToastPump(5500); // the hidden row ends with a pause of five seconds
+                bool centre = true; NotesModule.OpenForTests = () => centre; put("reminder", "Call"); put("message", "Listed"); wait("in the open centre only what waits for an answer", () => open() == "Call" && away(), 3000); ToastPump(1200); Check(open() == "Call" && away() && natives == before, "a card beside the open centre");
+                centre = false; ToastPump(600); Check(open() == "Call", "a listed message came up after the centre was closed"); take("message"); ToastPump(700); put("message", "Next"); wait("after the centre", () => open() == "Call,Next", 3000); centre = true; stack.Hush(); wait("the centre opens", () => open() == "Call", 1500); ToastPump(1000); Check(open() == "Call" && natives == before, "hushed card came back");
+                centre = false; take("all"); wait("nothing left", () => open() == "", 5000); NotesModule.OpenForTests = null; ToastPump(5500);
                 put("message", "Alone"); wait("one alone", () => open() == "Alone" && away(), 3000); Check(Math.Abs(place(card("Alone")).Top - first.Top) < 2, "not in the first place");
                 take("all"); wait("all gone", () => open() == "", 5000); Check(natives == before, "Windows showed a toast at the end");
             }
-            finally { toasts.Stop(); stack.Dispose(); NotesToasts.TestClass = NotesToasts.TestTitle = null; NotesModule.Source = new NotesSystem(); BannerRow.Gone(); host.StandardInput.Close(); if (!host.WaitForExit(3000)) host.Kill(); }
+            finally { NotesModule.OpenForTests = null; toasts.Stop(); stack.Dispose(); NotesToasts.TestClass = NotesToasts.TestTitle = null; NotesModule.Source = new NotesSystem(); BannerRow.Gone(); host.StandardInput.Close(); if (!host.WaitForExit(3000)) host.Kill(); }
         }
         // The stand-in for the window of Windows, in a process of its own as the real one: takes orders line by line.
         static void ToastHost()

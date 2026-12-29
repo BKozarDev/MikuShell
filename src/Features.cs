@@ -46,7 +46,7 @@ namespace MacShell
         public string Updates = "ask";                              // manual, ask or launch
         public string[] Corners = { "mission", "none", "pad", "desktop" }; // top left, top right, bottom left, bottom right
         public string DiscordId = "";                               // the user's own application at Discord; not a secret
-        internal string Values { get { return Engine + " " + DiscordId + " " + DiscordIcon + " " + DockSize + " " + Colours + " " + string.Join(",", Corners) + " " + TrayText + " " + PowerKey + " " + TelegramNotes + " " + string.Join(",", TelegramCount) + " " + Updates + " " + WidgetKey; } }
+        internal string Values { get { return Engine + " " + CalendarRemind + " " + DiscordId + " " + DiscordIcon + " " + DockSize + " " + Colours + " " + string.Join(",", Corners) + " " + TrayText + " " + PowerKey + " " + TelegramNotes + " " + string.Join(",", TelegramCount) + " " + Updates + " " + WidgetKey; } }
         public readonly HashSet<string> HiddenPower = new HashSet<string>();
         internal string PowerKey { get { return string.Join(",", HiddenPower.OrderBy(id => id, StringComparer.Ordinal)); } }
         // Icons of programs in the bar that the user has moved himself, by TrayIcon.Name: beside the clock or behind the arrow. The rest are where Windows has them.
@@ -68,6 +68,8 @@ namespace MacShell
         public bool TelegramNotes = true;                           // cards for new messages from the Telegram window
         public static readonly string[] Counted = { "private", "groups", "channels", "bots", "muted", "archive" }; // what the number on the Telegram island can include
         public string[] TelegramCount = { "private", "groups" };
+        public static readonly int[] Reminds = { -1, 0, 5, 10, 15, 30, 60 };
+        public int CalendarRemind = 10;                             // minutes before an event that has no reminder of its own; -1: no reminders
         public bool Menu;                                           // the Start menu shortcut was made once; it is not made again if deleted
 
         static string FileName { get { return Path.Combine(Log.Dir, "settings.json"); } }
@@ -145,6 +147,7 @@ namespace MacShell
                 }
                 else if (k == "telegramCount" && v != null) TelegramCount = Counted.Where(x => v.Split(',').Contains(x)).ToArray();
                 else if (k == "telegramNotes" && p.Value is bool) TelegramNotes = (bool)p.Value;
+                else if (k == "calendarRemind" && p.Value is int r && Reminds.Contains(r)) CalendarRemind = r;
                 // Anything else is from a newer version, which may have been put back: no reason to lose all the rest.
             }
             // Before 1.3, pad and start owned different windows. Keep either entry point
@@ -186,6 +189,7 @@ namespace MacShell
             if (DiscordCompact) s.Append("  \"discordCompact\": true,\r\n");
             if (TelegramExpanded) s.Append("  \"telegramExpanded\": true,\r\n");
             if (CenterPanel) s.Append("  \"centerPanel\": true,\r\n");
+            if (CalendarRemind != 10) s.Append("  \"calendarRemind\": " + CalendarRemind + ",\r\n");
             if (string.Join(",", WidgetOrder) != DefaultWidgets) s.Append("  \"widgetOrder\": \"" + string.Join(",", WidgetOrder) + "\",\r\n");
             if (Menu) s.Append("  \"menu\": true,\r\n"); if (!TelegramNotes) s.Append("  \"telegramNotes\": false,\r\n"); if (!TelegramCount.SequenceEqual(new[] { "private", "groups" })) s.Append("  \"telegramCount\": \"" + string.Join(",", TelegramCount) + "\",\r\n"); if (!DiscordIcon) s.Append("  \"discordIcon\": false,\r\n"); if (Tray.Count > 0) s.Append("  \"trayIcons\": \"" + TrayText + "\",\r\n"); if (DiscordId != "") s.Append("  \"discordId\": \"" + DiscordId + "\",\r\n"); s.Append("  \"dockSize\": " + DockSize + ",\r\n  \"theme\": \"" + Colours + "\",\r\n  \"corners\": \"" + string.Join(",", Corners) + "\",\r\n"); s.Append("  \"engine\": \"" + Engine + "\"\r\n}\r\n");
             Exchange.Write(FileName, s.ToString(), true);

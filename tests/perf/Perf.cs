@@ -39,6 +39,8 @@ namespace MacShell
                 if (args.Contains("compositor")) { Compositor(); Console.WriteLine("PASS"); return 0; }
                 if (args.Contains("typing")) { Typing(); Console.WriteLine("PASS"); return 0; }
 #if CURRENT
+                if (args.Contains("calendar")) { CalendarChecks(); There("calendar-there"); Console.WriteLine("PASS"); return 0; }
+                if (args.Contains("calendar-there")) { pictures = true; CalendarPanel(); PlateChecks(); return 0; }
                 if (args.Contains("centre")) { CentreChecks(); Console.WriteLine("PASS"); return 0; }
                 if (args.Contains("brand")) { BrandChecks(); Console.WriteLine("PASS"); return 0; }
                 if (args.Contains("update-live") || args.Contains("update-download")) { UpdateLive(args.Contains("update-download")); Console.WriteLine("PASS"); return 0; }

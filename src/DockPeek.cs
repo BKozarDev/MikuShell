@@ -28,7 +28,7 @@ namespace MacShell
             if (stopped || !visible || !Features.Active("peek")) { CloseTiles(); tilesTimer.Stop(); return; }
             if (!over && !Tiled) { restOn = tilesOff = null; tilesTimer.Stop(); return; }
             if (dragging || sizing || menu != null || notice != null || dropOn != null || pressed != null) { if (pressed == null || dragging) CloseTiles(); restOn = null; return; }
-            POINT p; Native.GetCursorPos(out p); bool inside = Tiled && tiles.Holds(p);
+            POINT p; Native.GetCursorPos(out p); bool inside = Tiled && tiles.Holds(p); if (Tiled) tiles.Look(inside ? p : new POINT { X = int.MinValue });
             Item at = over && !inside && hovered != null && hovered.Kind == Kind.App && hovered.Wins.Count > 0 ? hovered : null;
             if (at != restOn) { restOn = at; restAt = now; if (at != tilesOff) tilesOff = null; }
             bool down = DockPeek.Pressed();
@@ -79,7 +79,7 @@ namespace MacShell
         readonly Action<IntPtr, bool> choose; readonly SpotPlate plate; readonly DockGlass glass; readonly HwndSource source; readonly Border panel; readonly Canvas canvas = new Canvas(); readonly ScaleTransform zoom = new ScaleTransform(1, 1);
         List<Tile> tiles = new List<Tile>(); MonitorInfo mon; int cx, bottom, frames; RECT at; bool disposed; BitmapSource icon; string shape;
         public bool IsOpen { get; private set; } public readonly bool Light = Theme.Light;
-        internal int Count { get { return tiles.Count; } } internal int Live { get { return tiles.Count(t => t.Thumb != IntPtr.Zero); } } internal FrameworkElement View { get { return panel; } }
+        internal int Count { get { return tiles.Count; } } internal int Live { get { return tiles.Count(t => t.Thumb != IntPtr.Zero); } } internal FrameworkElement View { get { return panel; } } internal IntPtr Surface { get { return source.Handle; } }
 
         public DockPeek(Action<IntPtr, bool> choose)
         {
@@ -99,6 +99,13 @@ namespace MacShell
         static IntPtr Proc(IntPtr h, int msg, IntPtr w, IntPtr l, ref bool handled) { if (msg == 0x21) { handled = true; return new IntPtr(3); } return IntPtr.Zero; } // WM_MOUSEACTIVATE: MA_NOACTIVATE
 
         internal static bool Pressed() { bool now = false; foreach (int b in new[] { 1, 2, 4 }) now |= (DockNative.GetAsyncKeyState(b) & 0x8000) != 0; return now; }
+        // The window whose picture is under the mouse is shown at its place on the monitor.
+        readonly WindowPeek peek = new WindowPeek(); internal WindowPeek Peek { get { return peek; } }
+        public void Look(POINT p)
+        {
+            double k = mon.Scale, x = (p.X - (double)at.Left) / k - 1, y = (p.Y - (double)at.Top) / k - 1;
+            var t = tiles.FirstOrDefault(i => { double l = Canvas.GetLeft(i.View), o = Canvas.GetTop(i.View); return x >= l && x < l + i.View.Width && y >= o && y < o + i.View.Height; }); peek.Look(t == null ? IntPtr.Zero : t.W.Handle);
+        }
         // The gap down to the icon belongs to it, so the mouse can cross it.
         public bool Holds(POINT p) { return IsOpen && p.X >= at.Left && p.X < at.Right && p.Y >= at.Top && p.Y < at.Bottom + (int)(9 * mon.Scale); }
 
@@ -178,9 +185,9 @@ namespace MacShell
         static void Free(Tile t) { if (t.Thumb != IntPtr.Zero) MissionNative.DwmUnregisterThumbnail(t.Thumb); t.Thumb = IntPtr.Zero; }
         public void Close()
         {
-            if (!IsOpen) return; IsOpen = false; CompositionTarget.Rendering -= Drawn; foreach (var t in tiles) Free(t); tiles.Clear(); canvas.Children.Clear();
+            if (!IsOpen) return; IsOpen = false; peek.Hide(); CompositionTarget.Rendering -= Drawn; foreach (var t in tiles) Free(t); tiles.Clear(); canvas.Children.Clear();
             Native.ShowWindow(source.Handle, Native.SW_HIDE); Native.ShowWindow(plate.Handle, Native.SW_HIDE);
         }
-        public void Dispose() { if (disposed) return; disposed = true; try { Close(); } catch (Exception e) { Log.Error("dock pictures", e); } if (glass != null) glass.Dispose(); plate.DestroyHandle(); if (source != null) source.Dispose(); }
+        public void Dispose() { if (disposed) return; disposed = true; try { Close(); } catch (Exception e) { Log.Error("dock pictures", e); } peek.Dispose(); if (glass != null) glass.Dispose(); plate.DestroyHandle(); if (source != null) source.Dispose(); }
     }
 }
