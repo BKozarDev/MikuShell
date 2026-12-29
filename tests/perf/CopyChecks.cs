@@ -109,8 +109,20 @@ namespace MacShell
             }
             finally { Directory.Delete(dir, true); }
         }
+        // What Windows itself counts as empty.
+        static void Bin()
+        {
+            string dir = Path.Combine(Path.GetTempPath(), "MacShellBin" + Process.GetCurrentProcess().Id); Check(!DockShell.HasFiles(dir), "no folder"); Directory.CreateDirectory(dir);
+            try
+            {
+                File.WriteAllText(dir + "\\desktop.ini", "x"); File.WriteAllText(dir + "\\$IOLD001.txt", "x"); File.WriteAllText(dir + "\\.other", "x"); Check(!DockShell.HasFiles(dir), "a record without its file"); File.WriteAllText(dir + "\\$IABCDEF.txt", "x"); File.WriteAllText(dir + "\\$RABCDEF.txt", "x"); Check(DockShell.HasFiles(dir), "a deleted file");
+                File.Delete(dir + "\\$RABCDEF.txt"); Check(!DockShell.HasFiles(dir), "still full"); File.WriteAllText(dir + "\\$IFOLDER", "x"); Directory.CreateDirectory(dir + "\\$RFOLDER"); Check(DockShell.HasFiles(dir), "a deleted folder");
+            }
+            finally { Directory.Delete(dir, true); }
+        }
         static void Copies()
         {
+            Bin();
             News();
             Drags();
             string exe = Assembly.GetExecutingAssembly().Location; var made = new List<Process>(); DockWorker worker = null;

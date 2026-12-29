@@ -65,7 +65,7 @@ namespace MacShell
         readonly Item sep = new Item { Kind = Kind.Sep }, mid = new Item { Kind = Kind.Sep }; // mid: between the programs that stay and those that are only open, as on a Mac
         readonly Item bin = new Item { Kind = Kind.Bin, Name = "Корзина" };
         readonly List<Item> apps = new List<Item>();            // pinned first, then running
-        BitmapSource[] binEmpty, binFull; bool binHasFiles;
+        BitmapSource[] binEmpty, binFull; bool binHasFiles, binLate;
 
         DockWorker worker; Dispatcher ui; bool stopped, visible, loaded, ready, asked;
         MonitorInfo mon; AppBar bar; DockBack back; Window win; IntPtr hwnd; DockView view;
@@ -214,7 +214,7 @@ namespace MacShell
             win.DragEnter += OnDrag; win.DragOver += OnDrag; win.DragLeave += delegate { SetDrop(null); Carry(null); NoPinHere(); }; win.Drop += OnDrop;
 
             scanTimer = Timer(350, delegate { scanTimer.Stop(); Scan(); });
-            binTimer = Timer(500, delegate { binTimer.Stop(); CheckBin(); });
+            binTimer = Timer(500, delegate { binTimer.Stop(); CheckBin(); if (binLate) { binLate = false; binTimer.Interval = TimeSpan.FromSeconds(4); binTimer.Start(); } else binTimer.Interval = TimeSpan.FromMilliseconds(500); });
             hoverTimer = Timer(250, CheckHover);
             placeTimer = Timer(1500, delegate { placeTimer.Stop(); Place(); });
             callTimer = Timer(50, Uncall);
@@ -426,7 +426,7 @@ namespace MacShell
             if (stopped || granted.Width == 0) return; // still starting
             if (msg == 0x8000 + 77 && w.ToInt64() == 1) { if (!placeTimer.IsEnabled) { placeTimer.Interval = TimeSpan.FromSeconds(1.5); placeTimer.Start(); } } // ABN_POSCHANGED
             else if (shellHook != 0 && msg == (int)shellHook) { if (w.ToInt64() == 0x8006) OnFlash(l); } // HSHELL_FLASH
-            else if (msg == 0x8000 + 78) { binTimer.Stop(); binTimer.Start(); }
+            else if (msg == 0x8000 + 78) { binLate = true; binTimer.Stop(); binTimer.Interval = TimeSpan.FromMilliseconds(500); binTimer.Start(); } // and once more later: a large bin is still being emptied
         }
         IntPtr NoActivate(IntPtr h, int msg, IntPtr w, IntPtr l, ref bool handled)
         {
@@ -1821,11 +1821,16 @@ namespace MacShell
                 {
                     if (d.DriveType != DriveType.Fixed || !d.IsReady) continue;
                     string dir = d.Name + "$Recycle.Bin\\" + sid;
-                    if (Directory.Exists(dir) && Directory.EnumerateFiles(dir, "$I*").Any()) return true;
+                    if (HasFiles(dir)) return true;
                 }
                 catch (IOException) { } catch (UnauthorizedAccessException) { }
             }
             return false;
+        }
+        // Each deleted item is two files: $Iname says where it was, $Rname is the item itself. Windows can leave a lone $I behind and does not show it.
+        internal static bool HasFiles(string dir)
+        {
+            return Directory.Exists(dir) && Directory.EnumerateFiles(dir, "$I*").Any(f => { string item = Path.Combine(dir, "$R" + Path.GetFileName(f).Substring(2)); return File.Exists(item) || Directory.Exists(item); });
         }
         // Moves files to the Recycle Bin. Returns a message when something was refused; never deletes for good.
         public static string Recycle(string[] files)
