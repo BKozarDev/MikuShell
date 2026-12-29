@@ -207,10 +207,19 @@ namespace MacShell
 
         // ---------------------------------------------------------------- the small picture that a program puts on its icon
         // A number in the title of a messenger says the same, and then the number is drawn (Dock.cs). The icon of a browser profile has its picture already.
-        static BitmapSource MarkOf(Item i) { if (Profile(i.Aumid)) return null; foreach (var w in i.Wins) { var b = TaskBand.MarkOf(w.Handle); if (b != null) return b; } return null; }
-        static void DrawMark(DrawingContext dc, BitmapSource b, double right, double y, double s)
+        static BitmapSource MarkOf(Item i, out string count)
         {
-            double most = 22, f = Math.Min(most / b.PixelWidth, most / b.PixelHeight), w = b.PixelWidth * f * s, h = b.PixelHeight * f * s; dc.DrawImage(b, new Rect(right + 3 * s - w, y - 3 * s, w, h));
+            count = null; if (Profile(i.Aumid)) return null;
+            foreach (var w in i.Wins) { var b = TaskBand.MarkOf(w.Handle); if (b != null) { count = TaskBand.CountOf(w.Handle); return b; } }
+            return null;
+        }
+        // Pixel for pixel: made smaller once and carefully, never larger than the program has given it, or it is a blur.
+        static readonly System.Runtime.CompilerServices.ConditionalWeakTable<BitmapSource, Dictionary<int, BitmapSource>> sized = new System.Runtime.CompilerServices.ConditionalWeakTable<BitmapSource, Dictionary<int, BitmapSource>>();
+        void DrawMark(DrawingContext dc, BitmapSource b, double right, double y, double s)
+        {
+            int side = Math.Max(b.PixelWidth, b.PixelHeight), px = Math.Max(1, Math.Min(side, (int)Math.Round(22 * s * unitPx))); BitmapSource p = b;
+            if (px < side) { var l = sized.GetOrCreateValue(b); if (!l.TryGetValue(px, out p)) l[px] = p = DockIcons.Resize(b, Math.Max(1, b.PixelWidth * px / side), Math.Max(1, b.PixelHeight * px / side)); }
+            double w = p.PixelWidth / unitPx, h = p.PixelHeight / unitPx; dc.DrawImage(p, new Rect(Snap(right + 3 * s - w), Snap(y - 3 * s), w, h));
         }
 
         // ---------------------------------------------------------------- progress

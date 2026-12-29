@@ -7,6 +7,7 @@ using System.Linq;
 using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.ComTypes;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -28,10 +29,20 @@ namespace MacShell
         internal const uint Overlay = 0x44F, OverlayText = 0x455, Add = 0x44C, Update = 0x44D, Images = 0x44E, Tip = 0x450; const int Most = 7, Room = 540;
         internal static readonly uint[] Extra = { Add, Update, Images, Overlay, Tip, OverlayText };
         static readonly Dictionary<IntPtr, BitmapSource> marks = new Dictionary<IntPtr, BitmapSource>(); static readonly Dictionary<IntPtr, List<BandButton>> bars = new Dictionary<IntPtr, List<BandButton>>(); static readonly Dictionary<IntPtr, List<BitmapSource>> lists = new Dictionary<IntPtr, List<BitmapSource>>();
+        static readonly Dictionary<IntPtr, string> counts = new Dictionary<IntPtr, string>(); static readonly HashSet<IntPtr> heard = new HashSet<IntPtr>(); // heard: written to the log once for each window, never the words
+        // The number that the picture shows, if the program has said it in words too (for screen readers). Then it can be drawn sharp at any size.
+        public static string CountOf(IntPtr h) { lock (all) { string s; return marks.ContainsKey(h) && counts.TryGetValue(h, out s) ? s : null; } }
+        // "10 unread notifications", "Непрочитанных: 5". Anything that could be a time, a share or two numbers stays a picture.
+        internal static string Number(string s)
+        {
+            s = (s ?? "").Trim(); if (Regex.Matches(s, @"\d+").Count != 1) return null;
+            var m = Regex.Match(s, @"^\(?(\d{1,6}\+?)\)?(?:$|\s+(?!(?:s|m|h|d|sec\w*|min\w*|hours?|days?|weeks?|months?|years?|сек\w*|мин\w*|час\w*|дн\w*|день|недел\w*|месяц\w*|год\w*|лет)\b)\p{L})", RegexOptions.IgnoreCase); if (!m.Success) m = Regex.Match(s, @"^[^\d]*(?::\s*|\()(\d{1,6}\+?)\)?$");
+            if (!m.Success) return null; string n = m.Groups[1].Value.TrimStart('0'); return n.Length == 0 || n == "+" ? null : n.TrimEnd('+').Length > 3 ? "999+" : n;
+        }
         public static BitmapSource MarkOf(IntPtr h) { lock (all) { BitmapSource b; return marks.TryGetValue(h, out b) ? b : null; } }
         // The list is replaced and never changed, so it can be compared.
         public static List<BandButton> ButtonsOf(IntPtr h) { lock (all) { List<BandButton> b; return bars.TryGetValue(h, out b) ? b : null; } }
-        static void Tidy() { foreach (var h in marks.Keys.Concat(bars.Keys).Concat(lists.Keys).Distinct().Where(k => !Native.IsWindow(k)).ToList()) { marks.Remove(h); bars.Remove(h); lists.Remove(h); } }
+        static void Tidy() { foreach (var h in marks.Keys.Concat(bars.Keys).Concat(lists.Keys).Distinct().Where(k => !Native.IsWindow(k)).ToList()) { marks.Remove(h); bars.Remove(h); lists.Remove(h); counts.Remove(h); heard.Remove(h); } }
 
         // From the thread of the tray.
         public static void TakeExtra(uint m, IntPtr window, IntPtr l, Dispatcher ui)
@@ -39,10 +50,15 @@ namespace MacShell
             if (m == Overlay)
             {
                 BitmapSource b = null; if (l != IntPtr.Zero) try { b = Picture(l); } finally { DestroyIcon(l); } // the copy was made for us
-                lock (all) { if (marks.Count + bars.Count > 60) Tidy(); if (b == null) { if (!marks.Remove(window)) return; } else marks[window] = b; }
+                lock (all) { if (marks.Count + bars.Count > 60) Tidy(); if (b == null) { counts.Remove(window); if (!marks.Remove(window)) return; } else marks[window] = b; }
                 Tell(ui); return;
             }
-            if (l == IntPtr.Zero) return; var d = Shared(l); if (d == null || m == Tip || m == OverlayText) return;
+            if (m == OverlayText) // always right after the picture, nothing if there are no words; from 16, up to a zero
+            {
+                var w = l == IntPtr.Zero ? null : Shared(l); string s = null; if (w != null && w.Length > 18) { s = Encoding.Unicode.GetString(w, 16, Math.Min(w.Length - 16, 1024) & ~1); int end = s.IndexOf('\0'); if (end >= 0) s = s.Substring(0, end); }
+                s = Number(s); lock (all) { BitmapSource p; if (marks.TryGetValue(window, out p) && heard.Add(window)) Log.Write("dock: a mark of " + p.PixelWidth + " px, " + (w == null ? "no words" : s == null ? "words without a number" : "a number in words")); string was; counts.TryGetValue(window, out was); if (was == s) return; if (s == null) counts.Remove(window); else counts[window] = s; } Tell(ui); return;
+            }
+            if (l == IntPtr.Zero) return; var d = Shared(l); if (d == null || m == Tip) return;
             if (m == Images) { var p = Strip(d); if (p != null) lock (all) lists[window] = p; return; }
             List<BandButton> old; List<BitmapSource> images; lock (all) { bars.TryGetValue(window, out old); lists.TryGetValue(window, out images); } if (m == Add && old != null) return; // they are added once, as in Windows
             var now = Merge(old, d, images); if (now == null) return; lock (all) { if (marks.Count + bars.Count > 60) Tidy(); bars[window] = now; } Tell(ui);
