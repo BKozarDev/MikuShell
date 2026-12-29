@@ -32,10 +32,10 @@ namespace MacShell
     public class NotesModule : IModule
     {
         static NotesModule current; internal static NotesSystem Source = new NotesSystem(); // tests replace it
-        NotesWindow window; NotesToasts toasts; BannerWindow banner; DispatcherTimer prewarm; bool stopped, mac; readonly Dispatcher ui = Dispatcher.CurrentDispatcher;
-        // A new toast, on the UI thread. Whatever goes wrong here, the toast of Windows is shown.
-        void Banner(Toast t) { if (stopped) return; try { if (banner != null && banner.Light != Theme.Light) NoBanner(); if (banner == null) banner = new BannerWindow(toasts); banner.Show(t); } catch (Exception e) { NotesSystem.Fail("banner window", e); NoBanner(); toasts.Native(t.Number); } }
-        void Near() { if (banner == null || !banner.IsOpen) return; try { banner.Place(); } catch (Exception e) { NotesSystem.Fail("banner place", e); NoBanner(); } }
+        NotesWindow window; NotesToasts toasts; BannerStack banner; DispatcherTimer prewarm; bool stopped, mac; readonly Dispatcher ui = Dispatcher.CurrentDispatcher;
+        // All toasts that are up, on the UI thread. Whatever goes wrong here, the toasts of Windows are shown.
+        void Banner(List<Toast> l) { if (stopped) return; try { if (banner == null) banner = new BannerStack(toasts); banner.Show(l); } catch (Exception e) { NotesSystem.Fail("banner window", e); NoBanner(); foreach (var t in l) toasts.Native(t); } }
+        void Near() { if (banner == null) return; try { banner.Place(); } catch (Exception e) { NotesSystem.Fail("banner place", e); NoBanner(); } }
         void NoBanner() { var b = banner; banner = null; if (b != null) try { b.Dispose(); } catch (Exception e) { NotesSystem.Fail("banner stop", e); } }
 
         // ---------------------------------------------------------------- for the other modules, UI thread only
@@ -50,7 +50,7 @@ namespace MacShell
 
         public void Start()
         {
-            current = this; mac = Features.Active("icons"); toasts = new NotesToasts(t => ui.BeginInvoke(new Action(delegate { Banner(t); })), () => ui.BeginInvoke(new Action(delegate { BannerRow.Gone(); if (banner != null) banner.Gone(); })), () => ui.BeginInvoke(new Action(delegate { if (banner != null) banner.Out(); })));
+            current = this; mac = Features.Active("icons"); toasts = new NotesToasts(l => ui.BeginInvoke(new Action(delegate { Banner(l); })), () => ui.BeginInvoke(new Action(delegate { BannerRow.Gone(); if (banner != null) banner.Gone(); })), () => ui.BeginInvoke(new Action(delegate { if (banner != null) banner.Out(); })));
             Shell.DisplaysChanged += OnDisplays; Shell.FullscreenChanged += OnFullscreen; Shell.ForegroundChanged += OnForeground; Shell.WindowsChanged += toasts.Check; Features.Changed += OnFeatures;
             // Making the window and the first question to Windows take longer than the panel may need to appear.
             prewarm = new DispatcherTimer(DispatcherPriority.ApplicationIdle) { Interval = TimeSpan.FromSeconds(2) }; prewarm.Tick += delegate { prewarm.Stop(); Guard(delegate { Make(); window.Warm(); }); }; prewarm.Start();
@@ -74,7 +74,7 @@ namespace MacShell
         void OnDisplays() { Dismiss(); toasts.Check(); toasts.Again(); Near(); }
         void OnFullscreen() { if (IsOpen && !window.Hosted && Shell.IsFullscreen(window.Monitor)) Dismiss(); }
         void OnForeground() { if (IsOpen && window.Age > 500) Dismiss(); } // closing the search or Launchpad gives the focus back a little later
-        void OnFeatures() { if (mac != Features.Active("icons")) { mac = !mac; if (banner != null) banner.Forget(); } if (banner != null && banner.Light != Theme.Light && !banner.IsOpen) NoBanner(); if (window != null) window.Icons(); if (window != null && window.Light != Theme.Light) { Drop(); if (!prewarm.IsEnabled) prewarm.Start(); } }
+        void OnFeatures() { if (mac != Features.Active("icons")) { mac = !mac; if (banner != null) banner.Forget(); } if (banner != null) banner.Themed(); if (window != null) window.Icons(); if (window != null && window.Light != Theme.Light) { Drop(); if (!prewarm.IsEnabled) prewarm.Start(); } }
     }
 
     // ==================================================================== toasts
@@ -90,34 +90,47 @@ namespace MacShell
         readonly Thread thread; readonly ManualResetEventSlim ready = new ManualResetEventSlim(); Dispatcher d; MacShell.Native.WinEventProc proc; readonly List<IntPtr> hooks = new List<IntPtr>();
         IntPtr host; bool scoped, ended; int avoid, moves, since; DispatcherTimer later;
         internal static int Moved; // for the tests
-        // Our banner is shown instead: the toast waits beyond the right edge of the screens. Every toast has a number, and it is decided
-        // once for each, under the lock, who shows it: the banner (Claim) or Windows, in our corner. So it cannot come twice, and the
-        // clock makes sure that one of them does.
-        public readonly ToastReader Reader = new ToastReader(); readonly object gate = new object(); int number, taken, native; string nativeView; bool seen; int height; DispatcherTimer limit, guard; readonly Action<Toast> show; readonly Action gone, other;
+        // Our banners are shown instead: the toasts wait beyond the right edge of the screens. Every list of toasts has a number, and it is
+        // decided once for each, under the lock, who shows it: the banners (Claim, for each toast) or Windows, in our corner. All are in one
+        // window, so it is one or the other for all of them. So none can come twice, and the clock makes sure that every one does come.
+        public readonly ToastReader Reader = new ToastReader(); readonly object gate = new object(); int number, native; readonly HashSet<string> taken = new HashSet<string>(); List<Toast> up; HashSet<string> special; /* the places of those that need Windows; null: only something went wrong */ string brief; /* then: what was up; with the next change the banners get another chance */ bool seen; int height; DispatcherTimer limit, guard; readonly Action<List<Toast>> show; readonly Action gone, other;
         public int Beside { get { return avoid; } }
-        // Any thread. The banner is ready; false: too late, Windows shows this one, or there is a newer one.
-        public bool Claim(int n) { lock (gate) { if (n != number || native == n) return false; taken = n; return true; } }
-        public void Native(int n) { Post(delegate { if (n == number) Windows_(null); }); }
+        // Any thread. The banner is ready; false: too late, Windows shows this one, or there is a newer list.
+        public bool Claim(Toast t) { lock (gate) { if (t.Number != number || native == number) return false; taken.Add(t.Key); return true; } }
+        public void Native(Toast t) { Post(delegate { if (!seen || up == null || !up.Any(i => i.Key == t.Key)) return; if (native == number && special != null) special.Add(t.View); else if (native == number) special = new HashSet<string> { t.View }; else Windows_(new[] { t.View }); }); }
+        static string Views(List<Toast> l) { return l == null ? null : string.Join(" ", l.Select(t => t.View)); }
         public void Again() { Post(Place); }
-        void Windows_(string view) { lock (gate) native = number; limit.Stop(); if (view != null) nativeView = view; moves = 0; Place(); other(); }
-        void Next() { lock (gate) number++; nativeView = null; limit.Stop(); limit.Start(); }
-        // What the reader has found; t.Hard: only Windows can show it.
-        void Read(Toast t)
+        void Windows_(IEnumerable<string> views) { lock (gate) { native = number; taken.Clear(); } limit.Stop(); special = views == null ? null : new HashSet<string>(views); brief = Views(up); moves = 0; Place(); other(); }
+        void Next() { lock (gate) { number++; taken.Clear(); } up = null; special = null; limit.Stop(); limit.Start(); }
+        // What the reader has found; Hard: only Windows can show it.
+        void Read(List<Toast> l)
         {
-            if (ended || !seen) return; bool mine, theirs; lock (gate) { mine = taken == number; theirs = native == number; }
-            if (theirs) { if (nativeView == null) nativeView = t.View; if (nativeView == t.View) return; }  // the same toast with a changed text stays where it is
-            if (mine || theirs) { Next(); Place(); } if (t.Hard) { Windows_(t.View); return; } t.Number = number; show(t);
+            if (ended || !seen) return; bool mine, theirs; List<string> kept; lock (gate) { theirs = native == number; mine = taken.Count > 0; kept = l.Select(t => t.Key).Where(taken.Contains).ToList(); }
+            var hard = l.Where(t => t.Hard).Select(t => t.View).ToList();
+            if (theirs)
+            {
+                if (special != null) special.UnionWith(hard); else if (hard.Count > 0) special = new HashSet<string>(hard); else if (brief == null) brief = Views(l);
+                if (special == null ? brief == Views(l) : l.Any(t => special.Contains(t.View))) { up = l; return; } // the same toast with a changed text stays where it is
+            }
+            // The banner of one that was up before is still there: only the new ones run against the clock.
+            if (mine || theirs) { Next(); lock (gate) taken.UnionWith(kept); Place(); }
+            up = l; if (hard.Count > 0) { Windows_(hard); return; } foreach (var t in l) t.Number = number; show(l);
+        }
+        void Late()
+        {
+            limit.Stop(); if (up != null) lock (gate) if (up.All(t => taken.Contains(t.Key))) return;
+            Log.Write("notes: no banner in time"); Windows_(null);
         }
 
-        public NotesToasts(Action<Toast> show, Action gone, Action other) { this.show = show; this.gone = gone; this.other = other; Reader.Found = t => Post(delegate { Read(t); }); Reader.Gone = delegate { Post(Place); }; thread = new Thread(Run) { IsBackground = true, Name = "Toasts", Priority = ThreadPriority.AboveNormal }; thread.SetApartmentState(ApartmentState.STA); thread.Start(); ready.Wait(3000); }
+        public NotesToasts(Action<List<Toast>> show, Action gone, Action other) { this.show = show; this.gone = gone; this.other = other; Reader.Found = t => Post(delegate { Read(t); }); Reader.Gone = delegate { Post(Place); }; thread = new Thread(Run) { IsBackground = true, Name = "Toasts", Priority = ThreadPriority.AboveNormal }; thread.SetApartmentState(ApartmentState.STA); thread.Start(); ready.Wait(3000); }
         void Run()
         {
             try
             {
                 d = Dispatcher.CurrentDispatcher; d.UnhandledException += delegate (object s, DispatcherUnhandledExceptionEventArgs e) { NotesSystem.Fail("toasts", e.Exception); e.Handled = true; };
                 proc = OnEvent; later = new DispatcherTimer(DispatcherPriority.Normal, d) { Interval = TimeSpan.FromSeconds(1) }; later.Tick += delegate { later.Stop(); moves = 0; Place(); };
-                limit = new DispatcherTimer(DispatcherPriority.Normal, d) { Interval = TimeSpan.FromMilliseconds(900) }; limit.Tick += delegate { limit.Stop(); lock (gate) if (taken == number) return; Log.Write("notes: no banner in time"); Windows_(null); };
-                guard = new DispatcherTimer(DispatcherPriority.Normal, d) { Interval = TimeSpan.FromMilliseconds(500) }; guard.Tick += delegate { if (Reader.Busy > 1500 && native != number) { Log.Write("notes: the reader hangs"); Next(); Windows_(null); } };
+                limit = new DispatcherTimer(DispatcherPriority.Normal, d) { Interval = TimeSpan.FromMilliseconds(900) }; limit.Tick += delegate { Late(); };
+                guard = new DispatcherTimer(DispatcherPriority.Normal, d) { Interval = TimeSpan.FromMilliseconds(500) }; guard.Tick += delegate { if (Reader.Stuck && native != number) { Log.Write("notes: the reader hangs"); Next(); Windows_(null); } };
                 ready.Set(); Look(); Dispatcher.Run();
             }
             catch (Exception e) { NotesSystem.Fail("toasts", e); }
@@ -149,7 +162,7 @@ namespace MacShell
             if (scoped ? MacShell.Native.IsWindow(host) : MacShell.Native.Class(h) != (TestClass ?? Class)) return;
             Look();
         }
-        void End() { seen = false; height = 0; limit.Stop(); guard.Stop(); Reader.Look(host); gone(); }
+        void End() { seen = false; up = null; height = 0; limit.Stop(); guard.Stop(); Reader.Look(host); gone(); }
         void Place()
         {
             RECT r; if (ended || host == IntPtr.Zero || !MacShell.Native.GetWindowRect(host, out r)) return;

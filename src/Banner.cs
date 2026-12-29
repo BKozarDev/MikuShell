@@ -1,7 +1,8 @@
 // A toast of Windows drawn as a banner of macOS. The toast itself stays alive, off the screen, and does the work: a click on the
 // banner or on one of its buttons is passed on to it, so the program opens exactly what it wants to open. ToastReader reads and
 // presses it through UI Automation, the interface for screen readers. What a banner cannot show (a reply field, a progress bar, a
-// call, an alarm) comes up as the toast of Windows in the same corner.
+// call, an alarm) comes up as the toast of Windows in the same corner. Windows can have several toasts up at once: a reminder that
+// waits for an answer stays, and every message comes above it. Each of them has a card of its own, BannerStack keeps them.
 // The text is private: it stays in the memory of this process, never in the log.
 using System;
 using System.Collections.Concurrent;
@@ -20,16 +21,17 @@ using System.Windows.Threading;
 
 namespace MacShell
 {
-    class Toast { public ImageSource Picture; public Action Click; /* both only for a card of our own, see BannerWindow.Own */ public int Number; public bool Hard; public string Key, View; public string Sender = "", Title = "", Body = ""; public List<string> Buttons = new List<string>(); public bool Reply; }
+    class Toast { public ImageSource Picture; public Action Click; /* both only for a card of our own, see BannerWindow.Own */ public int Number; public bool Hard, Lasting; /* it stays until it is answered */ public string Key, View; /* View: its place in the window of Windows, Key: with the text */ public string Sender = "", Title = "", Body = ""; public List<string> Buttons = new List<string>(); public bool Reply; }
 
     // On its own thread: the program that shows toasts can be slow to answer.
     class ToastReader
     {
-        public Action<Toast> Found; public Action Gone;             // called on the reader's thread
-        int since; volatile bool busy; public int Busy { get { return busy ? unchecked(Environment.TickCount - since) : 0; } } // how long Windows has not answered
+        public Action<List<Toast>> Found; public Action Gone;       // called on the reader's thread; Found: all that are up now, whenever something has changed
+        class Held { public Toast Toast; public AutomationElement View, Dismiss; public List<AutomationElement> Verbs = new List<AutomationElement>(); }
+        int since; volatile bool busy, pressing; public bool Stuck { get { return busy && unchecked(Environment.TickCount - since) > (pressing ? 4000 : 1500); } } // Windows does not answer; a press may take UI Automation two seconds, although it has long worked
         internal static double LastMs; internal static string LastWhy; // for the tests
         readonly AutoResetEvent wake = new AutoResetEvent(false); readonly ConcurrentQueue<Action> jobs = new ConcurrentQueue<Action>(); readonly CacheRequest what; readonly Thread thread; volatile bool ended; long host;
-        bool watching, given, again; string key, odd_; int tries; AutomationElement view, dismiss; List<AutomationElement> verbs = new List<AutomationElement>(); // again: what is seen now may be only the change from one toast to the next; odd_: why Windows has to show it, without any text of it
+        bool watching, given, again; string key, odd_; int tries; List<Held> held = new List<Held>(); // again: one of them is still being built; odd_: why Windows has to show it, without any text of it
 
         public ToastReader()
         {
@@ -44,7 +46,7 @@ namespace MacShell
         {
             jobs.Enqueue(delegate
             {
-                bool ok = false; try { var e = key != wanted || view.Current.Name != view.Cached.Name ? null : index == -1 ? view : index == -2 ? dismiss : index < verbs.Count ? verbs[index] : null; if (e != null) { if (index != -2 && e.Cached.ProcessId > 0) DockNative.AllowSetForegroundWindow(e.Cached.ProcessId); ((InvokePattern)e.GetCurrentPattern(InvokePattern.Pattern)).Invoke(); ok = true; } }
+                bool ok = false; try { var x = held.FirstOrDefault(i => i.Toast.Key == wanted); var e = x == null || x.View.Current.Name != x.View.Cached.Name ? null : index == -1 ? x.View : index == -2 ? x.Dismiss : index < x.Verbs.Count ? x.Verbs[index] : null; if (e != null) { if (index != -2 && e.Cached.ProcessId > 0) DockNative.AllowSetForegroundWindow(e.Cached.ProcessId); ((InvokePattern)e.GetCurrentPattern(InvokePattern.Pattern)).Invoke(); ok = true; } }
                 catch (Exception e) { NotesSystem.Fail("press", e); } done(ok);
             }); wake.Set();
         }
@@ -52,13 +54,14 @@ namespace MacShell
         {
             while (!ended)
             {
-                wake.WaitOne(!watching ? Timeout.Infinite : !given || again ? 40 : hard ? 1000 : 400); if (ended) return; since = Environment.TickCount; busy = true; Action job; while (jobs.TryDequeue(out job)) job();
-                try { Step(new IntPtr(Interlocked.Read(ref host))); } catch (Exception e) { if (watching && ++tries == 7) { NotesSystem.Fail("banner", e); Give(new Toast { Hard = true, Key = "", View = "" }, "error"); } } // a toast that is just closing also ends here
+                wake.WaitOne(!watching ? Timeout.Infinite : !given || again ? 40 : hard ? 1000 : 400); if (ended) return; since = Environment.TickCount; busy = true; Action job; pressing = true; while (jobs.TryDequeue(out job)) job(); since = Environment.TickCount; pressing = false;
+                try { Step(new IntPtr(Interlocked.Read(ref host))); } catch (Exception e) { if (watching && ++tries == 7) { NotesSystem.Fail("banner", e); Unread("error"); } } // a toast that is just closing also ends here
                 busy = false;
             }
         }
         bool hard;
-        void Give(Toast t, string why) { given = true; again = false; hard = t.Hard; key = t.Key; LastWhy = why; if (hard) Log.Write("notes: Windows shows this one: " + why); if (Found != null) Found(t); }
+        void Give(List<Held> l, string all, string why) { bool was = hard; given = true; again = false; held = l; hard = l.Any(i => i.Toast.Hard); key = all; if (hard && (!was || why != LastWhy)) Log.Write("notes: Windows shows this one: " + why); LastWhy = why; if (Found != null) Found(l.Select(i => i.Toast).ToList()); }
+        void Unread(string why) { Give(new List<Held> { new Held { Toast = new Toast { Hard = true, Key = "", View = "" } } }, "", why); }
         internal static bool Visible(IntPtr h) { RECT r; int c; return h != IntPtr.Zero && Native.IsWindowVisible(h) && Native.GetWindowRect(h, out r) && r.Height > 2 && r.Width > 2 && (DwmGetWindowAttribute(h, 14, out c, 4) != 0 || c == 0); }
         [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr h, int a, out int v, int size);
         // Windows can append the stack slot to a priority reminder's automation ID.
@@ -74,27 +77,24 @@ namespace MacShell
         }
         void Step(IntPtr h)
         {
-            if (!Visible(h)) { if (watching) { watching = given = false; key = null; view = dismiss = null; verbs.Clear(); if (Gone != null) Gone(); } return; }
-            if (!watching) { watching = true; given = again = false; tries = 0; }
+            if (!Visible(h)) { if (watching) { watching = given = hard = false; key = null; held = new List<Held>(); if (Gone != null) Gone(); } return; }
+            if (!watching) { watching = true; given = again = hard = false; tries = 0; }
             var w = Stopwatch.StartNew(); AutomationElement root; using (what.Activate()) root = AutomationElement.FromHandle(h);
-            var views = new List<AutomationElement>(); Views(root, views, 0); if (views.Count == 0) { if (!given && ++tries == 9) Give(new Toast { Hard = true, Key = "", View = "" }, "nothing found"); return; } // it is still being built
-            string ids = string.Join(" ", views.Select(i => string.Join(".", i.GetRuntimeId()))), id = ids + string.Join("\n", views.Select(i => i.Cached.Name)); if (given && id == key) { tries = 0; again = false; return; }
-            if (views.Count > 1 && ++tries <= 8) { again = true; return; } // one goes, the next comes
-            var t = new Toast { Key = id, View = ids };
-            var v = new List<AutomationElement>(); AutomationElement x = null;
-            var kind = views[0].Cached.AutomationId;
-            bool odd = views.Count != 1 || !SupportsView(kind);
-            odd_ = views.Count != 1 ? views.Count + " at once" : odd ? "unknown view" : null;
-            typing = Native.GetForegroundWindow() == h;
-            if (!odd) Take(views[0], t, v, ref x, ref odd);
-            // A reminder can stay up indefinitely. Never strand its dismissal off screen.
-            if (!odd && kind != "NormalToastView" && x == null)
+            var views = new List<AutomationElement>(); Views(root, views, 0); if (views.Count == 0) { if (!given && ++tries == 9) Unread("nothing found"); return; } // it is still being built
+            typing = Native.GetForegroundWindow() == h; var l = new List<Held>(); string why = null; bool unready = false;
+            foreach (var view in views) { string id = string.Join(".", view.GetRuntimeId()); l.Add(new Held { View = view, Toast = new Toast { View = id, Key = id + "\n" + view.Cached.Name, Lasting = view.Cached.AutomationId != "NormalToastView" } }); }
+            string all = string.Join("\n\n", l.Select(i => i.Toast.Key)); if (given && all == key) { tries = 0; again = false; return; }
+            foreach (var i in l)
             {
-                if (++tries <= 8) { again = true; return; }
-                odd = true; odd_ = "missing dismissal";
+                var t = i.Toast; bool odd = !SupportsView(i.View.Cached.AutomationId); odd_ = odd ? "unknown view" : null;
+                if (!odd) Take(i.View, t, i.Verbs, ref i.Dismiss, ref odd);
+                bool empty = t.Title.Length == 0 && t.Body.Length == 0; if (!odd && empty) { unready = true; odd_ = "no text"; }
+                // A reminder can stay up indefinitely. Never strand its dismissal off screen.
+                if (!odd && t.Lasting && i.Dismiss == null) { unready = odd = true; odd_ = "missing dismissal"; }
+                t.Hard = odd || empty || t.Buttons.Count + (t.Reply ? 1 : 0) > 3; if (t.Hard && why == null) why = "special, " + (odd_ ?? (odd ? "a control" : t.Buttons.Count + " buttons, reply " + t.Reply));
             }
-            if (!odd && t.Title.Length == 0 && t.Body.Length == 0 && ++tries <= 8) return;
-            view = views[0]; verbs = v; dismiss = x; tries = 0; LastMs = w.Elapsed.TotalMilliseconds; t.Hard = odd || (t.Title.Length == 0 && t.Body.Length == 0) || t.Buttons.Count + (t.Reply ? 1 : 0) > 3; Give(t, t.Hard ? "special, " + (odd_ ?? (odd ? "a control" : t.Buttons.Count + " buttons, reply " + t.Reply)) : "banner");
+            if (unready && ++tries <= 8) { again = true; return; }
+            tries = 0; LastMs = w.Elapsed.TotalMilliseconds; Give(l, all, why ?? "banner");
         }
         static void Views(AutomationElement e, List<AutomationElement> l, int depth) { foreach (AutomationElement c in e.CachedChildren) if (c.Cached.ClassName == "FlexibleToastView") l.Add(c); else if (depth < 4) Views(c, l, depth + 1); }
         bool typing; // the user is in the toast of Windows itself
@@ -120,17 +120,47 @@ namespace MacShell
     // pass unseen; Windows still files them in the notification centre. The row ends with a pause, or after three minutes. UI thread.
     static class BannerRow
     {
-        const int Pause = 5000, Longest = 180000; static int count, last, since, view; /* only a number made of the text */ static bool quiet, there; // there: a toast of Windows is still up, seen or not; the next one often takes its place without a gap
+        const int Pause = 5000, Longest = 180000; static int count, last, since, view; /* only a number made of the text */ static bool quiet, there; // there: a passing toast of Windows is still up, seen or not; the next one often takes its place without a gap. A reminder that stays for hours makes no row
         public static bool Many { get { return count > 1; } }
         public static bool Quiet { get { return quiet; } }
         // A card is about to come, what: its text as Windows has it; the same one can be asked for twice. False: it is hidden.
-        public static bool Next(string what, bool showing)
+        public static bool Next(string what, bool showing, bool lasting = false)
         {
             int now = Environment.TickCount, hash = what.GetHashCode(); bool same = what != "" && hash == view; if (count == 0 || (!there && !showing && unchecked(now - last) > Pause) || (quiet && unchecked(now - since) > Longest)) { if (!same || quiet) { count = 0; quiet = false; } }
-            if (!same || count == 0) count++; view = hash; last = now; if (what != "") there = true; return !quiet;
+            if (!same || count == 0) count++; view = hash; last = now; if (what != "" && !lasting) there = true; return !quiet;
         }
-        public static void Gone() { there = false; last = Environment.TickCount; } // that of Windows
+        public static void Gone() { if (!there) return; there = false; last = Environment.TickCount; } // that of Windows
         public static void Hide() { quiet = true; since = last = Environment.TickCount; }
+    }
+
+    // The cards of the toasts that Windows has up, one for each. UI thread.
+    class BannerStack : IDisposable
+    {
+        readonly NotesToasts toasts; readonly List<BannerWindow> cards = new List<BannerWindow>(); List<Toast> now = new List<Toast>();
+        readonly HashSet<string> closed = new HashSet<string>(), held = new HashSet<string>(); // put away by the user, but Windows still has them; held: only for half a minute, a reminder must not vanish for good
+        readonly DispatcherTimer hold = new DispatcherTimer { Interval = TimeSpan.FromSeconds(30) };
+        public BannerStack(NotesToasts toasts) { this.toasts = toasts; hold.Tick += delegate { Return(); }; }
+        public void Show(List<Toast> l)
+        {
+            now = l; var keys = l.Select(t => t.Key).ToList(); closed.IntersectWith(keys); held.IntersectWith(keys); if (l.All(t => t.Lasting)) BannerRow.Gone();
+            foreach (var c in cards) if (c.IsOpen && !l.Any(t => t.View == c.View)) c.Gone();
+            foreach (var t in l.OrderByDescending(t => t.Lasting)) if (closed.Contains(t.Key)) toasts.Claim(t); else Card(t, false);
+        }
+        void Card(Toast t, bool anyway)
+        {
+            var c = cards.FirstOrDefault(i => i.IsOpen && i.View == t.View); if (c != null && !anyway && c.Renew(t)) return;
+            if (c != null && c.Light != Theme.Light) { c.Out(); c = null; }
+            if (c == null) { Themed(); c = cards.FirstOrDefault(i => i.Idle); } if (c == null) cards.Add(c = new BannerWindow(toasts, this)); c.Show(t, anyway);
+        }
+        public void Closed(Toast t) { if (t.Lasting) Hold(t); else closed.Add(t.Key); }
+        public void Hold(Toast t) { closed.Add(t.Key); held.Add(t.Key); if (!hold.IsEnabled) hold.Start(); }
+        void Return() { hold.Stop(); var l = now.Where(t => held.Contains(t.Key)).ToList(); held.Clear(); foreach (var t in l) { closed.Remove(t.Key); try { Card(t, true); } catch (Exception e) { NotesSystem.Fail("banner again", e); toasts.Native(t); } } }
+        public void Gone() { now = new List<Toast>(); closed.Clear(); held.Clear(); hold.Stop(); BannerRow.Gone(); foreach (var c in cards) c.Gone(); }
+        public void Out() { closed.Clear(); held.Clear(); hold.Stop(); foreach (var c in cards) c.Out(); } // Windows shows them all
+        public void Place() { foreach (var c in cards) if (c.IsOpen) c.Place(); }
+        public void Forget() { foreach (var c in cards) c.Forget(); }
+        public void Themed() { foreach (var c in cards.Where(i => i.Idle && i.Light != Theme.Light).ToList()) { cards.Remove(c); c.Dispose(); } }
+        public void Dispose() { hold.Stop(); foreach (var c in cards) try { c.Dispose(); } catch (Exception e) { NotesSystem.Fail("banner stop", e); } cards.Clear(); }
     }
 
     // SpotPlate (blur, clicks go through) and above it a WPF window, as in the notification centre. Never takes the focus.
@@ -142,15 +172,16 @@ namespace MacShell
         readonly DockWorker worker = new DockWorker(); readonly Dispatcher ui = Dispatcher.CurrentDispatcher; readonly DispatcherTimer leave; readonly Dictionary<string, KeyValuePair<string, ImageSource>> icons = new Dictionary<string, KeyValuePair<string, ImageSource>>(); // by the name of the sender: its program and picture
         Toast now; string app; Border place; FrameworkElement cross; bool gone, open, hidden, disposed; double shift = Travel, from, to, high; int frames, avoid; readonly Stopwatch run = new Stopwatch(); MonitorInfo mon;
         internal static double LastOpen; readonly Stopwatch opening = new Stopwatch(); // for the tests
-        internal IntPtr Handle { get { return hwnd; } } internal bool IsOpen { get { return open; } }
+        internal IntPtr Handle { get { return hwnd; } } internal bool IsOpen { get { return open; } } internal bool Idle { get { return !open && now == null; } } internal string View { get { return now == null ? null : now.View; } }
 
-        // A card of our own, not a toast of Windows (toasts: null): Telegram.cs shows one for a new message. It stands below that of Windows.
-        bool Own { get { return toasts == null; } } static BannerWindow upper, lower; double down; const int StayMs = 5000;
-        bool Claim(int n) { return Own || toasts.Claim(n); }
+        // A card of our own, not a toast of Windows (toasts: null): Telegram.cs shows one for a new message; only one of them at a time, lower.
+        // all: every card there is, they share the corner. down: how far below the first place this one stands.
+        bool Own { get { return toasts == null; } } static BannerWindow lower; static readonly List<BannerWindow> all = new List<BannerWindow>(); readonly BannerStack stack; double down; const int StayMs = 5000;
+        bool Claim(Toast t) { return Own || toasts.Claim(t); }
         internal static bool CardVisible { get { return lower != null && lower.open; } }
-        public BannerWindow(NotesToasts toasts)
+        public BannerWindow(NotesToasts toasts, BannerStack stack = null)
         {
-            this.toasts = toasts; if (!Own) { reader = toasts.Reader; upper = this; } plate = new SpotPlate(); glass = DockGlass.Create(plate.Handle);
+            this.toasts = toasts; this.stack = stack; if (!Own) reader = toasts.Reader; plate = new SpotPlate(); glass = DockGlass.Create(plate.Handle);
             panel = new Border { Width = Wide, CornerRadius = new CornerRadius(Radius), Background = glass != null ? Theme.Glass : Theme.Solid, BorderBrush = Theme.Rim, BorderThickness = new Thickness(1), VerticalAlignment = VerticalAlignment.Top };
             shadow = new SpotShadow(Radius) { VerticalAlignment = VerticalAlignment.Top, HorizontalAlignment = HorizontalAlignment.Left };
             root = new Grid { Margin = new Thickness(Pad, Gap, Gap, Low), HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top, RenderTransform = slide }; root.Children.Add(shadow); root.Children.Add(panel);
@@ -158,8 +189,8 @@ namespace MacShell
             AutomationProperties.SetName(b, "Убрать"); b.Click += delegate
             {
                 var t = now;
-                if (!Own && !gone && t != null) reader.Press(-2, t.Key, ok => { if (!ok) toasts.Native(t.Number); });
-                Out();
+                if (!Own && !gone && t != null) reader.Press(-2, t.Key, ok => { if (!ok) toasts.Native(t); });
+                Away();
             };
             cross = b; root.Children.Add(b);
             root.MouseEnter += delegate { cross.Opacity = 1; leave.Stop(); }; root.MouseLeave += delegate { cross.Opacity = 0; if (gone) Wait(700); };
@@ -168,39 +199,49 @@ namespace MacShell
             TextOptions.SetTextRenderingMode(win, TextRenderingMode.Grayscale); hwnd = new WindowInteropHelper(win).EnsureHandle(); Native.MakeOverlay(hwnd, false);
             int on = 1; foreach (var h in new[] { hwnd, plate.Handle }) { Native.DwmSetWindowAttribute(h, 3, ref on, 4); Native.DwmSetWindowAttribute(h, 12, ref on, 4); } // no transitions; stays during "peek at desktop"
             HwndSource.FromHwnd(hwnd).CompositionTarget.RenderMode = RenderMode.SoftwareOnly;
-            HwndSource.FromHwnd(hwnd).AddHook(delegate (IntPtr h, int msg, IntPtr w, IntPtr l, ref bool handled) { if (msg == 0x21) { handled = true; return new IntPtr(3); } if (msg == 0x10 && !disposed) { handled = true; Out(); } return IntPtr.Zero; }); // WM_MOUSEACTIVATE: MA_NOACTIVATE; WM_CLOSE
+            HwndSource.FromHwnd(hwnd).AddHook(delegate (IntPtr h, int msg, IntPtr w, IntPtr l, ref bool handled) { if (msg == 0x21) { handled = true; return new IntPtr(3); } if (msg == 0x10 && !disposed) { handled = true; Away(); } return IntPtr.Zero; }); // WM_MOUSEACTIVATE: MA_NOACTIVATE; WM_CLOSE
             leave = new DispatcherTimer(); leave.Tick += delegate { leave.Stop(); if (gone && !root.IsMouseOver) Out(); };
-            late = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(150) }; late.Tick += delegate { late.Stop(); Reveal(); }; // when no picture is asked for
+            late = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(150) }; late.Tick += delegate { late.Stop(); Reveal(); }; all.Add(this); // when no picture is asked for
         }
         readonly DispatcherTimer late; int shownAt; StackPanel actions;
 
-        public void Show(Toast t)
+        // anyway: also when the row it came in was hidden.
+        public void Show(Toast t, bool anyway = false)
         {
-            opening.Restart(); if (MonitorInfo.All().All(i => !i.Primary)) { if (!Own) toasts.Native(t.Number); return; }
-            if (!BannerRow.Next(t.Key, open && !gone)) { Claim(t.Number); if (!Own) Hold(t.Number); return; } // it stays out of sight until Windows puts it away
+            opening.Restart(); if (MonitorInfo.All().All(i => !i.Primary)) { if (!Own) toasts.Native(t); return; }
+            if (!anyway && !BannerRow.Next(t.Key, open && !gone, t.Lasting)) { Claim(t); if (!Own) stack.Hold(t); return; } // it stays out of sight until Windows puts it away
             if (Own && lower != this)
             {
                 // A time-sensitive Telegram notification can supersede a release reminder.
                 if (lower != null && lower.open) lower.Out();
                 lower = this;
             }
-            if (open && !hidden && !Claim(t.Number)) return; now = t; gone = false; leave.Stop(); app = null; panel.Child = Content(t); shownAt = Environment.TickCount; Place(); if (!Own) { Icon(t); if (lower != null && lower.open) lower.Place(); } else { Put(t.Picture); if (!hidden) Linger(); }
+            if (open && !hidden && !Claim(t)) return; now = t; gone = false; leave.Stop(); app = null; panel.Child = Content(t); shownAt = Environment.TickCount; Place(); if (!Own) Icon(t); else { Put(t.Picture); if (!hidden) Linger(); }
         }
-        // A reminder that waits for an answer must not vanish for good: what is still up half a minute after "Скрыть все" comes back.
-        DispatcherTimer hold; int held;
-        void Hold(int n) { held = n; if (hold == null) { hold = new DispatcherTimer { Interval = TimeSpan.FromSeconds(30) }; hold.Tick += delegate { hold.Stop(); if (!disposed && !open) toasts.Native(held); }; } hold.Stop(); hold.Start(); }
+        // The same toast in a new list: only another one beside it has come or gone. False: it is not the same.
+        public bool Renew(Toast t) { if (!open || gone || now == null || now.Key != t.Key) return false; now.Number = t.Number; if (!hidden) Claim(now); return true; }
+        // Put away by the user.
+        void Away() { if (!Own && !gone && now != null) stack.Closed(now); Out(); }
         void Linger() { gone = true; if (!root.IsMouseOver) Wait(StayMs); }
-        // Also when the notification centre opens beside it, or the monitors change.
-        public void Place()
+        // The first free place from the top for a card of this height, among cards at (down, high). No room: over the others, at the bottom.
+        internal static double Free(IEnumerable<KeyValuePair<double, double>> others, double high, double room)
         {
-            var m = MonitorInfo.All().FirstOrDefault(i => i.Primary); if (m == null) return; bool again = open; mon = m; avoid = Own ? NotesModule.Beside : toasts.Beside; double k = m.Scale; if (!Own || !open) down = 0; if (Own && upper != null && upper.open) down = upper.high + Gap;
+            double at = 0; foreach (var o in others.OrderBy(i => i.Key)) if (at + high + Gap <= o.Key) break; else at = Math.Max(at, o.Key + o.Value + Gap);
+            return Math.Max(0, Math.Min(at, room - high));
+        }
+        // Also when the notification centre opens beside it, or the monitors change. A card stays where it is while others come and go; pushed: one above it has grown.
+        public void Place(bool pushed = false)
+        {
+            var m = MonitorInfo.All().FirstOrDefault(i => i.Primary); if (m == null) return; bool again = open; mon = m; avoid = Own ? NotesModule.Beside : toasts.Beside; double k = m.Scale; var others = all.Where(c => c != this && c.open).ToList();
             root.Margin = new Thickness(Pad, Gap, avoid > 0 ? 0 : Gap, Low); panel.Measure(new Size(Wide, 600)); high = Math.Ceiling(panel.DesiredSize.Height); panel.Height = double.NaN; shadow.Fit(Wide, high);
-            if (Own && upper != null && upper.open) lift = upper.lift; else if (!again) lift = Lift(m, high);
+            if (!again) lift = others.Count > 0 ? others[0].lift : Lift(m, high);
+            if (!again || pushed) down = Free(others.Select(c => new KeyValuePair<double, double>(c.down, c.high)), high, (m.Inner.Bottom - m.Inner.Top - lift) / k - 2 * Gap);
             int right = m.Inner.Right - (avoid > 0 ? avoid : 0), w = (int)Math.Round((Wide + Pad + (avoid > 0 ? 0 : Gap)) * k), h = (int)Math.Round((high + Gap + Low) * k), x = right - (int)Math.Round((Wide + (avoid > 0 ? 0 : Gap)) * k), top = m.Inner.Top + lift + (int)Math.Round(down * k), y = top + (int)Math.Round(Gap * k); open = true;
             if (!again) { hidden = true; frames = 0; run.Reset(); MissionStage.Cloak(hwnd, true); MissionStage.Cloak(plate.Handle, true); }
             Native.SetWindowPos(hwnd, Native.HWND_TOPMOST, right - w, top, w, h, Native.SWP_NOACTIVATE); double unit = k / HwndSource.FromHwnd(hwnd).CompositionTarget.TransformToDevice.M11; zoom.ScaleX = zoom.ScaleY = unit; // WPF may already count in the pixels of that monitor
             Native.SetWindowPos(plate.Handle, IntPtr.Zero, x, y, right - x, (int)Math.Round(high * k), Native.SWP_NOACTIVATE | Native.SWP_NOZORDER); Shift(again ? shift : Travel); win.Show(); win.UpdateLayout();
             Native.SetWindowPos(hwnd, Native.HWND_TOPMOST, 0, 0, 0, 0, Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE); Native.SetWindowPos(plate.Handle, hwnd, 0, 0, 0, 0, Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE | Native.SWP_SHOWWINDOW);
+            if (!pushed) foreach (var c in others.OrderBy(c => c.down)) if (c.down >= down && c.down < down + high + Gap) c.Place(true);
             if (again && !hidden) Go(0); else { CompositionTarget.Rendering -= Frame; CompositionTarget.Rendering += Frame; late.Stop(); late.Start(); }
         }
         // The buttons of the window underneath (minimise, maximise, close) stay free: the card comes below them. In pixels, 0 when none is in the way.
@@ -223,7 +264,7 @@ namespace MacShell
         // The toast of Windows has gone, and its buttons with it. Under the mouse the banner waits, and it stays long enough to be read.
         public void Gone()
         {
-            BannerRow.Gone(); if (!open || gone) return; gone = true; if (actions != null) actions.IsEnabled = false; int left = 3000 - unchecked(Environment.TickCount - shownAt); if (left > 0) Wait(left); else if (!root.IsMouseOver) Out();
+            if (!open || gone) return; gone = true; if (actions != null) actions.IsEnabled = false; int left = 3000 - unchecked(Environment.TickCount - shownAt); if (left > 0) Wait(left); else if (!root.IsMouseOver) Out();
         }
         void Wait(int ms) { leave.Stop(); leave.Interval = TimeSpan.FromMilliseconds(ms); leave.Start(); }
         public void Out() { if (!open) return; open = false; leave.Stop(); late.Stop(); if (hidden) { CompositionTarget.Rendering -= Frame; Vanish(); } else Go(Travel); }
@@ -235,13 +276,13 @@ namespace MacShell
         }
         void Reveal()
         {
-            if (!open || !hidden || now == null) return; late.Stop(); if (!Claim(now.Number)) { Out(); return; } // Windows shows it already
+            if (!open || !hidden || now == null) return; late.Stop(); if (!Claim(now)) { Out(); return; } // Windows shows it already
             hidden = false; shownAt = Environment.TickCount; MissionStage.Cloak(plate.Handle, false); MissionStage.Cloak(hwnd, false); LastOpen = opening.Elapsed.TotalMilliseconds; Go(0); if (Own) Linger();
         }
         void Go(double target) { from = shift; to = target; run.Restart(); CompositionTarget.Rendering -= Frame; CompositionTarget.Rendering += Frame; }
         void Shift(double x) { shift = x; slide.X = x; double k = mon.Scale; if (glass != null) glass.Shape(x * k, (x + Wide) * k, Math.Round(high * k), Radius * k); }
         void Vanish() { win.Hide(); Native.ShowWindow(plate.Handle, Native.SW_HIDE); panel.Child = null; now = null; place = null; actions = null; shift = Travel; cross.Opacity = 0; } // the text goes with it
-        public void Dispose() { if (disposed) return; disposed = true; if (upper == this) upper = null; if (lower == this) lower = null; leave.Stop(); if (hold != null) hold.Stop(); late.Stop(); open = false; CompositionTarget.Rendering -= Frame; worker.Stop(); panel.Child = null; now = null; if (glass != null) glass.Dispose(); plate.DestroyHandle(); win.Close(); }
+        public void Dispose() { if (disposed) return; disposed = true; all.Remove(this); if (lower == this) lower = null; leave.Stop(); late.Stop(); open = false; CompositionTarget.Rendering -= Frame; worker.Stop(); panel.Child = null; now = null; if (glass != null) glass.Dispose(); plate.DestroyHandle(); win.Close(); }
 
         FrameworkElement Content(Toast t)
         {
@@ -250,7 +291,7 @@ namespace MacShell
             if (t.Body.Length > 0) { var b = MenuBarModule.Label(t.Body, 12.5); b.TextWrapping = TextWrapping.Wrap; b.LineHeight = 16; b.MaxHeight = 64; b.ClipToBounds = true; b.Margin = new Thickness(0, 2, 0, 0); b.HorizontalAlignment = HorizontalAlignment.Left; text.Children.Add(b); }
             place = new Border { Width = 38, Height = 38, Margin = new Thickness(0, 0, 11, 0), VerticalAlignment = VerticalAlignment.Center }; DockPanel.SetDock(place, Dock.Left);
             var card = new MenuBarModule.FlatButton(new DockPanel { Children = { place, text } }, new Thickness(13, 12, 14, 12), Radius) { HoverBrush = Brushes.Transparent, MinHeight = 64, HorizontalContentAlignment = HorizontalAlignment.Stretch }; AutomationProperties.SetName(card, t.Sender + ": " + first); card.Click += delegate { Open(-1); };
-            actions = null; var all = new StackPanel { Children = { card } }; var names = new List<KeyValuePair<string, Action>>(); if (t.Reply) names.Add(new KeyValuePair<string, Action>("Ответить…", delegate { if (gone || Early) return; toasts.Native(t.Number); Out(); }));
+            actions = null; var all = new StackPanel { Children = { card } }; var names = new List<KeyValuePair<string, Action>>(); if (t.Reply) names.Add(new KeyValuePair<string, Action>("Ответить…", delegate { if (gone || Early) return; toasts.Native(t); Out(); }));
             for (int i = 0; i < t.Buttons.Count && names.Count < 3; i++) { int n = i; names.Add(new KeyValuePair<string, Action>(t.Buttons[i], delegate { Open(n); })); }
             if (names.Count > 0)
             {
@@ -265,12 +306,12 @@ namespace MacShell
             }
             return all;
         }
-        static void HideAll() { BannerRow.Hide(); if (upper != null && upper.open && !upper.gone && upper.now != null) upper.Hold(upper.now.Number); foreach (var w in new[] { upper, lower }) if (w != null) w.Out(); }
+        static void HideAll() { BannerRow.Hide(); foreach (var w in all.Where(i => i.open).ToList()) { if (!w.Own && !w.gone && w.now != null) { w.Claim(w.now); w.stack.Hold(w.now); } w.Out(); } }
         // Inside the click: it gives us the right to let another program come to the front, and that is passed on.
         void Open(int index)
         {
             var t = now; if (t == null || !open || Early) return; if (Own) { Out(); if (t.Click != null) t.Click(); return; } string a = app; Action other = delegate { if (a != null) NotesModule.Source.Open(a); };
-            if (gone) other(); else reader.Press(index, t.Key, ok => { if (ok) return; if (index == -1) ui.BeginInvoke(other); else toasts.Native(t.Number); }); Out();
+            if (gone) other(); else reader.Press(index, t.Key, ok => { if (ok) return; if (index == -1 && a != null) ui.BeginInvoke(other); else toasts.Native(t); }); Away();
         }
         // A new one has just taken the place of another under the mouse: this click was meant for the old one.
         bool Early { get { return unchecked(Environment.TickCount - shownAt) < 350; } }

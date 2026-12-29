@@ -66,7 +66,7 @@
 | AppMark.cs | AppMark | один значок из ресурсов EXE для Dock, верхней полосы, настроек и обновлений |
 | ControlCentre.cs | ControlCentre, CcSystem | пункт управления, выбор беспроводного дисплея и режима экранов, быстрые действия Windows |
 | Notes.cs | NotesModule | прячет всплывающие уведомления Windows за край экрана, центр уведомлений |
-| Banner.cs | ToastReader, BannerWindow | читает уведомление Windows через UI Automation и рисует баннер |
+| Banner.cs | ToastReader, BannerStack, BannerWindow | читает уведомления Windows через UI Automation и рисует карточку для каждого; напоминание и сообщения рядом с ним видны вместе |
 | Start.cs | StartModule, WinKey, StartPins | сочетания клавиш и закреплённые программы в `start.txt` |
 | Launcher.cs, LauncherList.cs, LauncherBrowse.cs | StartWindow | Оба режима Пуска, раскрытые закрепления и общий слой прокрутки. В программном режиме заголовки отображаются в WPF, в режиме GPU те же рисунки находятся рядом со строками приложений на одном слое композиции. |
 | Veil.cs | Veil | слой между игрой и Dock для видимого курсора без смены фокуса |

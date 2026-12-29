@@ -43,6 +43,9 @@ namespace MacShell
                 if (args.Contains("update-live") || args.Contains("update-download")) { UpdateLive(args.Contains("update-download")); Console.WriteLine("PASS"); return 0; }
                 if (args.Contains("update-package")) { UpdatePackage(args[1]); Console.WriteLine("PASS"); return 0; }
                 if (args.Contains("feedback")) { FeedbackChecks(); Console.WriteLine("PASS"); return 0; }
+                if (args.Contains("toasts")) { ToastChecks(); Console.WriteLine("PASS"); return 0; }
+                if (args.Contains("toasts-there")) { ToastRun(); return 0; }
+                if (args.Contains("toasts-host")) { ToastHost(); return 0; }
                 if (args.Contains("widget-options")) { WidgetOptions(); Console.WriteLine("PASS"); return 0; }
                 if (args.Contains("players")) { YandexChecks(); Console.WriteLine("PASS"); return 0; }
                 if (args.Contains("shelves")) { ShelfChecks(); Console.WriteLine("PASS"); return 0; }
