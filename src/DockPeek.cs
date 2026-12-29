@@ -26,6 +26,7 @@ namespace MacShell
         {
             int now = Environment.TickCount;
             if (stopped || !visible || !Features.Active("peek")) { CloseTiles(); tilesTimer.Stop(); return; }
+            if (Carrying) return; // DockExtras.cs opens and closes them now
             if (!over && !Tiled) { restOn = tilesOff = null; tilesTimer.Stop(); return; }
             if (dragging || sizing || menu != null || notice != null || dropOn != null || pressed != null) { if (pressed == null || dragging) CloseTiles(); restOn = null; return; }
             POINT p; Native.GetCursorPos(out p); bool inside = Tiled && tiles.Holds(p); if (Tiled) tiles.Look(inside ? p : new POINT { X = int.MinValue });
@@ -103,8 +104,13 @@ namespace MacShell
         readonly WindowPeek peek = new WindowPeek(); internal WindowPeek Peek { get { return peek; } }
         public void Look(POINT p)
         {
+            peek.Look(At(p));
+        }
+        // The window whose picture is at this point, or zero.
+        public IntPtr At(POINT p)
+        {
             double k = mon.Scale, x = (p.X - (double)at.Left) / k - 1, y = (p.Y - (double)at.Top) / k - 1;
-            var t = tiles.FirstOrDefault(i => { double l = Canvas.GetLeft(i.View), o = Canvas.GetTop(i.View); return x >= l && x < l + i.View.Width && y >= o && y < o + i.View.Height; }); peek.Look(t == null ? IntPtr.Zero : t.W.Handle);
+            var t = tiles.FirstOrDefault(i => { double l = Canvas.GetLeft(i.View), o = Canvas.GetTop(i.View); return x >= l && x < l + i.View.Width && y >= o && y < o + i.View.Height; }); return t == null ? IntPtr.Zero : t.W.Handle;
         }
         // The gap down to the icon belongs to it, so the mouse can cross it.
         public bool Holds(POINT p) { return IsOpen && p.X >= at.Left && p.X < at.Right && p.Y >= at.Top && p.Y < at.Bottom + (int)(9 * mon.Scale); }

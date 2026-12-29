@@ -220,7 +220,7 @@ namespace MacShell
         bool Handle(int msg, int vk)
         {
             bool win = vk == 0x5B || vk == 0x5C, down = msg == 0x100 || msg == 0x104;
-            if (!win) { if (down) { alone = false; if (vk == 0x1B && Is(0x11)) Allow(); } return false; }
+            if (!win) { if (down) { alone = false; if (vk == 0x1B && Is(0x11)) Allow(); } return DockModule.Key(vk, down); }
             // Held down it repeats; that changes nothing. After Win+L Windows may still take it for held down, so the time counts too.
             if (down) { int now = Environment.TickCount; bool repeat = Down() && unchecked(now - lastDown) < 1200; lastDown = now; if (!repeat) { alone = !Is(0x10) && !Is(0x11) && !Is(0x12); Used = false; } return false; }
             if (Used) { Used = false; alone = false; }

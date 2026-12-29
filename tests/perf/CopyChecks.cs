@@ -85,7 +85,7 @@ namespace MacShell
                 var apps = ((IEnumerable)Get(d, "apps")).Cast<object>().ToList(); Check(apps.Count == 1, "icons: " + apps.Count); var wins = (List<DockWin>)Get(apps[0], "Wins"); Check(wins.Count == names.Length, "windows of the icon: " + wins.Count);
                 IntPtr low = wins[2].Handle; Native.ShowWindow(low, Native.SW_MINIMIZE); ToastPump(400); Check(Native.IsIconic(low), "not minimised");
                 typeof(DockModule).GetMethod("OpenMenu", Fields).Invoke(d, new object[] { apps[0], true }); var menu = Get(d, "menu"); Check(menu != null, "no list");
-                var list = (StackPanel)((Border)((Window)Get(menu, "w")).Content).Child; Check(list.Children.Count == names.Length, "rows: " + list.Children.Count); Snapshot((FrameworkElement)((Window)Get(menu, "w")).Content, "copies-list");
+                var list = (StackPanel)((ScrollViewer)((Border)((Window)Get(menu, "w")).Content).Child).Content; Check(list.Children.Count == names.Length, "rows: " + list.Children.Count); Snapshot((FrameworkElement)((Window)Get(menu, "w")).Content, "copies-list");
                 ((Border)list.Children[2]).RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left) { RoutedEvent = UIElement.MouseLeftButtonUpEvent }); w.Restart(); while (w.ElapsedMilliseconds < 3000 && Native.IsIconic(low)) ToastPump(50);
                 Check(!Native.IsIconic(low) && Get(d, "menu") == null, "the chosen window did not come"); Console.WriteLine("  {0} copies, one icon, all in the list", names.Length);
                 // Pictures of the windows, also of the minimised one.

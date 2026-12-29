@@ -87,10 +87,10 @@ namespace MacShell
                     if (host == null) return;
                     var all = host.All(); Tell(all); if (Changed != null) Changed(all);
                 }));
-            });
+            }, ui);
             host.Wait(); chosen = null; written = null; Features.Changed += OnFeatures; OnFeatures();
         }
-        public void Stop() { Features.Changed -= OnFeatures; var h = host; host = null; previous = null; if (h != null) h.Stop(); if (Changed != null) Changed(Icons); }
+        public void Stop() { Features.Changed -= OnFeatures; var h = host; host = null; previous = null; if (h != null) h.Stop(); TaskBand.Clear(); if (TaskBand.Changed != null) TaskBand.Changed(); if (Changed != null) Changed(Icons); }
     }
 
     class TrayHost
@@ -100,7 +100,8 @@ namespace MacShell
         readonly Dictionary<string, TrayIcon> icons = new Dictionary<string, TrayIcon>(); readonly List<string> order = new List<string>(); readonly Dictionary<string, RECT> places = new Dictionary<string, RECT>(); // all under lock (icons)
         readonly ManualResetEvent ready = new ManualResetEvent(false); Exception failure;
 
-        public TrayHost(Action changed) { this.changed = changed; thread = new Thread(Run) { IsBackground = true, Name = "Tray" }; thread.SetApartmentState(ApartmentState.STA); thread.Start(); }
+        readonly Dispatcher ui; IntPtr band; TrayNative.Proc bandProc; const string BandClass = "MacShellTaskBand", BandName = "TaskbandHWND";
+        public TrayHost(Action changed, Dispatcher ui) { this.changed = changed; this.ui = ui; thread = new Thread(Run) { IsBackground = true, Name = "Tray" }; thread.SetApartmentState(ApartmentState.STA); thread.Start(); }
         public void Wait() { if (!ready.WaitOne(3000)) { stopped = true; throw new System.ComponentModel.Win32Exception(1460); } if (failure != null) throw failure; }
         public void Stop() { stopped = true; if (!ready.WaitOne(0)) return; if (failure == null) own.BeginInvokeShutdown(DispatcherPriority.Send); if (!thread.Join(3000)) Log.Write("tray: the window did not close in time"); }
         public List<TrayIcon> All()
@@ -125,6 +126,9 @@ namespace MacShell
                 RECT r = new RECT(); IntPtr real = Native.TrayWindow(); if (real != IntPtr.Zero) Native.GetWindowRect(real, out r); // programs ask where the taskbar is
                 me = TrayNative.CreateWindowEx(0x08000088, Class, Title, 0x80000000, r.Left, r.Top, r.Width, r.Height, IntPtr.Zero, IntPtr.Zero, mod, IntPtr.Zero); if (me == IntPtr.Zero) throw new System.ComponentModel.Win32Exception(); // topmost, tool window, no-activate; never shown
                 TrayNative.ChangeWindowMessageFilterEx(me, 0x4A, 1, IntPtr.Zero); // as Explorer's window: also from sandboxed programs
+                // Programs look for the list of buttons by this name on the first taskbar they find, ours; without it their progress reaches nobody.
+                bandProc = Band; var bc = new TrayNative.WNDCLASS { Proc = bandProc, Instance = mod, Name = BandClass }; if (TrayNative.RegisterClass(ref bc) != 0) band = TrayNative.CreateWindowEx(0x08000080, BandClass, BandClass, 0x80000000, 0, 0, 0, 0, IntPtr.Zero, IntPtr.Zero, mod, IntPtr.Zero);
+                if (band == IntPtr.Zero) Log.Write("tray: no progress"); else { foreach (uint n in new uint[] { 0x43C, 0x440, 0x441 }) TrayNative.ChangeWindowMessageFilterEx(band, n, 1, IntPtr.Zero); TrayNative.SetProp(me, BandName, band); }
                 // Explorer lifts its window while the taskbar is being hidden. The programs are asked when ours has stood first for a while, and again if it did not stay first while they answered.
                 First(); int calm = 0, calls = 0, since = 0, sweep = 0, warmup = 200;
                 var t = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) };
@@ -146,7 +150,7 @@ namespace MacShell
             }
             catch (Exception e) { failure = e; }
             ready.Set(); if (!stopped && failure == null) Dispatcher.Run();
-            if (hook != IntPtr.Zero) Native.UnhookWinEvent(hook); if (me != IntPtr.Zero) TrayNative.DestroyWindow(me); if (registered) TrayNative.UnregisterClass(Class, mod);
+            if (hook != IntPtr.Zero) Native.UnhookWinEvent(hook); if (me != IntPtr.Zero) { TrayNative.RemoveProp(me, BandName); TrayNative.DestroyWindow(me); } if (band != IntPtr.Zero) { TrayNative.DestroyWindow(band); TrayNative.UnregisterClass(BandClass, mod); } if (registered) TrayNative.UnregisterClass(Class, mod);
         }
         Native.WinEventProc lifted; IntPtr hook, heard;
         // Told at once when Explorer shows or lifts its taskbar; also after it was restarted.
@@ -225,6 +229,24 @@ namespace MacShell
             catch (Exception e) { Log.Error("tray message", e); }
             return TrayNative.DefWindowProc(h, m, w, l);
         }
+        // What programs say to their button (ITaskbarList): 0x440 how far, 0x441 in what state. These and the other messages that carry only
+        // numbers and windows go on to Explorer, so that its taskbar is right when it comes back. The rest carries memory made for one receiver and stays here.
+        IntPtr Band(IntPtr h, uint m, IntPtr w, IntPtr l)
+        {
+            try
+            {
+                if (m == 0x440 || m == 0x441) TaskBand.Take(m, w, l.ToInt64(), ui);
+                if (m >= 0x432 && m <= 0x448)
+                {
+                    IntPtr real = Native.TrayWindow(), to = real == IntPtr.Zero ? IntPtr.Zero : TrayNative.GetProp(real, BandName), r; if (to == IntPtr.Zero || to == band) return IntPtr.Zero;
+                    if (m == 0x440 || m == 0x441) { Native.PostMessage(to, m, w, l); return IntPtr.Zero; }
+                    return TrayNative.SendMessageTimeout(to, m, w, l, 2, 1000, out r) == IntPtr.Zero ? IntPtr.Zero : r;
+                }
+                if (m >= 0x400 && m < 0xC000) return IntPtr.Zero;
+            }
+            catch (Exception e) { Log.Error("tray, progress", e); }
+            return TrayNative.DefWindowProc(h, m, w, l);
+        }
         static IntPtr On(uint m, IntPtr w, IntPtr l) { IntPtr r; On(m, w, l, out r); return r; }
         // No reply is not a refusal: do not wait a second time or change our copy.
         static bool On(uint m, IntPtr w, IntPtr l, out IntPtr r)
@@ -298,6 +320,9 @@ namespace MacShell
         [DllImport("user32.dll", EntryPoint = "UnregisterClassW", CharSet = CharSet.Unicode)] public static extern bool UnregisterClass(string c, IntPtr mod);
         [DllImport("user32.dll", EntryPoint = "CreateWindowExW", CharSet = CharSet.Unicode, SetLastError = true)] public static extern IntPtr CreateWindowEx(uint ex, string c, string n, uint style, int x, int y, int w, int h, IntPtr parent, IntPtr menu, IntPtr mod, IntPtr p);
         [DllImport("user32.dll")] public static extern bool DestroyWindow(IntPtr h);
+        [DllImport("user32.dll", EntryPoint = "SetPropW", CharSet = CharSet.Unicode)] public static extern bool SetProp(IntPtr h, string n, IntPtr v);
+        [DllImport("user32.dll", EntryPoint = "GetPropW", CharSet = CharSet.Unicode)] public static extern IntPtr GetProp(IntPtr h, string n);
+        [DllImport("user32.dll", EntryPoint = "RemovePropW", CharSet = CharSet.Unicode)] public static extern IntPtr RemoveProp(IntPtr h, string n);
         [DllImport("user32.dll", EntryPoint = "DefWindowProcW")] public static extern IntPtr DefWindowProc(IntPtr h, uint m, IntPtr w, IntPtr l);
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr GetModuleHandle(string n);
         [DllImport("user32.dll", EntryPoint = "SendMessageTimeoutW")] public static extern IntPtr SendMessageTimeout(IntPtr h, uint m, IntPtr w, IntPtr l, uint flags, uint ms, out IntPtr r);

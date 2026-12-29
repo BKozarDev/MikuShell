@@ -41,6 +41,12 @@ namespace MacShell
 #if CURRENT
                 if (args.Contains("calendar")) { CalendarChecks(); There("calendar-there"); Console.WriteLine("PASS"); return 0; }
                 if (args.Contains("calendar-there")) { pictures = true; CalendarPanel(); foreach (string palette in new[] { "light", "dark" }) { Theme.Set(palette); EventCard(MonitorInfo.All().First(m => m.Primary)); } GooglePage(); PlateChecks(); return 0; }
+                if (args.Contains("taskbar")) { TaskbarChecks(); Console.WriteLine("PASS"); return 0; }
+                if (args.Contains("taskbar-there")) { TaskbarThere(); return 0; }
+                if (args.Contains("jump-live")) { JumpLive(); Console.WriteLine("PASS"); return 0; }
+                if (args.Contains("weather")) { WeatherChecks(); Console.WriteLine("PASS"); return 0; }
+                if (args.Contains("weather-there")) { WeatherThere(); return 0; }
+                if (args.Contains("weather-live")) { WeatherLive(); Console.WriteLine("PASS"); return 0; }
                 if (args.Contains("centre")) { CentreChecks(); Console.WriteLine("PASS"); return 0; }
                 if (args.Contains("brand")) { BrandChecks(); Console.WriteLine("PASS"); return 0; }
                 if (args.Contains("update-live") || args.Contains("update-download")) { UpdateLive(args.Contains("update-download")); Console.WriteLine("PASS"); return 0; }
