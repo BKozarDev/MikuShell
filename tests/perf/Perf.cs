@@ -13,6 +13,7 @@ using System.Windows.Controls.Primitives;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
+using System.Threading;
 
 namespace MacShell
 {
@@ -43,6 +44,9 @@ namespace MacShell
                 if (args.Contains("update-live") || args.Contains("update-download")) { UpdateLive(args.Contains("update-download")); Console.WriteLine("PASS"); return 0; }
                 if (args.Contains("update-package")) { UpdatePackage(args[1]); Console.WriteLine("PASS"); return 0; }
                 if (args.Contains("feedback")) { FeedbackChecks(); Console.WriteLine("PASS"); return 0; }
+                if (args.Contains("copies")) { There("copies-there"); Console.WriteLine("PASS"); return 0; }
+                if (args.Contains("copies-there")) { pictures = true; Copies(); return 0; }
+                if (args.Contains("copies-host")) { new Window { Title = args[1], Width = 500, Height = 300, Left = 100, Top = 100, ShowActivated = false }.Show(); new Thread(delegate () { Console.In.ReadLine(); Environment.Exit(0); }) { IsBackground = true }.Start(); Dispatcher.Run(); return 0; }
                 if (args.Contains("toasts")) { ToastChecks(); Console.WriteLine("PASS"); return 0; }
                 if (args.Contains("toasts-there")) { ToastRun(); return 0; }
                 if (args.Contains("toasts-host")) { ToastHost(); return 0; }
@@ -221,7 +225,7 @@ namespace MacShell
             {
                 var a = typeof(DockModule).GetMethod("NewItem", Fields).Invoke(d, new object[] { new DockPin { Name = "Программа " + i } });
                 apps.Add(a);
-                if (i % 3 == 0) { ((IList)Get(a, "Wins")).Add(new DockWin()); Set(a, "Count", "12"); }
+                if (i % 3 == 0) { for (int k = 0; k <= i / 3; k++) ((IList)Get(a, "Wins")).Add(new DockWin()); Set(a, "Count", "12"); }
             }
             int n = 0;
             foreach (var item in new[] { Get(d, "start") }.Concat(apps.Cast<object>()).Concat(new[] { Get(d, "bin") }))

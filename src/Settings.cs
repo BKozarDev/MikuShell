@@ -20,7 +20,7 @@ using System.Windows.Threading;
 [assembly: AssemblyTitle("Настройки MacShell")] // the name that the Dock and the top bar show for the settings window
 [assembly: AssemblyProduct("MacShell")]
 [assembly: AssemblyCopyright("Copyright (c) 2026 fallenqwe (https://github.com/fallenqwe/MacShell)")]
-[assembly: AssemblyVersion("1.9.1.0")] // also in CHANGELOG.md
+[assembly: AssemblyVersion("1.10.0.0")] // also in CHANGELOG.md
 
 namespace MacShell
 {
@@ -57,6 +57,7 @@ namespace MacShell
             Add("Dock", "\uE90E", 0x0A84FF, R("dock", "Dock", "Панель со значками программ внизу экрана.", "Снова работает панель задач Windows."),
                 R("dockAll", "Dock на всех мониторах", "Закрепления, игры и обои общие. На виртуальных экранах Dock нет.", "Dock только на основном мониторе."),
                 R("widgetsAll", "Виджеты на всех мониторах", "Чаты и плееры есть у каждого Dock. Окно открывается там, где вы нажали.", "Чаты и плееры остаются на основном экране."),
+                R("dockEach", "Значок для каждого окна", "Окна одной программы стоят рядом, как кнопки Windows без объединения. Щелчок выводит окно, ещё один сворачивает.", "У программы один значок. Точки под ним показывают число окон."),
                 R("hide", "Скрывать Dock", "Для показа подведите указатель к нижнему краю экрана.", "Dock виден всегда."),
                 R("mini", "Сворачивание в значок", "Окно улетает в значок своей программы и вылетает из него.", "Обычная анимация Windows."),
                 R("wins", "Все окна программы по щелчку", "Щелчок в Dock показывает все окна программы. Подсказки макетов Windows скрыты.", "Щелчок в Dock и подсказки как в Windows."),

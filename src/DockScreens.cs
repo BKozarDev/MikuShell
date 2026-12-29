@@ -128,11 +128,13 @@ namespace MacShell
             }
         }
 
+        bool eachWindow = Features.Active("dockEach");
         void OnFeatures()
         {
             if (stopped) return;
             ShelfWindow.PrepareGames(Features.Active("games"));
             if (Features.Active("dockAll") != allScreens) SyncScreens();
+            if (Features.Active("dockEach") != eachWindow) { eachWindow = !eachWindow; QueueScan(); }
             ApplySettings();
             foreach (var d in mirrors) d.ApplySettings();
         }
@@ -174,8 +176,8 @@ namespace MacShell
                 dirty |= i.Count != from.Count || i.Attention != from.Attention;
                 i.Pin = from.Pin; i.Name = from.Name; i.Key = from.Key;
                 i.Aumid = from.Aumid; i.Exe = from.Exe;
-                i.Wins = from.Wins; i.Count = from.Count; i.Attention = from.Attention;
-                if (i.Bounce >= 0 && i.Wins.Count > i.BounceWins) i.FinishJump(clock.Elapsed.TotalSeconds);
+                i.Wins = from.Wins; i.Count = from.Count; i.Attention = from.Attention; i.Of = from.Of; i.All = from.All; i.Tip = from.Tip;
+                if (i.Bounce >= 0 && i.All > i.BounceWins) i.FinishJump(clock.Elapsed.TotalSeconds);
                 if (loaded && !i.IconAsked) AskIcon(i);
             }
             if (arrange) Relayout();

@@ -59,13 +59,18 @@ namespace MacShell
                 Check(BannerWindow.Free(Enumerable.Range(0, c.Have.Length / 2).Select(i => new KeyValuePair<double, double>(c.Have[i * 2], c.Have[i * 2 + 1])), 100, 1000) == c.At, "place of a card, expected " + c.At);
             BannerRow.Gone(); Check(BannerRow.Next("reminder", false, true) && !BannerRow.Many, "first card"); // a reminder alone is no row
 
+            There("toasts-there");
+        }
+        // This program once more, on a desktop that nobody sees.
+        static void There(string mode)
+        {
             IntPtr desk = CreateDesktop("MacShellToastTest", IntPtr.Zero, IntPtr.Zero, 0, 0x10000000, IntPtr.Zero); Check(desk != IntPtr.Zero, "no test desktop");
             try
             {
                 // Only a process that starts there has all its threads there.
                 var s = new DeskStart { Desktop = "MacShellToastTest", Flags = 0x100, In = GetStdHandle(-10), Out = GetStdHandle(-11), Error = GetStdHandle(-12) }; s.Size = Marshal.SizeOf(s); DeskProcess p; string exe = Assembly.GetExecutingAssembly().Location;
-                Check(CreateProcess(exe, new System.Text.StringBuilder("\"" + exe + "\" toasts-there"), IntPtr.Zero, IntPtr.Zero, true, 0, IntPtr.Zero, null, ref s, out p), "no test process");
-                int code = -1; if (WaitForSingleObject(p.Process, 90000) == 0) GetExitCodeProcess(p.Process, out code); else TerminateProcess(p.Process, 1); CloseHandle(p.Thread); CloseHandle(p.Process); Check(code == 0, "toasts failed");
+                Check(CreateProcess(exe, new System.Text.StringBuilder("\"" + exe + "\" " + mode), IntPtr.Zero, IntPtr.Zero, true, 0, IntPtr.Zero, null, ref s, out p), "no test process");
+                int code = -1; if (WaitForSingleObject(p.Process, 90000) == 0) GetExitCodeProcess(p.Process, out code); else TerminateProcess(p.Process, 1); CloseHandle(p.Thread); CloseHandle(p.Process); Check(code == 0, mode + " failed");
             }
             finally { CloseDesktop(desk); }
         }
