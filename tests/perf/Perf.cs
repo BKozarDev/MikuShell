@@ -45,6 +45,8 @@ namespace MacShell
                 if (args.Contains("taskbar-there")) { TaskbarThere(); return 0; }
                 if (args.Contains("jump-live")) { JumpLive(); Console.WriteLine("PASS"); return 0; }
                 if (args.Contains("weather")) { WeatherChecks(); Console.WriteLine("PASS"); return 0; }
+                if (args.Contains("marks")) { MarkChecks(); Console.WriteLine("PASS"); return 0; }
+                if (args.Contains("marks-there")) { MarksThere(); return 0; }
                 if (args.Contains("weather-there")) { WeatherThere(); return 0; }
                 if (args.Contains("weather-live")) { WeatherLive(); Console.WriteLine("PASS"); return 0; }
                 if (args.Contains("centre")) { CentreChecks(); Console.WriteLine("PASS"); return 0; }
@@ -89,6 +91,7 @@ namespace MacShell
                 if (args.Contains("avatar")) { PublicAvatar(); Console.WriteLine("PASS"); return 0; }
                 if (args.Contains("docks")) { Console.WriteLine("PASS"); return 0; }
                 if (args.Contains("chats")) { ChatChecks(); Console.WriteLine("PASS"); return 0; }
+                if (args.Contains("launcher-hidden")) { There("launcher pictures"); Console.WriteLine("PASS"); return 0; } // on a desktop of its own, the focus of the user stays
                 if (args.Contains("launcher")) { LauncherChecks(args.Contains("gpu")); Console.WriteLine("PASS"); return 0; }
                 if (args.Contains("transitions")) { Transitions(); Console.WriteLine("PASS"); return 0; }
                 if (args.Contains("raster")) { RasterChecks(); Console.WriteLine("PASS"); return 0; }

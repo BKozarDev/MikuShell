@@ -23,16 +23,23 @@ namespace MacShell
         }
         FrameworkElement WeatherRow()
         {
-            var host = weatherHost = new Border(); string said = ""; bool bad = false; int run = 0;
+            return CityRow("Город для погоды", "Введите название и нажмите Enter, затем выберите город из списка.",
+                "Погоду даёт бесплатный сервис Open-Meteo. Он получает то, что вы ищете, а потом только примерные координаты города. Сам город хранится на этом компьютере в зашифрованном виде.",
+                WeatherStore.Place, p => { WeatherStore.Save(p); return p == null ? "Город убран." : "Готово. Погода появится в верхней полосе."; }, ref weatherHost, b => weatherBox = b);
+        }
+        // A town, found by its name. keep: null for none; gives back what to say.
+        FrameworkElement CityRow(string title, string text, string about, Func<WeatherPlace> chosen, Func<WeatherPlace, string> keep, ref Border field, Action<TextBox> made)
+        {
+            var host = field = new Border(); string said = ""; bool bad = false; int run = 0;
             Action paint = null; paint = delegate
             {
-                var now = WeatherStore.Place(); var p = new StackPanel { Margin = new Thickness(14, 11, 14, 13) }; p.Children.Add(Words("Город для погоды", "Введите название и нажмите Enter, затем выберите город из списка."));
+                var now = chosen(); var p = new StackPanel { Margin = new Thickness(14, 11, 14, 13) }; p.Children.Add(Words(title, text));
                 if (now != null)
                 {
-                    var row = new DockPanel { Margin = new Thickness(0, 9, 0, 0) }; var off = Flat(Label("Убрать", 12, Theme.Text), Push, new Thickness(10, 3, 10, 3), 5, "Убрать город", delegate { run++; Keep(null, ref said, ref bad); paint(); }); DockPanel.SetDock(off, Dock.Right); row.Children.Add(off);
+                    var row = new DockPanel { Margin = new Thickness(0, 9, 0, 0) }; var off = Flat(Label("Убрать", 12, Theme.Text), Push, new Thickness(10, 3, 10, 3), 5, "Убрать город", delegate { run++; Keep(keep, null, ref said, ref bad); paint(); }); DockPanel.SetDock(off, Dock.Right); row.Children.Add(off);
                     var t = Label(now.Name + (now.Region == "" ? "" : ", " + now.Region), 13, Theme.Text, FontWeights.SemiBold); t.TextWrapping = TextWrapping.NoWrap; t.TextTrimming = TextTrimming.CharacterEllipsis; t.TipWhenTrimmed = true; t.Margin = new Thickness(0, 0, 12, 0); row.Children.Add(t); p.Children.Add(row);
                 }
-                var line = new WrapPanel { Margin = new Thickness(0, 9, 0, 0) }; var box = weatherBox = new TextBox { Width = 230, FontSize = 13, Padding = new Thickness(6, 4, 6, 4), Background = Push, Foreground = Theme.Text, CaretBrush = Theme.Text, BorderBrush = Theme.Stroke, BorderThickness = new Thickness(1), MaxLength = 80, VerticalContentAlignment = VerticalAlignment.Center }; AutomationProperties.SetName(box, "Название города"); line.Children.Add(box);
+                var line = new WrapPanel { Margin = new Thickness(0, 9, 0, 0) }; var box = new TextBox { Width = 230, FontSize = 13, Padding = new Thickness(6, 4, 6, 4), Background = Push, Foreground = Theme.Text, CaretBrush = Theme.Text, BorderBrush = Theme.Stroke, BorderThickness = new Thickness(1), MaxLength = 80, VerticalContentAlignment = VerticalAlignment.Center }; AutomationProperties.SetName(box, "Название города"); made(box); line.Children.Add(box);
                 var note = Label(said, 12, bad ? (Brush)Theme.ErrorText : Theme.SubText); note.Margin = new Thickness(0, 7, 0, 0); note.Visibility = said == "" ? Visibility.Collapsed : Visibility.Visible; var found = new StackPanel();
                 Action<string, bool> say = delegate (string s, bool wrong) { note.Text = s; note.Foreground = wrong ? (Brush)Theme.ErrorText : Theme.SubText; note.Visibility = s == "" ? Visibility.Collapsed : Visibility.Visible; };
                 Action find = async delegate
@@ -45,19 +52,19 @@ namespace MacShell
                     foreach (var x in l)
                     {
                         var place = x; var t = new StackPanel(); t.Children.Add(Label(x.Name, 13, Theme.Text)); if (x.Region != "") t.Children.Add(Label(x.Region, 12, Theme.SubText));
-                        var b = Flat(t, null, new Thickness(8, 4, 8, 5), 6, x.Name + ", " + x.Region, delegate { run++; Keep(place, ref said, ref bad); paint(); }); b.HorizontalContentAlignment = HorizontalAlignment.Left; b.Margin = new Thickness(-8, found.Children.Count == 0 ? 7 : 0, 0, 0); found.Children.Add(b);
+                        var b = Flat(t, null, new Thickness(8, 4, 8, 5), 6, x.Name + ", " + x.Region, delegate { run++; Keep(keep, place, ref said, ref bad); paint(); }); b.HorizontalContentAlignment = HorizontalAlignment.Left; b.Margin = new Thickness(-8, found.Children.Count == 0 ? 7 : 0, 0, 0); found.Children.Add(b);
                     }
                 };
                 box.KeyDown += delegate (object s, KeyEventArgs e) { if (e.Key == Key.Enter) { e.Handled = true; find(); } };
                 var ok = Flat(Label("Найти", 13, Theme.Text), Push, new Thickness(14, 5, 14, 5), 6, "Найти город", delegate { find(); }); ok.Margin = new Thickness(8, 0, 0, 0); line.Children.Add(ok); p.Children.Add(line); p.Children.Add(note); p.Children.Add(found);
-                var safe = Label("Погоду даёт бесплатный сервис Open-Meteo. Он получает то, что вы ищете, а потом только примерные координаты города. Сам город хранится на этом компьютере в зашифрованном виде.", 12, Theme.SubText); safe.Margin = new Thickness(0, 9, 0, 0); p.Children.Add(safe);
+                var safe = Label(about, 12, Theme.SubText); safe.Margin = new Thickness(0, 9, 0, 0); p.Children.Add(safe);
                 host.Child = p;
             };
             paint(); return host;
         }
-        void Keep(WeatherPlace p, ref string said, ref bool bad)
+        void Keep(Func<WeatherPlace, string> keep, WeatherPlace p, ref string said, ref bool bad)
         {
-            try { WeatherStore.Save(p); bad = false; said = p == null ? "Город убран." : "Готово. Погода появится в верхней полосе."; } catch (Exception e) { Log.Write("weather: not saved: " + e.GetType().Name); bad = true; said = "Не получилось сохранить."; }
+            try { said = keep(p); bad = false; } catch (WeatherException e) { bad = true; said = e.Message; } catch (Exception e) { Log.Write("weather: not saved: " + e.GetType().Name); bad = true; said = "Не получилось сохранить."; }
         }
     }
 }

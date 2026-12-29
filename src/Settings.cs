@@ -20,7 +20,7 @@ using System.Windows.Threading;
 [assembly: AssemblyTitle("Настройки MacShell")] // the name that the Dock and the top bar show for the settings window
 [assembly: AssemblyProduct("MacShell")]
 [assembly: AssemblyCopyright("Copyright (c) 2026 fallenqwe (https://github.com/fallenqwe/MacShell)")]
-[assembly: AssemblyVersion("1.14.0.0")] // also in CHANGELOG.md
+[assembly: AssemblyVersion("1.15.0.0")] // also in CHANGELOG.md
 
 namespace MacShell
 {
@@ -71,11 +71,14 @@ namespace MacShell
                 R("tray", "Значки программ", "Значки из правого угла панели Windows видны в полосе. Остальные за стрелкой.", "Значков нет, стрелка на время показывает панель Windows. Ход загрузок в Dock тоже не виден."),
                 R("weather", "Погода", "Значок и температура рядом со значками программ. Щелчок открывает прогноз на неделю. Город выбирается ниже.", "Погоды в полосе нет, запросов в интернет тоже."),
                 R("micuse", "Микрофон используется", "Пока программа слушает микрофон, в полосе виден оранжевый значок. Щелчок показывает, какая.", "Значка нет. Какие программы слушали микрофон, видно в параметрах Windows."),
+                R("locuse", "Местоположение используется", "Пока программа узнаёт, где вы находитесь, в полосе виден синий значок. Щелчок показывает, какая.", "Значка нет. Кому это разрешено, видно в параметрах Windows."),
                 R("spot", "Поиск", "Лупа в полосе: программы, файлы, параметры и калькулятор.", "Лупы нет. Поиск Windows по Win+S работает всегда."),
                 R("cc", "Пункт управления", "Сеть, звук, яркость, музыка и подключение дисплеев. Ещё больше команд в «Других действиях».", "Кнопка открывает панель Windows."),
                 R("notes", "Уведомления MacShell", "Баннеры появляются справа сверху. Часы открывают центр уведомлений.", "Всплывают справа снизу, часы открывают панель Windows.")); sections[1].Extra = BarRow;
             Add("Программы и окна", "\uECA5", 0xFF9F0A, R("start", "Launchpad", "Win и первая кнопка Dock открывают одно меню. Ctrl+Esc открывает «Пуск» Windows.", "Win и первая кнопка Dock открывают «Пуск» Windows."),
                 R("startFull", "На весь экран", "Сетка на весь экран. F11 меняет размер открытого меню.", "Компактное окно над Dock. F11 развернёт его на весь экран."),
+                R("startUsed", "Частые программы", "Раздел с программами, которые вы открываете чаще всего.", "Раздела «Частые» в меню нет."),
+                R("startRecent", "Недавние файлы", "Раздел с файлами, которые вы открывали. Их список ведёт Windows: Параметры → Персонализация → Пуск.", "Раздела «Недавние» в меню нет."),
                 R("winDock", "В игре только Dock", "Поверх полноэкранной программы Win показывает один Dock, игра остаётся на переднем плане.", "Поверх игры Win открывает Launchpad."),
                 R("shot", "Снимок монитора", "Win+Shift+X копирует весь экран. Для снимка области без подтверждения выключите быструю разметку в «Ножницах».", "Win+Shift+X свободно для других программ."),
                 R("record", "Запись монитора", "Win+Shift+Z запускает и останавливает «Ножницы». Записывается системный звук без микрофона.", "Win+Shift+Z свободно для других программ."),
@@ -325,6 +328,7 @@ namespace MacShell
             var p = new StackPanel();
             Func<Border> rule = () => new Border { Height = 1, Background = Theme.Rule, Margin = new Thickness(14, 0, 14, 0) };
             if (config.Wanted("batteries")) { p.Children.Add(DeviceRow()); p.Children.Add(rule()); }
+            p.Children.Add(ClockRow()); p.Children.Add(rule()); p.Children.Add(LayoutRow()); p.Children.Add(rule());
             p.Children.Add(EngineRow());
             if (config.On("tray")) { p.Children.Add(rule()); p.Children.Add(TrayRow()); }
             return p;

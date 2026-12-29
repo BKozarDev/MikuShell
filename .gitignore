@@ -16,6 +16,8 @@ device-power.txt
 settings.json*
 collection.json*
 start.txt*
+start-new.txt*
+notes-seen.txt*
 dock.json
 discord.dat
 tray.txt

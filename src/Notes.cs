@@ -34,7 +34,7 @@ namespace MacShell
         static NotesModule current; internal static NotesSystem Source = new NotesSystem(); // tests replace it
         NotesWindow window; NotesToasts toasts; BannerStack banner; DispatcherTimer prewarm; bool stopped, mac; readonly Dispatcher ui = Dispatcher.CurrentDispatcher;
         // All toasts that are up, on the UI thread. Whatever goes wrong here, the toasts of Windows are shown.
-        void Banner(List<Toast> l) { if (stopped) return; try { if (banner == null) banner = new BannerStack(toasts); banner.Show(l); if (IsOpen) window.Refresh(); } catch (Exception e) { NotesSystem.Fail("banner window", e); NoBanner(); foreach (var t in l) toasts.Native(t); } }
+        void Banner(List<Toast> l) { if (stopped) return; NotesMark.Look(); try { if (banner == null) banner = new BannerStack(toasts); banner.Show(l); if (IsOpen) window.Refresh(); } catch (Exception e) { NotesSystem.Fail("banner window", e); NoBanner(); foreach (var t in l) toasts.Native(t); } }
         void Near() { if (banner == null) return; try { banner.Place(); } catch (Exception e) { NotesSystem.Fail("banner place", e); NoBanner(); } }
         void NoBanner() { var b = banner; banner = null; if (b != null) try { b.Dispose(); } catch (Exception e) { NotesSystem.Fail("banner stop", e); } }
 
@@ -55,7 +55,7 @@ namespace MacShell
         {
             current = this; mac = Features.Active("icons"); toasts = new NotesToasts(l => ui.BeginInvoke(new Action(delegate { Banner(l); })), () => ui.BeginInvoke(new Action(delegate { BannerRow.Gone(); if (banner != null) banner.Gone(); })), () => ui.BeginInvoke(new Action(delegate { if (banner != null) banner.Out(); })));
             Shell.DisplaysChanged += OnDisplays; Shell.FullscreenChanged += OnFullscreen; Shell.ForegroundChanged += OnForeground; Shell.WindowsChanged += toasts.Check; Features.Changed += OnFeatures;
-            CalendarService.Start();
+            CalendarService.Start(); NotesMark.Start();
             // Making the window and the first question to Windows take longer than the panel may need to appear.
             prewarm = new DispatcherTimer(DispatcherPriority.ApplicationIdle) { Interval = TimeSpan.FromSeconds(2) }; prewarm.Tick += delegate { prewarm.Stop(); Guard(delegate { Make(); window.Warm(); }); }; prewarm.Start();
         }
@@ -63,12 +63,12 @@ namespace MacShell
         {
             if (stopped) return; stopped = true; if (current == this) current = null;
             prewarm.Stop(); Shell.DisplaysChanged -= OnDisplays; Shell.FullscreenChanged -= OnFullscreen; Shell.ForegroundChanged -= OnForeground; Shell.WindowsChanged -= toasts.Check; Features.Changed -= OnFeatures;
-            Drop(); CalendarService.Stop(); toasts.Stop(); NoBanner(); BannerRow.Gone();
+            Drop(); NotesMark.Stop(); CalendarService.Stop(); toasts.Stop(); NoBanner(); BannerRow.Gone();
         }
         void Guard(Action a) { try { a(); } catch (Exception e) { NotesSystem.Fail("panel", e); Drop(); } }
         void Drop() { var w = window; window = null; if (w != null) try { w.Dispose(); } catch (Exception e) { NotesSystem.Fail("stop", e); } }
         void Make() { if (window == null) window = new NotesWindow(delegate (int px) { toasts.Avoid(px); Near(); }) { Shown = Hush }; }
-        void Hush(bool on) { try { if (on && banner != null) banner.Hush(); BannerWindow.Hush(on); } catch (Exception e) { NotesSystem.Fail("banner hush", e); } }
+        void Hush(bool on) { NotesMark.Centre(on); try { if (on && banner != null) banner.Hush(); BannerWindow.Hush(on); } catch (Exception e) { NotesSystem.Fail("banner hush", e); } }
         void ToggleNow(MonitorInfo m)
         {
             Make(); if (window.IsOpen) { window.Close(); return; } if (window.JustClosed) return; // this very click has closed it

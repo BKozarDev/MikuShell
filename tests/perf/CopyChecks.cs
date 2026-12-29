@@ -4,6 +4,7 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Windows;
@@ -63,12 +64,54 @@ namespace MacShell
                         typeof(DockModule).GetMethod("DragTo", Fields).Invoke(d, new object[] { spots[to] + part }); Check(apps.IndexOf(me) == to, "dragged to " + to + ", landed at " + apps.IndexOf(me) + ", buttons " + mask);
                     }
                 }
-                Console.WriteLine("  a dragged icon lands under the cursor");
+                Kept(); Console.WriteLine("  a dragged icon lands under the cursor");
             }
             finally { foreach (var i in ids) if (had.Contains(i)) on.Add(i); else on.Remove(i); }
         }
+        // The line between the programs that stay and those that are only open.
+        static void Kept()
+        {
+            var d = new DockModule(); Set(d, "mon", new MonitorInfo { Scale = 1 }); var apps = (IList)Get(d, "apps"); var cells = (IList)Get(d, "cells"); object mid = Get(d, "mid"); Action lay = () => typeof(DockModule).GetMethod("Relayout", Fields).Invoke(d, null);
+            for (int n = 0; n < 5; n++) { object i = typeof(DockModule).GetMethod("NewItem", Fields).Invoke(d, new object[] { new DockPin { Name = "P" + n, Target = @"C:\x\p" + n + ".exe" } }); if (n > 2) Set(i, "Pin", null); apps.Add(i); }
+            lay(); Check(cells.IndexOf(mid) == cells.IndexOf(apps[3]) - 1, "no line between the two kinds"); Func<object, double> at = i => (double)Get(i, "Target"); double line = at(mid); Check(at(apps[3]) - line == 17 && line - at(apps[2]) == 60, "place of the line");
+            Action<object> take = i => { Set(d, "pressed", i); Set(d, "dragging", true); Set(d, "pulled", false); lay(); }; Action<double> to = x => typeof(DockModule).GetMethod("DragTo", Fields).Invoke(d, new object[] { x }); Func<bool> pulled = () => (bool)Get(d, "pulled");
+            var me = apps[4]; take(me); to(line + 30); Check(apps.IndexOf(me) == 3 && !pulled(), "first of the open ones"); to(line + 2); Check(apps.IndexOf(me) == 3 && pulled() && at(mid) == line + 60, "last of those that stay"); to(line + 40); Check(pulled(), "the line trembles"); to(line + 75); Check(!pulled() && apps.IndexOf(me) == 3 && at(mid) == line, "back again");
+            to(at(apps[0]) + 5); Check(pulled() && apps.IndexOf(me) == 0, "first of all"); typeof(DockModule).GetMethod("SetPin", BindingFlags.Static | BindingFlags.NonPublic).Invoke(null, new[] { me }); Set(d, "dragging", false); lay(); Check(cells.IndexOf(mid) == cells.IndexOf(apps[4]) - 1, "kept now");
+            var pin = apps[1]; take(pin); to(at(apps[4]) + 40); Check(apps.IndexOf(pin) == 3 && !pulled(), "a program that stays went over the line"); Set(d, "dragging", false); foreach (object i in apps) Set(i, "Pin", new DockPin { Name = "x" }); lay(); Check(!cells.Contains(mid), "a line with nothing behind it");
+
+            string dir = Path.Combine(Path.GetTempPath(), "MacShellPin" + Process.GetCurrentProcess().Id); Directory.CreateDirectory(dir);
+            try
+            {
+                string cmd = Path.Combine(Environment.SystemDirectory, "cmd.exe"), text = Path.Combine(dir, "a.txt"); File.WriteAllText(text, "x"); File.WriteAllBytes(dir + "\\Мой cmd.lnk", StoredLink(cmd, "/k rem", "t")); File.WriteAllBytes(dir + "\\Текст.lnk", StoredLink(text, "", "t")); File.WriteAllBytes(dir + "\\bad.lnk", new byte[50]);
+                Check(DockModule.Pinnable(cmd) && DockModule.Pinnable(dir + "\\Мой cmd.lnk") && !DockModule.Pinnable(dir + "\\Текст.lnk") && !DockModule.Pinnable(text) && !DockModule.Pinnable(dir + "\\bad.lnk"), "what can stay in the Dock");
+                var p = DockPins.FromFile(dir + "\\Мой cmd.lnk"); Check(p.Name == "Мой cmd" && string.Equals(p.Target, cmd, StringComparison.OrdinalIgnoreCase) && p.Args == "/k rem" && File.Exists(p.LaunchPath), "a shortcut"); var second = DockPins.FromFile(dir + "\\Мой cmd.lnk"); Check(second.Launch != p.Launch, "the file of another pin was replaced"); File.Delete(p.LaunchPath); File.Delete(second.LaunchPath);
+                Check(DockPins.FromFile(cmd).Target == cmd && DockPins.FromFile(text) == null, "a program");
+            }
+            finally { Directory.Delete(dir, true); }
+            using (var hung = Process.Start(new ProcessStartInfo("cmd.exe", "/c pause") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true })) { Check(DockModule.End(new[] { (uint)hung.Id }) && hung.WaitForExit(1000), "a program was not ended"); Check(DockModule.End(new[] { (uint)hung.Id }), "ended twice"); }
+        }
+        static void News()
+        {
+            string file = Path.Combine(Log.Dir, "start-new.txt"); File.Delete(file); Action again = () => typeof(StartNew).GetField("known", Hidden).SetValue(null, null); var all = AppIndex.All;
+            Func<string, string, AppEntry> app = (id, name) => new AppEntry { Id = id, Name = name, Target = @"C:\" + id + ".exe" }; var l = new List<AppEntry> { app("a", "Альфа"), app("b", "Бета") };
+            try
+            {
+                again(); StartNew.Update(l); Check(StartNew.Count == 0 && l.All(a => !a.New), "the first time everything is new"); l.Add(app("c", "Гамма")); l.Add(app("b2", "Бета")); StartNew.Update(l); Check(StartNew.Count == 1 && l[2].New && !l[3].New, "a new program");
+                again(); foreach (var a in l) a.New = false; StartNew.Update(l); Check(l[2].New && StartNew.Count == 1, "forgotten after a restart"); AppIndex.All = l; int told = 0; Action hear = () => told++; StartNew.Changed += hear; StartNew.Ran(@"C:\other.exe", null); Check(told == 0, "another program"); StartNew.Ran(@"C:\C.exe", null); Check(told == 1 && !l[2].New && StartNew.Count == 0, "still new after its start"); StartNew.Changed -= hear;
+                again(); StartNew.Update(l); Check(StartNew.Count == 0, "new again"); File.WriteAllText(file, "damaged"); File.Delete(file + ".bak"); again(); StartNew.Update(l); Check(StartNew.Count == 0, "damaged list");
+            }
+            finally { AppIndex.All = all; again(); File.Delete(file); File.Delete(file + ".bak"); }
+            string dir = Path.Combine(Path.GetTempPath(), "MacShellRecent" + Process.GetCurrentProcess().Id); Directory.CreateDirectory(dir + "\\sub");
+            try
+            {
+                for (int n = 0; n < 4; n++) { string f = dir + "\\sub\\файл " + n + ".txt"; if (n != 2) File.WriteAllText(f, "x"); File.WriteAllBytes(dir + "\\" + n + ".lnk", StoredLink(f, "", "t")); File.SetLastWriteTimeUtc(dir + "\\" + n + ".lnk", DateTime.UtcNow.AddMinutes(n)); }
+                File.WriteAllBytes(dir + "\\d.lnk", StoredLink(dir, "", "t")); File.WriteAllBytes(dir + "\\e.lnk", new byte[30]); var r = StartRecent.Find(dir, 24); Check(r.Select(a => a.Name).SequenceEqual(new[] { "файл 3.txt", "файл 1.txt", "файл 0.txt" }), "files opened last: " + r.Count); Check(StartRecent.Find(dir, 1).Count == 1 && StartRecent.Find(dir + "\\none", 5).Count == 0, "how many files");
+            }
+            finally { Directory.Delete(dir, true); }
+        }
         static void Copies()
         {
+            News();
             Drags();
             string exe = Assembly.GetExecutingAssembly().Location; var made = new List<Process>(); DockWorker worker = null;
             var match = typeof(DockModule).GetMethod("Match", BindingFlags.Static | BindingFlags.NonPublic); Func<string, string, bool> pair = (pin, run) => (bool)match.Invoke(null, new object[] { new DockPin { Target = pin }, new DockWin { Exe = run } });

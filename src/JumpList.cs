@@ -146,6 +146,17 @@ namespace MacShell
             }
             finally { Marshal.FreeHGlobal(place); if (o != null) Marshal.ReleaseComObject(o); }
         }
+        // What a shortcut file starts, and the ID of its program. Nothing is looked for on the disk or in the network.
+        internal static JumpEntry Shortcut(string file, out string program)
+        {
+            program = null; var b = File.ReadAllBytes(file); IStream s = SHCreateMemStream(b, b.Length); if (s == null) return null; object o = null;
+            try
+            {
+                o = Activator.CreateInstance(Type.GetTypeFromCLSID(Link)); ((IPersistStream)o).Load(s); var l = (IShellLink)o; program = Word((IPropertyStore)o, new Guid("9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3"), 5);
+                return new JumpEntry { Path = Get((t, n) => l.GetPath(t, n, IntPtr.Zero, 0)), Args = Get(l.GetArguments), Dir = Get(l.GetWorkingDirectory) };
+            }
+            finally { if (o != null) Marshal.ReleaseComObject(o); Marshal.ReleaseComObject(s); }
+        }
         static string Get(Func<StringBuilder, int, int> f) { var t = new StringBuilder(4096); return f(t, t.Capacity) == 0 && t.Length > 0 ? t.ToString() : null; }
         // A place that is no file, such as a page of the settings.
         static string Place(IShellLink l)
@@ -155,7 +166,7 @@ namespace MacShell
             finally { Marshal.FreeCoTaskMem(t); Marshal.FreeCoTaskMem(id); }
         }
         // "@program.dll,-123" is a text inside a program, in the language of Windows.
-        static string Real(string s)
+        internal static string Real(string s)
         {
             if (string.IsNullOrWhiteSpace(s)) return null; if (s[0] != '@') return s; var t = new StringBuilder(1024); return SHLoadIndirectString(s, t, t.Capacity, IntPtr.Zero) == 0 && t.Length > 0 ? t.ToString() : null;
         }

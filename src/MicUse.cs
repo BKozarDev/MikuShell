@@ -16,13 +16,14 @@ namespace MacShell
         internal static string Key = @"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone";
         [DllImport("advapi32.dll")] static extern int RegNotifyChangeKeyValue(SafeRegistryHandle k, bool tree, int filter, SafeWaitHandle e, bool async);
         [DllImport("kernel32.dll")] static extern ulong GetTickCount64();
+        readonly string kind; public MicUse(string kind = "microphone") { this.kind = kind; } string Path_ { get { return Key.Replace("microphone", kind); } } // the other kinds are kept beside it, in the same way
         public string[] Now = new string[0]; public event Action Changed; // names of the programs
         Dispatcher ui; RegistryKey key; AutoResetEvent signal; RegisteredWaitHandle wait; int seq;
         public bool Running { get { return ui != null; } }
         public void Start(Dispatcher d)
         {
             if (ui != null) return; ui = d; seq++;
-            try { key = Registry.CurrentUser.OpenSubKey(Key); if (key == null) { Log.Write("microphone: Windows does not say who uses it"); return; } signal = new AutoResetEvent(false); wait = ThreadPool.RegisterWaitForSingleObject(signal, delegate { var u = ui; if (u != null) u.BeginInvoke(new Action(Look)); }, null, -1, false); Look(); }
+            try { key = Registry.CurrentUser.OpenSubKey(Path_); if (key == null) { Log.Write(kind + ": Windows does not say who uses it"); return; } signal = new AutoResetEvent(false); wait = ThreadPool.RegisterWaitForSingleObject(signal, delegate { var u = ui; if (u != null) u.BeginInvoke(new Action(Look)); }, null, -1, false); Look(); }
             catch (Exception e) { Log.Error("microphone use", e); }
         }
         public void Stop()
@@ -31,7 +32,7 @@ namespace MacShell
         }
         void Look()
         {
-            if (ui == null || key == null) return; int mine = ++seq; var u = ui; string at = Key;
+            if (ui == null || key == null) return; int mine = ++seq; var u = ui; string at = Path_;
             RegNotifyChangeKeyValue(key.Handle, true, 0x10000005, signal.SafeWaitHandle, true); // names and values, not bound to this thread; first ask, then read
             System.Threading.Tasks.Task.Run(delegate
             {
@@ -61,7 +62,7 @@ namespace MacShell
                 string id = user.Substring(0, Math.Max(0, user.LastIndexOf('_'))); try { var p = new Windows.Management.Deployment.PackageManager().FindPackagesForUser("", user).FirstOrDefault(); if (p != null && !string.IsNullOrWhiteSpace(p.DisplayName)) return p.DisplayName; } catch (Exception) { }
                 return id.Length > 0 ? id.Substring(id.LastIndexOf('.') + 1) : user;
             }
-            string name = Path.GetFileNameWithoutExtension(user); var all = System.Diagnostics.Process.GetProcessesByName(name); foreach (var p in all) p.Dispose(); if (all.Length == 0) return null;
+            string name = Path.GetFileNameWithoutExtension(user); if (name.Equals("svchost", StringComparison.OrdinalIgnoreCase)) return null; var all = System.Diagnostics.Process.GetProcessesByName(name); foreach (var p in all) p.Dispose(); if (all.Length == 0) return null; // svchost: Windows itself
             try { string t = System.Diagnostics.FileVersionInfo.GetVersionInfo(user).FileDescription; if (!string.IsNullOrWhiteSpace(t)) return t.Trim(); } catch (Exception) { } return name;
         }
     }

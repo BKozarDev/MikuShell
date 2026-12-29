@@ -72,6 +72,86 @@ namespace MacShell
         }
         void Elevate(Item i) { var pin = PinOf(First(i)); Run(delegate { try { DockShell.Launch(pin, "runas"); } catch (System.ComponentModel.Win32Exception e) when (e.NativeErrorCode == 1223) { } }, delegate { Notice("Не удалось запустить от имени администратора"); }); } // 1223: the user has said no
 
+        // ---------------------------------------------------------------- a program is dropped on the Dock: it stays there
+        int pinAt = -1; bool? programs; // the place among those that stay; whether only programs are dragged
+        internal static bool Pinnable(string f)
+        {
+            if (f.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) return true; if (!f.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase)) return false;
+            try { string id; var e = JumpList.Shortcut(f, out id); return (id != null && id.Contains("!")) || (e != null && e.Path != null && e.Path.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)); } catch (Exception) { return false; }
+        }
+        bool PinHere(Item i, DragEventArgs e)
+        {
+            if (programs == null) { var f = e.Data.GetDataPresent(DataFormats.FileDrop) ? e.Data.GetData(DataFormats.FileDrop) as string[] : null; programs = f != null && f.Length > 0 && f.Length <= 20 && f.All(n => n.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) || n.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase)); } // by the name only: reading a shortcut on a slow drive would stop the drag; the worker looks closer
+            var effect = (e.AllowedEffects & DragDropEffects.Link) != 0 ? DragDropEffects.Link : DragDropEffects.Copy & e.AllowedEffects;
+            if (programs != true || effect == DragDropEffects.None || (i != null && (i.Kind == Kind.Bin || (i.Kind == Kind.App && Math.Abs(CursorUnits().X - (i.L + i.R) / 2) < (i.R - i.L) / 4)))) { if (pinAt >= 0) { pinAt = -1; Kick(); } return false; }
+            double x = CursorUnits().X; int at = apps.Count(a => First(a).Pin != null && (a.L + a.R) / 2 < x); SetDrop(null); if (at != pinAt) { pinAt = at; Kick(); } e.Effects = effect; e.Handled = true; return true;
+        }
+        void NoPinHere() { programs = null; if (pinAt < 0) return; pinAt = -1; Kick(); }
+        double PinEdge() { var l = apps.Where(a => First(a).Pin != null).ToList(); return pinAt < l.Count ? l[pinAt].L : l.Count > 0 ? l[l.Count - 1].R : (cells.FirstOrDefault(c => c.Kind == Kind.App) ?? sep).L; }
+        void PinFiles(string[] files, int slot)
+        {
+            var had = apps.Where(a => a.Pin != null).Select(a => a.Pin).ToList();
+            Run(delegate
+            {
+                files = files.Where(Pinnable).ToArray(); if (files.Length == 0) { Post(delegate { Notice("Закрепить можно только программу"); }); return; }
+                var l = new List<DockPin>(); foreach (string f in files) { var p = Known(had.Concat(l), f) ? null : DockPins.FromFile(f); if (p != null) l.Add(p); }
+                Post(delegate { if (stopped) return; if (l.Count == 0) Notice("Уже в Dock"); else Add(l, slot); });
+            }, delegate { Notice("Не удалось закрепить"); });
+        }
+        static bool Known(IEnumerable<DockPin> pins, string file)
+        {
+            string path = file, args = null, id = null; if (file.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase)) { var e = JumpList.Shortcut(file, out id); path = e.Path; args = e.Args; }
+            bool store = id != null && id.Contains("!"); return pins.Any(p => store ? Same(p.Aumid, id) : p.Target != null && Same(p.Target, path) && Same(p.Args ?? "", args ?? ""));
+        }
+        void Add(List<DockPin> l, int slot)
+        {
+            int at = Math.Min(slot, apps.Count(a => First(a).Pin != null));
+            foreach (var p in l)
+            {
+                var i = apps.FirstOrDefault(a => a.Pin == null && a.Of == null && a.Wins.Count > 0 && (p.Aumid != null && p.Aumid.Contains("!") ? Same(a.Aumid, p.Aumid) : Match(p, a.Wins[0]))); // it is open: its icon moves there
+                if (i != null) { apps.Remove(i); i.Pin = p; } else { i = NewItem(p); i.Tip = i.Name; i.Grow = 0; AskIcon(i); } apps.Insert(Math.Min(at++, apps.Count), i);
+            }
+            Normalize(); Save(); QueueScan();
+        }
+
+        // ---------------------------------------------------------------- a program that does not answer
+        // "Завершить" asks its windows to close, so that it can offer to save. That does not help when it hangs. Also there with Shift held, as Option on a Mac.
+        static bool Hung(IntPtr h) { return GenieNative.IsHungAppWindow(h) || Native.Class(h) == "Ghost"; }
+        bool CanForce(Item i)
+        {
+            if (i.Exe != null && i.Exe.EndsWith("\\explorer.exe", StringComparison.OrdinalIgnoreCase)) return false; // it is the desktop too
+            return (DockNative.GetAsyncKeyState(0x10) & 0x8000) != 0 || i.Wins.Any(w => Hung(w.Handle) || Hung(Inner(w.Handle)));
+        }
+        // The window of a Store app is only a frame around the app itself.
+        static IntPtr Inner(IntPtr h) { IntPtr c = Native.Class(h) == "ApplicationFrameWindow" ? Native.FindWindowEx(h, IntPtr.Zero, "Windows.UI.Core.CoreWindow", null) : IntPtr.Zero; return c == IntPtr.Zero ? h : c; }
+        static uint Owner(IntPtr h)
+        {
+            if (Native.Class(h) == "Ghost") h = DockNative.HungWindowFromGhostWindow(h); h = Inner(h); if (h == IntPtr.Zero || Native.Class(h) == "ApplicationFrameWindow") return 0; uint pid; Native.GetWindowThreadProcessId(h, out pid); return pid;
+        }
+        void Force(Item i)
+        {
+            var pids = i.Wins.Select(w => Owner(w.Handle)).Where(p => p != 0).Distinct().ToList(); if (pids.Count == 0) { Notice("Завершите её в Диспетчере задач"); return; }
+            // Profiles of a browser and its web apps are icons of their own but one process.
+            var also = apps.Where(a => a != i && a.Wins.Any(w => pids.Contains(Owner(w.Handle)))).Select(a => Called(a) == Called(i) ? "другие окна «" + Called(a) + "»" : "«" + Called(a) + "»").Distinct().ToList(); bool hung = i.Wins.Any(w => Hung(w.Handle) || Hung(Inner(w.Handle)));
+            if (hung && also.Count == 0) { Force(pids); return; }
+            MenuBarModule.Confirm("Завершить «" + Called(i) + "»?", (also.Count > 0 ? "Вместе с ней закроются " + string.Join(", ", also.Take(4)) + (also.Count > 4 ? " и ещё " + (also.Count - 4) : "") + ". " : "") + "Несохранённое пропадёт.", "Завершить", delegate { Force(pids); });
+        }
+        static string Called(Item i) { return i.Name ?? ""; }
+        void Force(List<uint> pids)
+        {
+            Run(delegate { if (!End(pids)) Post(delegate { Notice("Не хватило прав, завершите её в Диспетчере задач"); }); QueueScanLater(); }, delegate { Notice("Не удалось завершить"); });
+        }
+        void QueueScanLater() { Post(delegate { if (!stopped) QueueScan(); }); }
+        // false: one of them belongs to somebody with higher rights.
+        internal static bool End(IEnumerable<uint> pids)
+        {
+            bool all = true; foreach (uint pid in pids)
+                try { using (var p = System.Diagnostics.Process.GetProcessById((int)pid)) { if (p.ProcessName.Equals("explorer", StringComparison.OrdinalIgnoreCase)) continue; p.Kill(); p.WaitForExit(3000); } }
+                catch (ArgumentException) { } catch (InvalidOperationException) { } // it has ended itself
+                catch (System.ComponentModel.Win32Exception) { all = false; }
+            return all;
+        }
+
         // ---------------------------------------------------------------- progress
         static readonly Brush ProgressBed = Theme.Frozen(0xB0, 0, 0, 0), ProgressDone = Theme.Frozen(255, 255, 255, 255), ProgressBad = Theme.Frozen(255, 0xFF, 0x5A, 0x50), ProgressHeld = Theme.Frozen(255, 0xFF, 0xC8, 0x32);
         static readonly Pen ProgressEdge = FrozenPen(Theme.Frozen(110, 255, 255, 255)); DispatcherTimer progressTimer;

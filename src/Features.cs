@@ -35,8 +35,8 @@ namespace MacShell
 
     public class Config
     {
-        public static readonly string[] Ids = { "bar", "dock", "tray", "batteries", "weather", "micuse", "mini", "wins", "snap", "gaps", "notes", "icons", "cc", "spot", "start", "startFull", "winDock", "barOnWin", "shot", "record", "captureWindow", "mission", "switch", "spaces", "stage", "hide", "dockAll", "dockEach", "peek", "widgetsAll", "games", "gameIcons", "gameArt", "wallpapers", "hot", "spotify", "yandex", "discord", "telegram", "look", "cursors" }; // in the order of starting
-        static readonly HashSet<string> Quiet = new HashSet<string> { "winDock", "hide", "dockAll", "dockEach", "widgetsAll", "games", "gameIcons", "wallpapers", "stage", "spotify", "yandex", "discord", "telegram", "captureWindow" }; // off until the user chooses them, as on a Mac
+        public static readonly string[] Ids = { "bar", "dock", "tray", "batteries", "weather", "micuse", "locuse", "mini", "wins", "snap", "gaps", "notes", "icons", "cc", "spot", "start", "startFull", "startUsed", "startRecent", "winDock", "barOnWin", "shot", "record", "captureWindow", "mission", "switch", "spaces", "stage", "hide", "dockAll", "dockEach", "peek", "widgetsAll", "games", "gameIcons", "gameArt", "wallpapers", "hot", "spotify", "yandex", "discord", "telegram", "look", "cursors" }; // in the order of starting
+        static readonly HashSet<string> Quiet = new HashSet<string> { "winDock", "hide", "dockAll", "dockEach", "widgetsAll", "startUsed", "startRecent", "games", "gameIcons", "wallpapers", "stage", "spotify", "yandex", "discord", "telegram", "captureWindow" }; // off until the user chooses them, as on a Mac
         public static readonly string[] Acts = { "none", "mission", "app", "desktop", "notes", "pad", "spot", "lock" }; // what a hot corner can do
         public static string Only;                                  // --only: tests, settings.json is not used
         readonly Dictionary<string, bool> on = new Dictionary<string, bool>();
@@ -46,7 +46,9 @@ namespace MacShell
         public string Updates = "ask";                              // manual, ask or launch
         public string[] Corners = { "mission", "none", "pad", "desktop" }; // top left, top right, bottom left, bottom right
         public string DiscordId = "";                               // the user's own application at Discord; not a secret
-        internal string Values { get { return Engine + " " + CalendarRemind + " " + DiscordId + " " + DiscordIcon + " " + DockSize + " " + Colours + " " + string.Join(",", Corners) + " " + TrayText + " " + PowerKey + " " + TelegramNotes + " " + string.Join(",", TelegramCount) + " " + Updates + " " + WidgetKey; } }
+        public bool ClockSeconds, LayoutList;                       // LayoutList: a click on the layout in the bar opens the list, the right button changes it
+        public string ClockCity = "", ClockZone = "";               // a second clock: its city, and the name of the time zone in Windows
+        internal string Values { get { return ClockSeconds + " " + LayoutList + " " + ClockZone + " " + ClockCity + " " + Engine + " " + CalendarRemind + " " + DiscordId + " " + DiscordIcon + " " + DockSize + " " + Colours + " " + string.Join(",", Corners) + " " + TrayText + " " + PowerKey + " " + TelegramNotes + " " + string.Join(",", TelegramCount) + " " + Updates + " " + WidgetKey; } }
         public readonly HashSet<string> HiddenPower = new HashSet<string>();
         internal string PowerKey { get { return string.Join(",", HiddenPower.OrderBy(id => id, StringComparer.Ordinal)); } }
         // Icons of programs in the bar that the user has moved himself, by TrayIcon.Name: beside the clock or behind the arrow. The rest are where Windows has them.
@@ -86,7 +88,7 @@ namespace MacShell
             if (id == "gameIcons" || id == "gameArt") return new[] { "games" };
             if (id == "widgetsAll") return new[] { "dockAll" };
             if (id == "snap") return new[] { "wins" }; // without it the hints are as in Windows anyway
-            return id == "mini" || id == "hide" || id == "dockAll" || id == "dockEach" || id == "peek" || id == "games" || id == "wallpapers" || id == "spotify" || id == "yandex" || id == "discord" || id == "telegram" ? new[] { "dock" } : id == "spaces" ? new[] { "mission" } : id == "cc" || id == "spot" || id == "tray" || id == "batteries" || id == "weather" || id == "micuse" ? new[] { "bar" } : id == "startFull" ? new[] { "start" } : id == "mission" ? new[] { "dock", "bar" }
+            return id == "mini" || id == "hide" || id == "dockAll" || id == "dockEach" || id == "peek" || id == "games" || id == "wallpapers" || id == "spotify" || id == "yandex" || id == "discord" || id == "telegram" ? new[] { "dock" } : id == "spaces" ? new[] { "mission" } : id == "cc" || id == "spot" || id == "tray" || id == "batteries" || id == "weather" || id == "micuse" || id == "locuse" ? new[] { "bar" } : id == "startFull" || id == "startUsed" || id == "startRecent" ? new[] { "start" } : id == "mission" ? new[] { "dock", "bar" }
                 : id == "icons" ? new[] { "dock", "spot", "start", "switch" } : new string[0];
         }
         // On, and what it needs is on too.
@@ -137,6 +139,10 @@ namespace MacShell
                 else if (k == "corners" && v != null) { var a = v.Split(','); if (a.Length != 4 || !a.All(x => Acts.Contains(x))) return false; Corners = a; }
                 else if (k == "hiddenPower" && v != null) HiddenPower.UnionWith(v.Split(',').Where(id => Regex.IsMatch(id, @"\A[a-zA-Z0-9_-]{1,40}\z")));
                 else if (k == "trayIcons" && v != null) foreach (var a in v.Split(';').Select(x => x.Split('=')).Where(x => x.Length == 2 && x[0] != "" && (x[1] == "0" || x[1] == "1"))) Tray[Uri.UnescapeDataString(a[0])] = a[1] == "1";
+                else if (k == "clockSeconds" && p.Value is bool) ClockSeconds = (bool)p.Value;
+                else if (k == "layoutList" && p.Value is bool) LayoutList = (bool)p.Value;
+                else if (k == "clockCity" && v != null) { v = Uri.UnescapeDataString(v); ClockCity = v.Length > 80 ? v.Substring(0, 80) : v; }
+                else if (k == "clockZone" && v != null && OtherClock.Known(v)) ClockZone = v;
                 else if (k == "discordIcon" && p.Value is bool) DiscordIcon = (bool)p.Value;
                 else if (k == "discordCompact" && p.Value is bool) DiscordCompact = (bool)p.Value;
                 else if (k == "telegramExpanded" && p.Value is bool) TelegramExpanded = (bool)p.Value;
@@ -159,7 +165,7 @@ namespace MacShell
                 if (legacyPad.Value) on["start"] = true;
             }
             // Upgrading a disabled shell must not claim any new shortcuts.
-            if (on.Count > 0 && !on.Keys.Any(i => i != "batteries" && i != "weather" && i != "micuse" && i != "snap" && i != "dockAll" && i != "dockEach" && i != "peek" && i != "widgetsAll" && i != "games" && i != "gameIcons" && i != "gameArt" && i != "wallpapers" && i != "startFull" && i != "winDock" && i != "barOnWin" && i != "captureWindow" && Wanted(i)))
+            if (on.Count > 0 && !on.Keys.Any(i => i != "batteries" && i != "weather" && i != "micuse" && i != "locuse" && i != "snap" && i != "dockAll" && i != "dockEach" && i != "peek" && i != "widgetsAll" && i != "games" && i != "gameIcons" && i != "gameArt" && i != "wallpapers" && i != "startFull" && i != "startUsed" && i != "startRecent" && i != "winDock" && i != "barOnWin" && i != "captureWindow" && Wanted(i)))
             {
                 if (!on.ContainsKey("hot")) on["hot"] = on["spaces"] = false;
                 if (!on.ContainsKey("start")) on["start"] = false;
@@ -189,6 +195,8 @@ namespace MacShell
             if (HiddenPower.Count > 0) s.Append("  \"hiddenPower\": \"" + PowerKey + "\",\r\n");
             if (DiscordCompact) s.Append("  \"discordCompact\": true,\r\n");
             if (TelegramExpanded) s.Append("  \"telegramExpanded\": true,\r\n");
+            if (ClockSeconds) s.Append("  \"clockSeconds\": true,\r\n"); if (LayoutList) s.Append("  \"layoutList\": true,\r\n");
+            if (ClockZone != "") s.Append("  \"clockCity\": \"" + Uri.EscapeDataString(ClockCity).Replace("'", "%27") + "\",\r\n  \"clockZone\": \"" + ClockZone + "\",\r\n");
             if (CenterPanel) s.Append("  \"centerPanel\": true,\r\n");
             if (CalendarRemind != 10) s.Append("  \"calendarRemind\": " + CalendarRemind + ",\r\n");
             if (string.Join(",", WidgetOrder) != DefaultWidgets) s.Append("  \"widgetOrder\": \"" + string.Join(",", WidgetOrder) + "\",\r\n");
@@ -282,7 +290,7 @@ namespace MacShell
         static HashSet<string> told = new HashSet<string>(); static string toldValues; // what Changed was last raised for
         static void Refresh()
         {
-            var now = new HashSet<string>(modules.Keys); foreach (string i in new[] { "icons", "cc", "snap", "batteries", "weather", "micuse", "hide", "dockAll", "dockEach", "peek", "widgetsAll", "games", "gameIcons", "gameArt", "wallpapers", "spaces", "startFull", "winDock", "barOnWin", "captureWindow" }) if (Good(i)) now.Add(i);
+            var now = new HashSet<string>(modules.Keys); foreach (string i in new[] { "icons", "cc", "snap", "batteries", "weather", "micuse", "locuse", "hide", "dockAll", "dockEach", "peek", "widgetsAll", "games", "gameIcons", "gameArt", "wallpapers", "spaces", "startFull", "startUsed", "startRecent", "winDock", "barOnWin", "captureWindow" }) if (Good(i)) now.Add(i);
             string v = Config.Values + Theme.Light; bool changed = !now.SetEquals(told) || v != toldValues; toldValues = v; active = now; told = now; // not compared with active: Off has taken the function out of it already
             Publish(); if (!changed || Changed == null) return;
             foreach (Action a in Changed.GetInvocationList()) try { a(); } catch (Exception e) { Log.Error("features", e); }

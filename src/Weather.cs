@@ -22,7 +22,7 @@ namespace MacShell
     class WeatherException : Exception { public WeatherException(string text) : base(text) { } }
     class WeatherPlace
     {
-        public string Name = "", Region = ""; public double Lat, Lon;
+        public string Name = "", Region = "", Zone = ""; /* only from the search, "Europe/Moscow" */ public double Lat, Lon;
         public string At { get { return Lat.ToString("0.##", CultureInfo.InvariantCulture) + "," + Lon.ToString("0.##", CultureInfo.InvariantCulture); } }
     }
     enum Sky { Clear, Few, Cloud, Fog, Drizzle, Rain, Sleet, Snow, Storm }
@@ -130,7 +130,7 @@ namespace MacShell
             foreach (var i in ((object[])o).OfType<Dictionary<string, object>>())
             {
                 Func<string, string> t = k => { object v; return i.TryGetValue(k, out v) ? v as string ?? "" : ""; }; if (t("name") == "") continue;
-                l.Add(new WeatherPlace { Name = t("name"), Region = string.Join(", ", new[] { t("admin1"), t("country") }.Where(s => s != "" && s != t("name")).Distinct()), Lat = Convert.ToDouble(i["latitude"], CultureInfo.InvariantCulture), Lon = Convert.ToDouble(i["longitude"], CultureInfo.InvariantCulture) });
+                l.Add(new WeatherPlace { Name = t("name"), Zone = t("timezone"), Region = string.Join(", ", new[] { t("admin1"), t("country") }.Where(s => s != "" && s != t("name")).Distinct()), Lat = Convert.ToDouble(i["latitude"], CultureInfo.InvariantCulture), Lon = Convert.ToDouble(i["longitude"], CultureInfo.InvariantCulture) });
             }
             return l;
         }

@@ -143,6 +143,7 @@ namespace MacShell
                 if (a.Name == null) continue; // Unoccupied slot at the end of a section.
                 var r = l.IconAt(s); var b = a.Big ?? a.Small;
                 if (b != null) dc.DrawImage(b, r); else { var e = r; e.Inflate(-r.Width * 0.035, -r.Width * 0.035); dc.DrawRoundedRectangle(l.Light ? Theme.Hover.Light : Empty, null, e, r.Width * 0.21, r.Width * 0.21); }
+                if (a.New) { double d = Math.Round(6 * k); var p = new Point(r.Right - d * 0.5, r.Top + d * 0.5); dc.DrawEllipse(l.Light ? Theme.Frozen(255, 255, 255, 255) : Theme.Frozen(255, 0x1C, 0x1C, 0x20), null, p, d + 1.5 * k, d + 1.5 * k); dc.DrawEllipse(l.Light ? Theme.Accent.Light : Theme.Accent.Dark, null, p, d, d); } // not started yet
                 double cx = r.X + r.Width / 2, y = Math.Round(r.Bottom + (l.Compact ? 5 : 7) * k), max = l.CellW - (l.Compact ? 10 : 20) * k;
                 Label(dc, a.Name, (l.Compact ? 12.5 : 13.5) * k, ink, cx, y, max, k, l.Light, l.Continuous && a.Note == null);
                 if (a.Note != null) Label(dc, a.Note, 11.5 * k, ink, cx, y + Math.Round((l.Compact ? 15 : 18) * k), max, k, l.Light);
@@ -183,7 +184,7 @@ namespace MacShell
     // Remember the bitmap reference as well as the strings, not the mutable AppEntry.
     sealed class PadContents
     {
-        struct Tile { public string Name, Note; public BitmapSource Icon; }
+        struct Tile { public string Name, Note; public BitmapSource Icon; public bool New; }
         Tile[] tiles;
         string empty;
         public void Clear() { tiles = null; empty = null; }
@@ -195,7 +196,7 @@ namespace MacShell
             for (int i = 0; i < n; i++)
             {
                 var a = items[start + i];
-                tiles[i] = new Tile { Name = a.Name, Note = a.Note, Icon = a.Big ?? a.Small };
+                tiles[i] = new Tile { Name = a.Name, Note = a.Note, Icon = a.Big ?? a.Small, New = a.New };
             }
         }
         public bool Matches(List<AppEntry> items, int page, int per, string note)
@@ -206,7 +207,7 @@ namespace MacShell
             for (int i = 0; i < n; i++)
             {
                 var a = items[start + i];
-                if (tiles[i].Name != a.Name || tiles[i].Note != a.Note || tiles[i].Icon != (a.Big ?? a.Small)) return false;
+                if (tiles[i].Name != a.Name || tiles[i].Note != a.Note || tiles[i].Icon != (a.Big ?? a.Small) || tiles[i].New != a.New) return false;
             }
             return true;
         }
@@ -354,7 +355,7 @@ namespace MacShell
             public PadSurface Pic;
             public DrawingGroup Art;
         }
-        readonly Band[] bands = new Band[3];
+        readonly Band[] bands = new Band[4];
         public void Section(int index, int y, int height, DrawingGroup art)
         {
             var b = bands[index];
@@ -375,13 +376,14 @@ namespace MacShell
         }
         void ClearSections()
         {
-            for (int i = 0; i < bands.Length; i++)
-            {
-                var b = bands[i]; if (b == null) continue;
-                strip.Children.Remove(b.Sprite); b.Sprite.Dispose();
-                if (b.Pic != null) b.Pic.Dispose();
-                bands[i] = null;
-            }
+            for (int i = 0; i < bands.Length; i++) NoSection(i);
+        }
+        public void NoSection(int index)
+        {
+            var b = bands[index]; if (b == null) return;
+            strip.Children.Remove(b.Sprite); b.Sprite.Dispose();
+            if (b.Pic != null) b.Pic.Dispose();
+            bands[index] = null;
         }
         public void ScrollRows(int y, int first, int last)
         {

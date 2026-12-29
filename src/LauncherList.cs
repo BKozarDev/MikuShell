@@ -21,7 +21,7 @@ namespace MacShell
             public DrawingGroup Art;
             public int Height;
         }
-        readonly Group[] groups = { new Group(), new Group(), new Group() };
+        readonly Group[] groups = { new Group(), new Group(), new Group(), new Group() };
         readonly List<int> rowTops = new List<int>(), rowFirst = new List<int>();
         readonly List<AppEntry> displayed = new List<AppEntry>();
         static readonly AppEntry Gap = new AppEntry();
@@ -65,7 +65,7 @@ namespace MacShell
         void ResetCatalogue()
         {
             StopScroll(); scroll = scrollTo = 0; wheelFraction = 0;
-            if (expandedUsed) { expandedUsed = false; Old = true; }
+            if (expandedUsed || expandedFiles) { expandedUsed = expandedFiles = false; Old = true; }
         }
         static readonly Tone HistoryInk = Theme.Duo(0xFFFFC46A, 0xFF8B4D00), CatalogueInk = Theme.Duo(0xFFC2A9FF, 0xFF6140AD);
         // The same drawing is used by both backends. With Composition the WPF
@@ -77,11 +77,11 @@ namespace MacShell
             var band = new Border { Width = rail.Width, Height = height / unit };
             AutomationProperties.SetName(band, name + " · " + g.Total);
             Canvas.SetTop(band, g.Top / unit); rail.Children.Add(band);
-            var tone = section == Pins ? Theme.AccentText : section == Frequent ? HistoryInk : CatalogueInk;
+            var tone = section == Pins ? Theme.AccentText : section == Frequent || section == Recent ? HistoryInk : CatalogueInk;
             var ink = layout.Light ? tone.Light : tone.Dark;
             var text = layout.Light ? Theme.Text.Light : Theme.Text.Dark;
             var dim = layout.Light ? Theme.SubText.Light : Theme.SubText.Dark;
-            string glyph = section == Pins ? "\uE718" : section == Frequent ? "\uE81C" : "\uE80A";
+            string glyph = section == Pins ? "\uE718" : section == Frequent ? "\uE81C" : section == Recent ? "\uE8A5" : "\uE80A";
             string action = expanded ? "Свернуть" : "Показать все";
             double k = unit, inset = (Full ? 6 : 1) * k, mid = headerHeight / 2.0;
             double right = layout.Grid.Width - inset - 5 * k, buttonWidth = (expanded ? 104 : 124) * k;
@@ -173,6 +173,10 @@ namespace MacShell
             while (displayed.Count % layout.Cols != 0) displayed.Add(Gap);
             g.Bottom = contentHeight;
         }
+        void NoGroup(int section)
+        {
+            var g = groups[section]; g.Top = g.Bottom = contentHeight; g.First = cells.Count; g.Count = g.Total = g.Height = 0; g.More = false; g.Art = null;
+        }
         // Preserve the visible item if imports, icon updates or the "frequent" worker
         // finish while the user is reading a different part of the list.
         sealed class Bookmark { public Cell Item; public double Fraction; }
@@ -196,7 +200,7 @@ namespace MacShell
         {
             if (down || dragging || !groups[section].More) return;
             StopScroll(); box.Focus();
-            expandedUsed = !expandedUsed;
+            if (section == Recent) expandedFiles = !expandedFiles; else expandedUsed = !expandedUsed;
             int y = Math.Min(scroll, groups[section].Top);
             RefreshGrid(false); ScrollTo(y, false);
         }
@@ -214,7 +218,7 @@ namespace MacShell
             cells.Clear(); displayed.Clear(); rowTops.Clear(); rowFirst.Clear(); contentHeight = 0;
             if (rail.Children.Count > 2) rail.Children.RemoveRange(2, rail.Children.Count - 2);
             var pins = new List<Cell>();
-            visiblePins = StartPins.List; visibleUsed = usedList;
+            visiblePins = StartPins.List; visibleUsed = usedList; visibleFiles = fileList; visibleNew = StartNew.Count; visibleWith = With;
             if (visiblePins != null) foreach (var pin in visiblePins)
             {
                 AppEntry app = null;
@@ -222,9 +226,11 @@ namespace MacShell
                 pins.Add(new Cell { App = app, Pin = pin, Where = "pin" });
             }
             AddGroup(Pins, "Закреплённые", pins, 0, true);
-            AddGroup(Frequent, "Частые", usedList == null ? new List<Cell>() :
-                usedList.Select(a => new Cell { App = a, Where = "used" }).ToList(), 1, expandedUsed);
-            AddGroup(All, "Все программы", shown.Select(a => new Cell { App = a, Where = "all" }).ToList(), 0, true);
+            if (WithUsed) AddGroup(Frequent, "Частые", usedList == null ? new List<Cell>() :
+                usedList.Select(a => new Cell { App = a, Where = "used" }).ToList(), 1, expandedUsed); else NoGroup(Frequent);
+            if (WithFiles) AddGroup(Recent, "Недавние", fileList == null ? new List<Cell>() :
+                fileList.Select(a => new Cell { App = a, Where = "recent" }).ToList(), 1, expandedFiles); else NoGroup(Recent);
+            AddGroup(All, "Все программы", shown.OrderBy(a => a.New ? 0 : 1).Select(a => new Cell { App = a, Where = "all" }).ToList(), 0, true); // new ones first
             rail.Height = contentHeight / unit;
             updatingBar = true; bar.Maximum = Limit; bar.Visibility = Limit > 0 ? Visibility.Visible : Visibility.Hidden; updatingBar = false;
             if (preserve && open == null) chosen = Equivalent(old);
@@ -259,7 +265,7 @@ namespace MacShell
                 try
                 {
                     stage.SetItems(displayed, "", AppIndex.Loaded, revision, rowTops: rowTops);
-                    for (int i = 0; i < groups.Length; i++) stage.Section(i, groups[i].Top, groups[i].Height, groups[i].Art);
+                    for (int i = 0; i < groups.Length; i++) if (groups[i].Art == null) stage.NoSection(i); else stage.Section(i, groups[i].Top, groups[i].Height, groups[i].Art);
                     rail.Opacity = 0;
                     stage.Catalogue(!filtered);
                 }

@@ -71,7 +71,7 @@ namespace MacShell
 
         public void Start()
         {
-            current = this; AppIndex.Acquire(); AppIndex.Changed += OnApps; Shell.DisplaysChanged += OnDisplays; Shell.FullscreenChanged += OnFullscreen; Features.Changed += OnFeatures;
+            current = this; AppIndex.Acquire(); AppIndex.Changed += OnApps; StartNew.Changed += OnApps; Shell.DisplaysChanged += OnDisplays; Shell.FullscreenChanged += OnFullscreen; Features.Changed += OnFeatures;
             // Making the panel takes longer than it may need to appear.
             prewarm = new DispatcherTimer(DispatcherPriority.ApplicationIdle) { Interval = TimeSpan.FromSeconds(2) }; prewarm.Tick += delegate { prewarm.Stop(); Guard(delegate { Make(); if (!window.IsOpen) window.Prepare(); }); }; prewarm.Start();
             var ui = Dispatcher.CurrentDispatcher; key = new WinKey(delegate
@@ -87,7 +87,7 @@ namespace MacShell
         {
             if (stopped) return; stopped = true; if (current == this) current = null; key.Dispose(); // first: the key is Windows' own again
             listen.Stop(); Shell.ExplorerRestarted -= Listen; if (launcher != null) launcher.Dispose();
-            prewarm.Stop(); Features.Changed -= OnFeatures; AppIndex.Changed -= OnApps; Shell.DisplaysChanged -= OnDisplays; Shell.FullscreenChanged -= OnFullscreen;
+            prewarm.Stop(); Features.Changed -= OnFeatures; AppIndex.Changed -= OnApps; StartNew.Changed -= OnApps; Shell.DisplaysChanged -= OnDisplays; Shell.FullscreenChanged -= OnFullscreen;
             Drop(); if (!Features.Active("mission")) MissionGlass.Clear(); AppIndex.Release();
         }
         bool failed;
@@ -104,6 +104,7 @@ namespace MacShell
         void OnApps() { if (window == null) { Later(); return; } window.Old = true; if (IsOpen) Guard(window.Again); else Later(); }
         void OnFeatures()
         {
+            if (window != null) { window.Old = true; if (IsOpen) Guard(window.Again); }
             if (window == null || (window.Light == Theme.Light && window.Full == Features.Config.Wanted("startFull"))) return;
             var restore = IsOpen ? window.Reopen() : null;
             Guard(Drop);
@@ -374,7 +375,12 @@ namespace MacShell
             c.View.Background = show ? Theme.FocusFill : Theme.Hover;
             if (show) c.View.BringIntoView(); else Motion.Lift(c.Art, true);
         }
-        void Run(Cell c) { if (c.App == null) { Folder(c.Pin); return; } AppIndex.Launch(c.App); Close(false); }
+        void Run(Cell c)
+        {
+            if (c.App == null) { Folder(c.Pin); return; }
+            if (c.Where == "recent") { string f = c.App.Target; AppIndex.Do(c.App.Name, delegate { Native.Open(f, null, Path.GetDirectoryName(f)); }); } else AppIndex.Launch(c.App);
+            Close(false);
+        }
 
         // ---------------------------------------------------------------- a folder
         void Folder(StartPin f)
@@ -426,9 +432,14 @@ namespace MacShell
                 m.Add(new DockMenu.Entry("Открыть папку", delegate { Folder(c.Pin); })); m.Add(new DockMenu.Entry("Переименовать", delegate { Folder(c.Pin); title.Focus(); title.SelectAll(); }));
                 m.Add(new DockMenu.Entry("Разобрать папку", delegate { var l = StartPins.List; int i = l.IndexOf(c.Pin); if (i < 0) return; l.RemoveAt(i); l.InsertRange(i, c.Pin.Items.Select(x => new StartPin { Id = x })); StartPins.Save(); Fill(); }));
             }
+            else if (c.Where == "recent")
+            {
+                m.Add(new DockMenu.Entry("Открыть", delegate { Run(c); })); m.Add(new DockMenu.Entry("Показать в Проводнике", delegate { AppIndex.Reveal(a.Target); Close(false); }));
+            }
             else
             {
                 m.Add(new DockMenu.Entry("Открыть", delegate { Run(c); }));
+                if (a.New) m.Add(new DockMenu.Entry("Убрать из новых", delegate { StartNew.Seen(a.Id); }));
                 if (a.IsFile) m.Add(new DockMenu.Entry("Запустить от имени администратора", delegate { AppIndex.Do(a.Name, delegate { Native.Open(a.Target, a.Args, Path.GetDirectoryName(a.Target), "runas"); }); Close(false); }));
                 m.Add(null);
                 if (c.Where == "folder") m.Add(new DockMenu.Entry("Убрать из папки", delegate { Move(a.Id, c.Pin, null, null, null, false, true); StartPins.Save(); Fill(); }));

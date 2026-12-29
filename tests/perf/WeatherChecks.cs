@@ -55,7 +55,7 @@ namespace MacShell
             Action<string, long, long> put = (name, a, b) => { using (var k = Registry.CurrentUser.CreateSubKey(at + "\\" + name)) { k.SetValue("LastUsedTimeStart", a, RegistryValueKind.QWord); k.SetValue("LastUsedTimeStop", b, RegistryValueKind.QWord); } };
             try
             {
-                put(@"NonPackaged\" + me, now, now); put(@"NonPackaged\C:#gone#nothere.exe", now, 0); put("Old.App_8wekyb3d8bbwe", now - 3650L * 864000000000, 0); int told = 0; use.Changed += delegate { told++; }; use.Start(ui); ToastPump(400); Check(use.Now.Length == 0, "nobody uses it: " + use.Now.Length);
+                put(@"NonPackaged\" + me, now, now); put(@"NonPackaged\C:#gone#nothere.exe", now, 0); put("Old.App_8wekyb3d8bbwe", now - 3650L * 864000000000, 0); int told = 0; use.Changed += delegate { told++; }; use.Start(ui); ToastPump(400); Check(use.Now.Length == 0, "nobody uses it: " + string.Join(", ", use.Now));
                 put(@"NonPackaged\" + me, now, 0); ToastPump(600); Check(use.Now.Length == 1 && told == 1, "use not seen"); put(@"NonPackaged\" + me, now, now + 1); ToastPump(600); Check(use.Now.Length == 0 && told == 2, "end not seen"); put("Test.Recorder_8wekyb3d8bbwe", now, 0); ToastPump(600); Check(use.Now.SequenceEqual(new[] { "Recorder" }), "app of the Store");
                 use.Stop(); put(@"NonPackaged\" + me, now, 0); ToastPump(200); Check(use.Now.Length == 0, "after the stop");
             }
