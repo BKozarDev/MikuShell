@@ -7,6 +7,7 @@
 .\tools\test-miku.ps1
 .\release.ps1 -FromBuild
 .\tools\package-wallpapers.ps1
+powershell.exe -NoProfile -STA -File .\tools\package-piapro.ps1
 ```
 
 Сборка не загружает пакеты. `build.ps1` находит Roslyn и Windows.winmd, генерирует исходники с именем MikuShell в `build/base/generated` и компилирует их в `build/base/MikuShell.exe`. Шаблоны в src используют исходное пространство имён MacShell, чтобы сохранить небольшую разницу при слиянии с оригиналом. Имя продукта, папка данных, системные идентификаторы, адрес обновлений и ключ в EXE принадлежат форку. Версию задаёт первая секция [истории MikuShell](miku-changes.md).
@@ -42,7 +43,7 @@ $manifest = ".\build\MikuShell-$version.update.json"
 3. Дождитесь четырёх результатов PASS. Проверяются обновление по кнопке, установка при запуске, отказ от повреждённого архива и откат после ошибки запуска. Все четыре сценария изолированы в папке сборки. После отправки проверенного коммита в main опубликуйте стабильный релиз. Автообновлению нужны основной ZIP и его манифест. Дополнительные архивы скачиваются отдельно.
 
 ```powershell
-gh release create "v$version" $zip $manifest ".\build\MikuWallpapers-$version.zip" ".\build\MikuPacks-$version.zip" --repo BKozarDev/MikuShell --target (git rev-parse HEAD) --title "MikuShell $version" --notes (Get-Content $manifest -Raw | ConvertFrom-Json).changes
+gh release create "v$version" $zip $manifest ".\build\MikuWallpapers-$version.zip" ".\build\MikuPacks-$version.zip" ".\build\MikuPiapro-$version.zip" --repo BKozarDev/MikuShell --target (git rev-parse HEAD) --title "MikuShell $version" --notes (Get-Content $manifest -Raw | ConvertFrom-Json).changes
 ```
 
 Подпись защищает пакет встроенного обновления. Это отдельная проверка от Authenticode для исполняемых файлов Windows.

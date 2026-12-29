@@ -52,6 +52,7 @@ namespace MacShell
         internal static bool TryCommand(string[] args, out int code)
         {
             code = 2;
+            if(args.Length==1 && args[0]=="--miku-sing") { code=WriteSong(); return true; }
             if (args.Length == 0 || (args[0] != "--miku-say" && args[0] != "--miku-event" && args[0] != "--miku-self-test")) return false;
             try
             {
@@ -80,7 +81,8 @@ namespace MacShell
 
         static bool Valid(string s)
         {
-            return s == "refresh" || s == "done" || s == "ask" || s == "approval" || s == "preview" ||
+            return s == "silence" || s=="clip-preview" || s=="clip-ask" || s=="clip-done" || s=="clip-approval" ||
+                s == "refresh" || s == "score" || s == "done" || s == "ask" || s == "approval" || s == "preview" ||
                 (s.StartsWith("say ", StringComparison.Ordinal) && s.Length <= MaxPhrase + 4 &&
                 !string.IsNullOrWhiteSpace(s.Substring(4)) && !s.Any(char.IsControl));
         }
@@ -208,6 +210,12 @@ namespace MacShell
         {
             if (!running) return 3;
             if (msg == "refresh") { ApplyPlay(); Position(); if (!Enabled("voice")) Silence(); return 0; }
+            if (msg=="silence") { Silence();return 0; }
+            if (msg.StartsWith("clip-",StringComparison.Ordinal))return PlayWave(msg.Substring(5))?0:4;
+            if (msg=="score") {
+                if(!SingInstalled())return 5;
+                return Show("score","Piapro","Японская фраза готова. Нажми, чтобы открыть папку с нотами.",false);
+            }
             if (msg == "preview") return Show("preview", "MikuShell", "Привет! Я сообщу, когда ответ будет готов.", false);
             if (msg.StartsWith("say ", StringComparison.Ordinal))
             {
@@ -276,6 +284,7 @@ namespace MacShell
 
         static void Silence()
         {
+            StopWave();
             if (speech == null) return;
             try { speech.Speak("", 1 | 2 | 16); } catch { }
             try { Marshal.FinalReleaseComObject((object)speech); } catch { }
@@ -384,7 +393,7 @@ namespace MacShell
                         Position();
                     };
                 }
-                if (seated != Enabled("chair") || walking != Enabled("walk")) pet.Content = PetView();
+                if (seated != Enabled("chair") || rendered!=frames) pet.Content = PetView();
                 Place(pet, bounds);
             }
             catch (Exception e) { Log.Error("companion position", e); }
@@ -405,30 +414,47 @@ namespace MacShell
         static int Show(string kind, string source, string body, bool fromToast)
         {
             var now = DateTime.UtcNow;
+            if (lastKind=="score" && (kind=="done" || kind=="notice") && (now-last).TotalSeconds<10) return 0;
             if (fromToast != lastFromToast && (kind == lastKind || (fromToast && kind == "notice")) && (now - last).TotalSeconds < 5) return 0;
             last = now; lastKind = kind; lastFromToast = fromToast;
             if (popup != null) popup.Close();
             RECT anchor; var m = Target(out anchor);
             if (Shell.IsFullscreen(m) && kind != "preview") return 3;
+            if (MikuPlay.Custom) {
+                if (MikuPlay.Bounds.Width==0)return 3;
+                anchor=MikuPlay.Bounds;
+                m=MonitorInfo.All().FirstOrDefault(v=>v.Primary)??m;
+                if(Shell.IsFullscreen(m))return 3;
+            }
             var card = Card(source, body, kind == "approval" || kind == "ask");
             card.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
             int width = (int)Math.Ceiling(card.DesiredSize.Width * m.Scale);
             int height = (int)Math.Ceiling(card.DesiredSize.Height * m.Scale);
             int pad = (int)(8 * m.Scale);
-            bool visible = pet != null && pet.IsVisible;
+            bool visible = MikuPlay.Custom || (pet != null && pet.IsVisible);
             int left = !visible ? anchor.Right - width : anchor.Left - pad - width >= m.Work.Left ? anchor.Left - width - pad : anchor.Right + pad;
             int top = !visible ? anchor.Bottom - height : anchor.Top + (anchor.Height - height) / 2;
             left = Clamp(left, m.Work.Left, m.Work.Right - width);
             top = Clamp(top, m.Work.Top, m.Work.Bottom - height);
             var w = Overlay(card);
-            w.ToolTip = "Нажмите, чтобы закрыть и остановить голос";
+            w.ToolTip = kind=="score"?"Открыть папку Piapro":"Нажмите, чтобы закрыть и остановить голос";
             var timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(kind == "say" ? Math.Max(8, body.Length / 9) : kind == "done" ? 6 : 10) };
             timer.Tick += delegate { w.Close(); };
-            w.MouseLeftButtonDown += delegate { if (kind == "prank") MikuPlay.Undo(); w.Close(); Silence(); };
-            w.Closed += delegate { timer.Stop(); if (popup == w) popup = null; };
+            w.MouseLeftButtonDown += delegate {
+                if (kind == "prank") MikuPlay.Undo();
+                w.Close(); Silence();
+                if (kind=="score") OpenScores();
+            };
+            w.Closed += delegate { timer.Stop(); if (popup == w) {popup = null; MikuPlay.Paused=false;Silence();} };
+            MikuPlay.Paused=MikuPlay.Custom;
             popup = w;
             Place(w, new RECT { Left = left, Top = top, Right = left + width, Bottom = top + height });
             timer.Start();
+            if(kind=="score")return 0;
+            if(Enabled("sing-wav") && (kind=="done" || kind=="ask" || kind=="approval" || kind=="preview")){
+                if(!PlayWave(kind))return 4;
+                timer.Interval=TimeSpan.FromSeconds(24); return 0;
+            }
             return Speak(body) ? 0 : 4;
         }
 
@@ -556,9 +582,10 @@ namespace MacShell
             header.Children.Add(portrait);
             var intro = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
             intro.Children.Add(Text("Мику рядом", 16, Theme.Text, true));
-            intro.Children.Add(Text("Перетащите Мику туда, где ей удобно сидеть.", 12, Theme.SubText));
+            intro.Children.Add(Text("Перетащите Мику мышью. Правая кнопка откроет настройки.", 12, Theme.SubText));
             header.Children.Add(intro); stack.Children.Add(header);
             stack.Children.Add(PlayControls(status));
+            stack.Children.Add(StudioControls(status));
             const string save = "Не удалось сохранить настройку.";
             stack.Children.Add(Toggle("Показывать Мику", "В полноэкранных приложениях Мику прячется. Если убрать её, реплики останутся.",
                 () => !Enabled("hidden"), on => { Set("hidden", !on); Reload(status); }, status, save));
@@ -570,7 +597,7 @@ namespace MacShell
             stack.Children.Add(Toggle("Реплики Dots", "Устанавливает навык mikushell-say. В ChatGPT подключите этот компьютер к своей dot и попросите её сказать фразу через Мику.",
                 SkillInstalled, on => { InstallSkill(on); status.Text = on ? "Навык установлен. Если он не появился, откройте новую локальную задачу." : "Навык удалён."; },
                 status, "Не удалось изменить навык. Проверьте, не занят ли путь .agents\\skills\\mikushell-say."));
-            stack.Children.Add(Toggle("Читать вслух", "Голос Windows озвучит статусы и адресованные Мику фразы. Содержимое баннеров не зачитывается.",
+            stack.Children.Add(Toggle("Читать голосом Windows", "Обычная речь для Dots и статусов. Пение из Piapro настраивается отдельно.",
                 () => Enabled("voice"), on => { Set("voice", on); Reload(status); }, status, save));
             var actions = new WrapPanel { Margin = new Thickness(0, 6, 0, 0) };
             foreach (string cmd in new[] { "preview", "ask", "reset" })
@@ -598,12 +625,14 @@ namespace MacShell
             int result;
             try { result = await Task.Run(() => Send(PipeName(), message)); } catch { result = 3; }
             status.Text = result == 3 ? "Запустите MikuShell и повторите проверку." :
+                result==4 && (message.StartsWith("clip-",StringComparison.Ordinal) || Enabled("sing-wav")) ? "Выберите локальную запись для этого события в «Голос и реплики»." :
                 result == 4 && Enabled("voice") ? "Проверьте установленные голоса Windows." : "";
         }
 
         // No settings changes, internet, audio, or visible windows during the test.
         static int SelfTest()
         {
+            if(!SingSkill().Contains(Exe.Replace("'", "''")) || !Valid("score")) return 18;
             if (Picture() == null || !Skill().Contains(Exe.Replace("'", "''"))) return 10;
             if (!Valid("say Привет!") || Valid("say ") || Valid("say " + new string('x', 181)) || Valid("say a\nb") || Valid("shell")) return 11;
             if (Classify("Требуется уточнение") != "ask" || Classify("Needs input") != "ask" || Classify("Needs approval") != "approval" ||

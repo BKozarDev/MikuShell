@@ -11,8 +11,8 @@ fi
 # A change of workflow, build/test policy or publisher identity needs review.
 protected=(
   .github/workflows .github/actions .gitmodules .gitattributes
-  build.ps1 engine/build.ps1 engine/host tools/web tools/package-wallpapers.ps1
-  tests/engine tests/play tests/catalog tests/miku wallpapers/check.ps1 release.ps1 tools/sync-upstream.sh tools/test-miku.ps1
+  build.ps1 engine/build.ps1 engine/host tools/web tools/package-wallpapers.ps1 tools/package-piapro.ps1
+  tests/frames tests/score integrations/mikushell-sing tests/engine tests/play tests/catalog tests/miku wallpapers/check.ps1 release.ps1 tools/sync-upstream.sh tools/test-miku.ps1
   tools/sign-update.ps1 src/update-key.pub assets/miku-update.pub
 )
 paths=()

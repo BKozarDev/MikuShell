@@ -9,7 +9,7 @@ New-Item -ItemType Directory -Force -Path $Out | Out-Null
 $fw = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319"
 $refs = 'mscorlib','System','System.Core','System.Xaml','System.Xml' | ForEach-Object { "/r:$fw\$_.dll" }
 $refs += 'WindowsBase','PresentationCore','PresentationFramework' | ForEach-Object { "/r:$fw\WPF\$_.dll" }
-& $csc /nologo /noconfig /nostdlib+ /codepage:65001 /langversion:7.3 /platform:x64 /target:exe "/out:$Out\PlayChecks.exe" $refs $source "$PSScriptRoot\Probe.cs"
+& $csc /nologo /noconfig /nostdlib+ /codepage:65001 /langversion:7.3 /platform:x64 /target:exe "/out:$Out\PlayChecks.exe" $refs $source "$PSScriptRoot\..\..\src\MikuMotion.cs" "$PSScriptRoot\Probe.cs"
 if ($LASTEXITCODE) { throw 'Play test compilation failed' }
 & "$Out\PlayChecks.exe"
 if ($LASTEXITCODE) { throw "Play test failed ($LASTEXITCODE)" }

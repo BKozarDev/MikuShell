@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -10,84 +11,88 @@ namespace MacShell
 {
     static partial class MikuCompanion
     {
-        // Only a sprite sheet explicitly imported by the user can be used here.
-        static string SpritePath { get { return Path.Combine(Log.Dir,"walk.png"); } }
+        static string SpritePath { get { return Path.Combine(Log.Dir,"walk.asset"); } }
+        static string LegacySprite { get { return Path.Combine(Log.Dir,"walk.png"); } }
+        static string CurrentSprite { get { return File.Exists(SpritePath) ? SpritePath : LegacySprite; } }
         static DateTime spriteStamp;
-        static BitmapSource[] ReadStrip(byte[] bytes)
-        {
-            using (var stream = new MemoryStream(bytes,false))
-            {
-                var decoder = new PngBitmapDecoder(stream,BitmapCreateOptions.PreservePixelFormat,BitmapCacheOption.None);
-                var sheet = decoder.Frames[0];
-                int side = sheet.PixelHeight, count = sheet.PixelWidth / side;
-                if (side < 16 || side > 512 || count < 2 || count > 24 || count * side != sheet.PixelWidth)
-                    throw new InvalidDataException();
-                int stride = sheet.PixelWidth * 4;
-                var pixels = new byte[stride * side];
-                new FormatConvertedBitmap(sheet,PixelFormats.Pbgra32,null,0).CopyPixels(pixels,stride,0);
-                var source = BitmapSource.Create(sheet.PixelWidth,side,96,96,PixelFormats.Pbgra32,null,pixels,stride);
-                source.Freeze();
-                var frames = new BitmapSource[count];
-                for (int i=0; i<count; ++i) {
-                    frames[i] = new CroppedBitmap(source,new Int32Rect(i * side,0,side,side));
-                    frames[i].Freeze();
-                }
-                return frames;
-            }
-        }
+        static MikuFrames frames;
+        static BitmapSource[] ReadStrip(byte[] data) { return MikuFrames.Decode(data).Frames; }
         static byte[] ReadSprite(string path)
         {
-            using(var input = File.OpenRead(path))
-            {
-                if(input.Length > 12*1024*1024) throw new InvalidDataException();
-                using(var reader = new BinaryReader(input)) return reader.ReadBytes((int)input.Length);
+            using (var input=File.OpenRead(path)) {
+                if (input.Length > 32*1024*1024) throw new InvalidDataException();
+                using (var reader=new BinaryReader(input)) return reader.ReadBytes((int)input.Length);
             }
         }
         static bool ImportSprite()
         {
-            var dialog = new Microsoft.Win32.OpenFileDialog {
-                Title = "Ходьба · PNG из 2–24 квадратных кадров в один ряд",
-                Filter = "PNG · кадры в ряд|*.png", CheckFileExists = true
+            var dialog=new Microsoft.Win32.OpenFileDialog {
+                Title="Анимация питомца", Filter="Shimeji ZIP, GIF или кадры PNG|*.zip;*.gif;*.png", CheckFileExists=true
             };
-            if (dialog.ShowDialog() != true) return false;
-            var png = ReadSprite(dialog.FileName);
-            ReadStrip(png);
-            string temp = SpritePath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            if (dialog.ShowDialog()!=true) return false;
+            var data=ReadSprite(dialog.FileName);
+            var decoded=MikuFrames.Decode(data);
+            string temp=SpritePath+"."+Guid.NewGuid().ToString("N")+".tmp";
             try {
-                File.WriteAllBytes(temp,png);
-                if (File.Exists(SpritePath)) File.Replace(temp,SpritePath,null);
-                else File.Move(temp,SpritePath);
+                File.WriteAllBytes(temp,data);
+                if (File.Exists(SpritePath)) File.Replace(temp,SpritePath,null); else File.Move(temp,SpritePath);
             } finally { if (File.Exists(temp)) File.Delete(temp); }
+            frames=decoded; spriteStamp=File.GetLastWriteTimeUtc(SpritePath);
             return true;
+        }
+        static void LoadSprite()
+        {
+            var path=CurrentSprite;
+            var stamp=File.GetLastWriteTimeUtc(path);
+            if (frames!=null && spriteStamp==stamp) return;
+            if (MikuPlay.Custom) MikuPlay.Stop();
+            frames=null;
+            if (!File.Exists(path)) return;
+            try { frames=MikuFrames.Decode(ReadSprite(path)); spriteStamp=stamp; }
+            catch(Exception error) { Log.Error("sprite",error); }
         }
         static void ConfigureSprite()
         {
-            var updated = File.GetLastWriteTimeUtc(SpritePath);
-            if (MikuPlay.Custom && spriteStamp == updated) return;
-            if (MikuPlay.Custom) MikuPlay.Stop();
-            if (!File.Exists(SpritePath)) return;
-            try {
-                var frames = ReadStrip(ReadSprite(SpritePath));
-                var flip = new ScaleTransform(1,1);
-                var art = new Image { Source=frames[0], Stretch=Stretch.Uniform, RenderTransform=flip, RenderTransformOrigin=new Point(.5,.5) };
-                RenderOptions.SetBitmapScalingMode(art,BitmapScalingMode.HighQuality);
-                MikuPlay.Stop();
-                spriteStamp = updated;
-                MikuPlay.Setup = w => {
-                    w.Content=art; w.Width=w.Height=Side; w.IsHitTestVisible=true;
-                    w.ToolTip="Нажмите, чтобы посадить на стул. Правая кнопка откроет настройки.";
-                    w.Cursor=Cursors.Hand;
-                    w.MouseLeftButtonDown += (o,e) => {
-                        e.Handled=true;
-                        try { Seat(); Position(); } catch(Exception error) { Log.Error("seat",error); }
-                    };
-                    w.MouseRightButtonUp += delegate { Program.Open("--companion"); };
+            if (MikuPlay.Custom || frames==null) return;
+            var pack=frames;
+            var flip=new ScaleTransform(1,1);
+            var art=new Image { Source=pack.Frames[0], Stretch=Stretch.Uniform, RenderTransform=flip, RenderTransformOrigin=new Point(.5,.5) };
+            RenderOptions.SetBitmapScalingMode(art,BitmapScalingMode.HighQuality);
+            MikuPlay.Motion.Detailed=pack.Poses.ContainsKey(12) && pack.Poses.ContainsKey(13) && pack.Poses.ContainsKey(14);
+            int total=pack.Durations.Sum();
+            MikuPlay.Setup=w=>{
+                w.Content=art; w.Width=w.Height=Side; w.IsHitTestVisible=true;
+                w.ToolTip="Перетащите, чтобы поднять. Щелчок посадит на стул. Правая кнопка откроет настройки.";
+                w.Cursor=Cursors.Hand;
+                POINT press=default(POINT);
+                bool dragged=false;
+                w.MouseLeftButtonDown+=(o,e)=>{
+                    if (!Native.GetCursorPos(out press) || !w.CaptureMouse()) return;
+                    e.Handled=true; dragged=false;
+                    if (popup!=null) popup.Close();
+                    MikuPlay.Pointer(press.X,press.Y,true);
                 };
-                MikuPlay.Pose = (t,direction,moving) => {
-                    flip.ScaleX=direction;
-                    art.Source = frames[moving ? (int)(t*10 % frames.Length) : 0];
+                w.MouseMove+=(o,e)=>{
+                    POINT p;
+                    if (!w.IsMouseCaptured || !Native.GetCursorPos(out p)) return;
+                    dragged |= Math.Abs(press.X-p.X)>4 || Math.Abs(press.Y-p.Y)>4;
+                    if (dragged) MikuPlay.Pointer(p.X,p.Y,false);
                 };
-            } catch(Exception error) { Log.Error("walk sprite",error); }
+                w.LostMouseCapture+=delegate { MikuPlay.Motion.Release(); };
+                w.MouseLeftButtonUp+=(o,e)=>{
+                    if(!w.IsMouseCaptured)return;
+                    e.Handled=true; w.ReleaseMouseCapture();
+                    if(!dragged) try { Seat(); Position(); } catch(Exception error){Log.Error("seat",error);}
+                };
+                w.MouseRightButtonUp+=delegate { Program.Open("--companion"); };
+            };
+            MikuPlay.Pose=(time,direction,moving)=>{
+                flip.ScaleX=pack.FacesLeft ? -direction : direction;
+                int index=0, phase=(int)(time*1000%total);
+                if(moving) while(index+1<pack.Frames.Length && phase>=pack.Durations[index])phase-=pack.Durations[index++];
+                BitmapSource pose;
+                art.Source=pack.Poses.TryGetValue(MikuPlay.Motion.Pose,out pose) ? pose : pack.Frames[index];
+            };
         }
     }
 }

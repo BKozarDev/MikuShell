@@ -141,25 +141,38 @@ namespace MacShell
         static bool Allowed(string exe = "notepad.exe", string kind = "Notepad", long style = 0x10CF0000, long extra = 0)
             => (bool)typeof(MikuPlay).GetMethod("Allowed", Hidden).Invoke(null, new object[] { exe, kind, style, extra });
 
-        static void Render()
+        static void Bind()
         {
-            object note = Window.Current.Content;
-            var flags = BindingFlags.NonPublic | BindingFlags.Instance;
-            for (int i = 0; i < 4; ++i)
-            {
-                var visual = new DrawingVisual();
-                using (var dc = visual.RenderOpen())
-                {
-                    note.GetType().GetMethod("Pose", flags).Invoke(note, new object[] { .5 + i * .13, i == 3 ? -1 : 1, i < 3 });
-                    note.GetType().GetMethod("OnRender", flags).Invoke(note, new object[] { dc });
-                }
-                Rect bounds = visual.Drawing.Bounds;
-                Check(!bounds.IsEmpty && new Rect(0, 0, 54, 58).Contains(bounds), "offscreen pose " + i);
-            }
+            MikuPlay.Setup = window => { window.Width = window.Height = 102; };
+            MikuPlay.Pose = (time,direction,moving) => {};
+        }
+        static void TestMotion()
+        {
+            var m = new MikuMotion { Detailed=true };
+            m.Bounds(800,600);
+            m.Pick(m.X+10,m.Y+10); m.Drag(310,110); m.Step(.04);
+            Check(m.Held && m.X==300 && m.Y==100 && m.Pose>=5 && m.Pose<=10,"held by pointer");
+            m.Release(); m.Step(.04);
+            Check(m.Pose==4 && m.Y>100,"gravity");
+            for(int i=0;i<36;i++) m.Step(.04);
+            Check(m.Moving && m.Y==600,"land then walk");
+            m.Pick(m.X,m.Y); m.Drag(0,55); m.Release();
+            Check(m.State==MikuMotion.Mode.Wall,"wall catch");
+            for(int i=0;i<20;i++) m.Step(.04);
+            Check(m.State==MikuMotion.Mode.Ceiling && m.X>0 && m.Y==0,"ceiling");
+            for(int i=0;i<150;i++) m.Step(.04);
+            Check(m.Y==600,"ceiling drop");
+            m=new MikuMotion {Detailed=true};
+            m.Bounds(800,600); m.Ledge(true,m.X,772,200,590);
+            for(int i=0;i<115;i++)m.Step(.04);
+            Check(m.State==MikuMotion.Mode.Ledge,"sitting on window");
+            m.Ledge(false,0,0,0,0);
+            Check(m.State==MikuMotion.Mode.Falling,"lost ledge");
         }
 
         static void TestRestoration(Action stop, string label)
         {
+            if (!MikuPlay.Custom) Bind();
             MikuPlay.Apply(true, true, null);
             Check(Begin() && Native.Minimized && MikuPlay.CanUndo, "setup " + label);
             stop();
@@ -182,10 +195,12 @@ namespace MacShell
             MikuPlay.Apply(false, true, null);
             Check(Window.Current == null && !Begin(), "no walking");
             MikuPlay.Apply(true, false, null);
+            Check(Window.Current==null && !Begin(), "no second character when frames missing");
+            TestMotion(); Bind();
+            MikuPlay.Apply(true,false,null);
             Check(!Begin(), "no pranks");
-            Check(Native.ClickThrough && !Window.Current.IsHitTestVisible && !Window.Current.Focusable &&
-                !Window.Current.ShowActivated && !Window.Current.ShowInTaskbar, "click-through note");
-            Render();
+            Check(!Native.ClickThrough && Window.Current.IsHitTestVisible && !Window.Current.Focusable &&
+                !Window.Current.ShowActivated && !Window.Current.ShowInTaskbar, "single interactive character");
             MikuPlay.Apply(true, true, null);
             var attempt = typeof(MikuPlay).GetField("nextAttempt", Hidden);
             double first = (double)attempt.GetValue(null);

@@ -48,6 +48,7 @@ if (!$WithoutWallpapers) {
     $refs += "/resource:$Out\engine\MikuEngine.dll,MikuEngine.dll"
 }
 $refs += "/resource:$PSScriptRoot\integrations\mikushell-say\SKILL.md,MikuShell.DotSkill"
+$refs += "/resource:$PSScriptRoot\integrations\mikushell-sing\SKILL.md,MikuShell.SingSkill"
 $refs += Get-ChildItem "$PSScriptRoot\cursors\*" -Include *.cur, *.ani | ForEach-Object { "/resource:$($_.FullName),cursors.$($_.Name)" }
 & $csc /nologo /noconfig /nostdlib+ /codepage:65001 /langversion:7.3 $Target "/pathmap:$PSScriptRoot=MikuShell" /platform:x64 /optimize+ /debug:pdbonly "/win32manifest:$gen\app.manifest" "/win32icon:$PSScriptRoot\assets\miku.ico" "/out:$Out\MikuShell.exe" $refs $Sources
 if ($LASTEXITCODE -ne 0) { throw "csc failed: $LASTEXITCODE" }

@@ -7,7 +7,7 @@ $app = [Reflection.Assembly]::LoadFrom($exe)
 if (![MikuShell.Log]::Test) { throw 'Expected isolated build' }
 $flags = [Reflection.BindingFlags]'NonPublic,Static'
 $instance = [Reflection.BindingFlags]'NonPublic,Instance'
-foreach ($key in 'Chibi','DotSkill','UpdateKey','Changes','Guide','LICENSE') {
+foreach ($key in 'Chibi','DotSkill','SingSkill','UpdateKey','Changes','Guide','LICENSE') {
     if ($app.GetManifestResourceNames() -cnotcontains "MikuShell.$key") { throw "Missing $key" }
 }
 if (($app.GetManifestResourceNames() -ccontains 'MikuEngine.dll') -eq [bool]$Lite) { throw 'Unexpected module configuration' }
@@ -64,6 +64,48 @@ try {
     if ($strip.Count -ne 2 -or $strip[1].PixelWidth -ne 16 -or !$strip[0].IsFrozen) { throw 'Sprite decode failed' }
 } finally { $stream.Dispose() }
 'OK sprite import'
+$demo = Join-Path ([MikuShell.Log]::Dir) 'Piapro'
+$sprite.GetMethod('ExportExamples',$flags).Invoke($null,@([string]$demo))
+foreach ($stem in 'Preview','Done','Ask','Approval','Talk-Preview','Talk-Done','Talk-Ask','Talk-Approval') {
+    $score = [xml][IO.File]::ReadAllText("$demo\$stem.vsqx")
+    if ($score.vsq4.vsTrack.vsPart.note.Count -lt 5 -or !(Test-Path "$demo\$stem.mid")) { throw "Missing Piapro example $stem" }
+}
+'OK Piapro examples'
+$allowed=$sprite.GetMethod('ClipAllowed',$flags)
+foreach ($bad in 'file:///C:/clip.wav','\\sample\file.wav','https://example.org/media.mp3','C:\fake.wav:payload') {
+    if ($allowed.Invoke($null,@($bad))) {throw 'Unsafe audio path'}
+}
+$wav = [string](Join-Path $demo 'silent-test.wav')
+[IO.File]::WriteAllBytes($wav,[Convert]::FromBase64String('UklGRigAAABXQVZFZm10IBAAAAABAAEARKwAAIhYAQACABAAZGF0YQQAAAAAAAAA'))
+if (!$allowed.Invoke($null,@([string]$wav))) {throw 'PCM header failed'}
+'OK local clip selection, no playback'
+$sing = $sprite.GetMethod('InstallSing',$flags)
+$has = $sprite.GetMethod('SingInstalled',$flags)
+function Test-SongInput([string]$Words,[int]$Expect) {
+    $start=[Diagnostics.ProcessStartInfo]::new($exe,'--miku-sing')
+    $start.UseShellExecute=$false
+    $start.RedirectStandardInput=$true
+    $start.CreateNoWindow=$true
+    $process=[Diagnostics.Process]::Start($start)
+    try {
+        $payload=[Text.Encoding]::UTF8.GetBytes($Words)
+        $process.StandardInput.BaseStream.Write($payload,0,$payload.Length)
+        $process.StandardInput.Close()
+        if (!$process.WaitForExit(6000) -or $process.ExitCode -ne $Expect) { throw "Song export exit $($process.ExitCode) expected $Expect" }
+    } finally { $process.Dispose() }
+}
+$kana = [string][char]0x3042 + [char]0x3044 + [char]0x3046
+try {
+    $sing.Invoke($null,@($true))
+    if (!$has.Invoke($null,@())) { throw 'Sing integration not installed in test profile' }
+    Test-SongInput $kana 0
+    if (!(Test-Path "$demo\Talk-Reply.vsqx")) {throw 'Conversational version missing'}
+    Test-SongInput 'bad INPUT' 2
+    $xml=[xml][IO.File]::ReadAllText("$demo\Reply.vsqx")
+    if (($xml.vsq4.vsTrack.vsPart.note.y -join '') -cne $kana) { throw 'Broken kana pipeline' }
+} finally { $sing.Invoke($null,@($false)) }
+Test-SongInput $kana 5
+'OK opt-in CLI, Japanese export and uninstall'
 $set=$sprite.GetMethod('Set',$flags)
 $read=$sprite.GetMethod('Enabled',$flags)
 try {
