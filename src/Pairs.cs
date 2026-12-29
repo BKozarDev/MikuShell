@@ -46,11 +46,11 @@ namespace MacShell
         }
         [DllImport("dwmapi.dll", EntryPoint = "DwmGetWindowAttribute")] static extern int Bounds(IntPtr h, int a, out RECT r, int size);
         [DllImport("user32.dll")] static extern bool IsZoomed(IntPtr h);
-        // Enlarged meanwhile: back to its place in the pair. Everything else is still there.
+        // Enlarged meanwhile, or back at the size it had before the pair: to its place in the pair. Everything else is still there.
         public static void Settle(WindowPair p) { Settle(p.A, p.AtA); Settle(p.B, p.AtB); }
         static void Settle(IntPtr h, RECT at)
         {
-            if (!IsZoomed(h) || Native.IsIconic(h)) return; Native.ShowWindow(h, 4); RECT all, seen; if (!Native.GetWindowRect(h, out all) || !Shown(h, out seen)) return; // SW_SHOWNOACTIVATE
+            if (Native.IsIconic(h)) return; if (IsZoomed(h)) Native.ShowWindow(h, 4); else if (!Away(h, at)) return; RECT all, seen; if (!Native.GetWindowRect(h, out all) || !Shown(h, out seen)) return; // SW_SHOWNOACTIVATE
             int l = at.Left - (seen.Left - all.Left), t = at.Top - (seen.Top - all.Top); Native.SetWindowPos(h, IntPtr.Zero, l, t, at.Right - at.Left + (all.Right - all.Left) - (seen.Right - seen.Left), at.Bottom - at.Top + (all.Bottom - all.Top) - (seen.Bottom - seen.Top), Native.SWP_NOACTIVATE | 4 | 0x4000); // NOZORDER, ASYNCWINDOWPOS
         }
     }

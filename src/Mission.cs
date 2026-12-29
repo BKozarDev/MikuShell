@@ -262,10 +262,11 @@ namespace MacShell
             var t = Tiles.LastOrDefault(x => seen(x.W.Handle)); if (t != null) Shell.Activate(t.W.Handle);
             else if (spaces) Native.SetForegroundWindow(Native.FindWindow("Progman", null));
         }
-        void Focus()
+        void Focus() { focusAt = Environment.TickCount; Front(); }
+        void Front()
         {
             POINT p; Native.GetCursorPos(out p);
-            var s = Stages.FirstOrDefault(x => x.Contains(p)) ?? Stages[0]; focusAt = Environment.TickCount; Native.SetForegroundWindow(s.Handle);
+            var s = Stages.FirstOrDefault(x => x.Contains(p)) ?? Stages[0]; Native.SetForegroundWindow(s.Handle);
         }
 
         // Our other visible topmost windows (Dock, top bars, their menus), topmost first.
@@ -450,8 +451,12 @@ namespace MacShell
             if (go || settle > 0) { away = 0; return; }
             IntPtr f = Native.GetForegroundWindow(); bool ours = Stages.Any(s => s.Handle == f); if (ours) focused = true;
             if (ours) { away = 0; return; }
-            // A full-screen game may give up the focus late.
-            if (!focused && (f == before || f == IntPtr.Zero)) { if (unchecked(Environment.TickCount - focusAt) >= 1500) Close(null, false); away = 0; return; }
+            // A full-screen game may give up the focus late. And Windows refuses it when the keys were let go in between, so it is asked for again.
+            if (!focused && (f == before || f == IntPtr.Zero))
+            {
+                int age = unchecked(Environment.TickCount - focusAt); away = 0; if (age >= 1500) Close(null, false); else if (age < 1200) { Shell.Claim(); Front(); }
+                return;
+            }
             if (++away >= (f == IntPtr.Zero ? 12 : 2)) Close(null, false);
         }
         static bool Held() { return (DockNative.GetAsyncKeyState(MissionNative.GetSystemMetrics(23) != 0 ? 2 : 1) & 0x8000) != 0; } // SM_SWAPBUTTON

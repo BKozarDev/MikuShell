@@ -124,9 +124,10 @@ namespace MacShell
         {
             var list = new StackPanel(); var host = new Window { Title = "MacShell toast test", WindowStyle = WindowStyle.None, ShowActivated = false, ShowInTaskbar = false, Width = 396, SizeToContent = SizeToContent.Height, Left = 800, Top = 700, Content = list }; var h = new WindowInteropHelper(host).EnsureHandle();
             var all = new Dictionary<string, FakeToast> { { "special", new FakeToast("NormalToastView", "", true) }, { "message", new FakeToast("NormalToastView", "") }, { "reminder", new FakeToast("PriorityToastView", "") }, { "reply", new FakeToast("NormalToastView", "") } }; var answer = new Button { Content = "r" }; AutomationProperties.SetAutomationId(answer, "BuddyButton"); all["reply"].Children.Add(answer); var ui = Dispatcher.CurrentDispatcher;
+            var typed = new FakeToast("NormalToastView", ""); var field = new TextBox { Height = 30 }; var go = new Button { Content = "s" }; AutomationProperties.SetAutomationId(go, "BuddyButton"); typed.Children.Add(field); typed.Children.Add(go); all["typed"] = typed; string got = ""; go.Click += delegate { got = field.Text; list.Children.Remove(typed); host.Hide(); };
             Func<string, string> run = line =>
             {
-                var w = line.Split(' '); if (w[0] == "window") return Native.Class(h) + "|" + h.ToInt64(); if (w[0] == "dismissed") return all[w[1]].Dismissed.ToString();
+                var w = line.Split(' '); if (w[0] == "window") return Native.Class(h) + "|" + h.ToInt64(); if (w[0] == "dismissed") return all[w[1]].Dismissed.ToString(); if (w[0] == "text") { field.Text = w[1]; field.CaretIndex = int.Parse(w[2]); return "ok"; } if (w[0] == "got") return got; if (w[0] == "caret") return field.CaretIndex + " " + field.Text;
                 if (w[0] == "put") { var t = all[w[1]]; t.Text(w[2]); if (!list.Children.Contains(t)) list.Children.Insert(w[1] == "reminder" ? list.Children.Count : 0, t); } else if (w[1] == "all") list.Children.Clear(); else list.Children.Remove(all[w[1]]);
                 list.UpdateLayout(); if (list.Children.Count > 0) host.Show(); else host.Hide(); return "ok";
             };

@@ -178,27 +178,87 @@ namespace MacShell
             if (holder != h || h == IntPtr.Zero) return; bool front = Native.GetForegroundWindow() == h; holder = IntPtr.Zero; Style(h, false); IntPtr b = Shell.Foreground; // the last one that is not ours
             if (front && Native.IsWindow(b) && Native.IsWindowVisible(b) && !Native.IsIconic(b) && !Shell.Cloaked(b)) { given = Environment.TickCount | 1; Native.SetForegroundWindow(b); }
         }
+        // After a reply in the toast of Windows (host), which had the keyboard: back to the window before it, unless a program has come to the front by itself.
+        public static void Back(IntPtr host, IntPtr to)
+        {
+            int n = 0; var t = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(60) }; t.Tick += delegate
+            {
+                IntPtr f = Native.GetForegroundWindow(); bool nobody = f == IntPtr.Zero || f == host || Native.Class(f) == "ApplicationManager_DesktopShellWindow";
+                if (++n > 25 || !nobody && f != to || f == to && n > 4) { t.Stop(); return; } if (nobody && Native.IsWindow(to) && Native.IsWindowVisible(to) && !Native.IsIconic(to) && !Shell.Cloaked(to)) { given = Environment.TickCount | 1; Shell.Claim(); Native.SetForegroundWindow(to); }
+            }; t.Start();
+        }
         static void Style(IntPtr h, bool on) { long ex = Native.GetWindowLongPtr(h, Native.GWL_EXSTYLE).ToInt64(); Native.SetWindowLongPtr(h, Native.GWL_EXSTYLE, new IntPtr(on ? ex & ~Native.WS_EX_NOACTIVATE : ex | Native.WS_EX_NOACTIVATE)); }
+    }
+
+    // Enter and Esc while the field of a toast of Windows has the keyboard: there they do nothing. UI thread; only as long as a reply is typed.
+    class NoteKeys : IDisposable
+    {
+        readonly LookNative.HookProc proc; IntPtr hook; int down;
+        public NoteKeys(IntPtr host, ReplyBox box)
+        {
+            var ui = Dispatcher.CurrentDispatcher; proc = delegate (int code, IntPtr w, IntPtr l)
+            {
+                if (code == 0)
+                {
+                    int vk = Marshal.ReadInt32(l), msg = w.ToInt32(); bool press = msg == 0x100 || msg == 0x104;
+                    if (!press && vk == down) { down = 0; return new IntPtr(1); }
+                    if (press && (vk == 13 || vk == 27) && (vk == down || Native.GetForegroundWindow() == host)) { if (vk != down) { down = vk; ui.BeginInvoke(new Action(delegate { if (hook == IntPtr.Zero) return; if (vk == 13) box.Done(); else box.Cancel(); })); } return new IntPtr(1); }
+                }
+                return LookNative.CallNextHookEx(IntPtr.Zero, code, w, l);
+            };
+            hook = LookNative.SetWindowsHookEx(13, proc, LookNative.GetModuleHandle(null), 0); if (hook == IntPtr.Zero) Log.Write("notes: no hook, error " + Marshal.GetLastWin32Error());
+        }
+        public void Dispose() { if (hook != IntPtr.Zero) LookNative.UnhookWindowsHookEx(hook); hook = IntPtr.Zero; }
     }
 
     // The field for a reply, in the card and in the list. Enter sends, Esc gives up.
     class ReplyBox : StackPanel
     {
-        public Action<string> Send; public Action Cancel, Grab; /* Grab: the keyboard, when another of our fields has it */ internal readonly TextBox Box; readonly MacText hint, bad; readonly MenuBarModule.FlatButton go; bool sending;
-        public ReplyBox(string about, string name)
+        public Action<string> Send; public Action Cancel, Grab; /* Grab: the keyboard, when another of our fields has it */ internal readonly TextBox Box; readonly MacText hint, bad; readonly MenuBarModule.FlatButton go; bool sending, over; readonly bool mirror; /* it is typed elsewhere, here it is only shown */ readonly Border caret; readonly Canvas marks; DispatcherTimer blink; int at, length;
+        public ReplyBox(string about, string name, bool mirror = false)
         {
+            this.mirror = mirror;
             Box = new TextBox { Background = Brushes.Transparent, BorderThickness = new Thickness(0), Foreground = Theme.Text, CaretBrush = Theme.Accent, SelectionBrush = Theme.Accent, FontFamily = Theme.Font, FontSize = 13, TextWrapping = TextWrapping.Wrap, MaxHeight = 70, MaxLength = 4000, ContextMenu = null, Padding = new Thickness(0), FocusVisualStyle = null, VerticalContentAlignment = VerticalAlignment.Center, VerticalScrollBarVisibility = ScrollBarVisibility.Hidden, Margin = new Thickness(9, 6, 34, 6) };
             AutomationProperties.SetName(Box, "Ответ: " + name); hint = MenuBarModule.Label(about.Length > 0 ? about : "Ответ", 13); hint.Foreground = Theme.SubText; hint.IsHitTestVisible = false; hint.TextTrimming = TextTrimming.CharacterEllipsis; hint.Margin = new Thickness(12, 0, 34, 0);
             var g = MenuBarModule.Glyph("\uE74A", 11); g.HorizontalAlignment = HorizontalAlignment.Center; g.Foreground = Theme.OnAccent; go = new MenuBarModule.FlatButton(g, new Thickness(0), 11) { Width = 22, Height = 22, NormalBrush = Theme.Accent, HoverBrush = Theme.Accent, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(0, 0, 4, 4), IsEnabled = false }; AutomationProperties.SetName(go, "Отправить"); go.Click += delegate { Done(); };
             bad = MenuBarModule.Label("", Theme.CaptionSize); bad.Foreground = Theme.ErrorText; bad.TextWrapping = TextWrapping.Wrap; bad.Margin = new Thickness(4, 4, 4, 0); bad.Visibility = Visibility.Collapsed;
             Children.Add(new Border { MinHeight = 30, CornerRadius = new CornerRadius(15), Background = Theme.Hover, BorderBrush = Theme.CardStroke, BorderThickness = new Thickness(1), Child = new Grid { Children = { hint, Box, go } } }); Children.Add(bad);
-            Box.PreviewMouseDown += delegate { if (Grab != null) Grab(); }; bad.FontWeight = FontWeights.Medium;
+            if (mirror)
+            {
+                Box.Focusable = false; Box.IsReadOnly = true; Box.Cursor = Cursors.IBeam; caret = new Border { Width = 1.5, Background = Theme.Accent, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top, IsHitTestVisible = false, Visibility = Visibility.Collapsed };
+                marks = new Canvas { IsHitTestVisible = false, Opacity = 0.4 }; ((Grid)Box.Parent).Children.Insert(0, marks); ((Grid)Box.Parent).Children.Add(caret); blink = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(530) }; blink.Tick += delegate { caret.Opacity = 1 - caret.Opacity; }; Unloaded += delegate { blink.Stop(); }; Box.SizeChanged += delegate { Caret(); }; Box.AddHandler(ScrollViewer.ScrollChangedEvent, new ScrollChangedEventHandler(delegate { Caret(); }));
+            }
+            Box.PreviewMouseDown += delegate (object s, MouseButtonEventArgs e) { if (mirror) e.Handled = true; if (over) Copy(); else if (Grab != null) Grab(); }; bad.FontWeight = FontWeights.Medium;
             Box.TextChanged += delegate { hint.Visibility = Box.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed; go.IsEnabled = !sending && Box.Text.Trim().Length > 0; };
             Box.PreviewKeyDown += delegate (object s, KeyEventArgs e) { if (e.Key == System.Windows.Input.Key.Enter) { e.Handled = true; Done(); } else if (e.Key == System.Windows.Input.Key.Escape) { e.Handled = true; Cancel(); } };
         }
         public string Text { get { return Box.Text; } } public bool Sending { get { return sending; } }
-        void Done() { string t = Box.Text.Trim(); if (sending || t.Length == 0) return; Busy(true); Send(t); }
-        void Busy(bool on) { sending = on; Box.IsReadOnly = on; Box.Opacity = on ? Theme.DisabledOpacity : 1; go.IsEnabled = !on && Box.Text.Trim().Length > 0; if (on) bad.Visibility = Visibility.Collapsed; }
+        internal void Done() { string t = Box.Text.Trim(); if (sending || over || t.Length == 0 && !mirror) return; Busy(true); Send(t); }
+        // What the field of Windows says now.
+        public void Mirror(ToastReader.Typed s)
+        {
+            if (over) return; if (Box.Text != s.Text) Box.Text = s.Text; int all = Box.Text.Length; at = Math.Min(s.At, all); length = s.Keys ? Math.Min(s.Length, all - at) : 0; bool on = s.Keys && s.Length == 0;
+            caret.Visibility = on ? Visibility.Visible : Visibility.Collapsed; caret.Opacity = 1; blink.Stop(); if (on) blink.Start(); Box.UpdateLayout(); int line = Box.GetLineIndexFromCharacterIndex(at); if (line >= 0) Box.ScrollToLine(line); Caret();
+        }
+        void Caret()
+        {
+            marks.Children.Clear(); int end = at + length; if (end > Box.Text.Length) return; // the text has just changed, it is asked again
+            for (int i = at; i < end;)
+            {
+                int line = Box.GetLineIndexFromCharacterIndex(i), last = line < 0 ? -1 : Math.Min(end, Box.GetCharacterIndexFromLineIndex(line) + Box.GetLineLength(line)); if (last <= i) break;
+                Rect a = Box.GetRectFromCharacterIndex(i), b = Box.GetRectFromCharacterIndex(last - 1, true); i = last; if (a.IsEmpty || b.IsEmpty || a.Top < -1 || a.Bottom > Box.ActualHeight + 1) continue;
+                var m = new Border { Width = Math.Max(0, b.Right - a.Left), Height = a.Height, Background = Theme.Accent }; Canvas.SetLeft(m, Box.Margin.Left + a.Left); Canvas.SetTop(m, Box.Margin.Top + a.Top); marks.Children.Add(m);
+            }
+            if (caret.Visibility != Visibility.Visible) return; var r = Box.GetRectFromCharacterIndex(at); if (r.IsEmpty) return; caret.Height = r.Height; caret.Margin = new Thickness(Box.Margin.Left + r.Left, Box.Margin.Top + r.Top, 0, 0);
+        }
+        // Windows has put its toast away before the reply was sent. The text is still here.
+        public void Over()
+        {
+            if (over) return; over = true; Busy(false); go.IsEnabled = false; caret.Visibility = Visibility.Collapsed; marks.Children.Clear(); length = 0; blink.Stop(); Box.Cursor = Cursors.Hand; bad.Visibility = Visibility.Visible;
+            bad.Text = Box.Text.Trim().Length > 0 ? "Windows закрыла уведомление. Нажмите на текст, чтобы скопировать его." : "Windows закрыла уведомление. Ответьте в самой программе.";
+        }
+        void Copy() { if (Box.Text.Trim().Length == 0) return; try { Clipboard.SetText(Box.Text); bad.Text = "Текст скопирован."; } catch (Exception e) { NotesSystem.Fail("copy", e); } }
+        internal void Busy(bool on) { sending = on; Box.IsReadOnly = on || mirror; Box.Opacity = on ? Theme.DisabledOpacity : 1; go.IsEnabled = !on && Box.Text.Trim().Length > 0; if (on) bad.Visibility = Visibility.Collapsed; }
         // What was typed stays.
         public void Failed(string why) { Busy(false); bad.Text = why; bad.Visibility = Visibility.Visible; }
         public void Begin() { Dispatcher.BeginInvoke(DispatcherPriority.Input, new Action(delegate { Box.Focus(); Keyboard.Focus(Box); })); }

@@ -555,6 +555,8 @@ namespace MacShell
                 list.Add(new AppWindow { Handle = h, Pid = pid, Title = t, ExePath = Native.ProcessPath(pid), Aumid = WindowAumid(h) });
                 return true;
             }, IntPtr.Zero);
+            // In front of a window that does not answer Windows puts a picture of it, and both are there: one is enough.
+            foreach (var g in list.Where(w => Native.Class(w.Handle) == "Ghost").ToList()) { IntPtr real = DockNative.HungWindowFromGhostWindow(g.Handle); list.RemoveAll(w => w.Handle == real); }
             return list;
         }
         static bool IsApp(IntPtr h, bool elsewhere, out string t, out uint pid)

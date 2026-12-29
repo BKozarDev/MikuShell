@@ -1029,7 +1029,7 @@ namespace MacShell
                         return;
                     }
                     if (!Native.IsWindow(h) || GenieNative.IsHungAppWindow(h)) continue;
-                    if (show && !Native.ShowWindow(h, 4) && Native.IsIconic(h)) Shell.Show(h, 4, 0xF120); // SW_SHOWNOACTIVATE
+                    if (show && Native.IsIconic(h) && !Native.ShowWindow(h, 4) && Native.IsIconic(h)) Shell.Show(h, 4, 0xF120); // SW_SHOWNOACTIVATE; a window at the edge of the screen that is up already would lose its place by it
                     if (OnTop(h) || OnTop(above)) { if (!OnTop(h)) above = h; continue; }
                     Native.SetWindowPos(h, above, 0, 0, 0, 0, Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE); above = h;
                 }

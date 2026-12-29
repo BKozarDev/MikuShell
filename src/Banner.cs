@@ -13,6 +13,7 @@ using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows;
 using System.Windows.Automation;
+using System.Windows.Automation.Text;
 using System.Windows.Controls;
 using System.Windows.Interop;
 using System.Windows.Media;
@@ -21,13 +22,13 @@ using System.Windows.Threading;
 
 namespace MacShell
 {
-    class Toast { public readonly DateTime Came = DateTime.Now; public ImageSource Picture; public Action Click, Verb; /* its button */ public int Stay; public Func<Toast, bool> Again; /* before it is shown a second time: false when it makes no sense any more */ /* these only for a card of our own, see BannerWindow.Own; Stay: ms, 0 is the usual time. A card with a time of its own gives way to no other */ public int Number; public bool Hard, Lasting; /* it stays until it is answered */ public string Key, View; /* View: its place in the window of Windows, Key: with the text */ public string Sender = "", Title = "", Body = ""; public List<string> Buttons = new List<string>(); public bool Reply; }
+    class Toast { public readonly DateTime Came = DateTime.Now; public ImageSource Picture; public Action Click, Verb; /* its button */ public int Stay; public Func<Toast, bool> Again; /* before it is shown a second time: false when it makes no sense any more */ /* these only for a card of our own, see BannerWindow.Own; Stay: ms, 0 is the usual time. A card with a time of its own gives way to no other */ public int Number; public bool Hard, Lasting; /* it stays until it is answered */ public string Key, View; /* View: its place in the window of Windows, Key: with the text */ public string Sender = "", Title = "", Body = ""; public List<string> Buttons = new List<string>(); public bool Reply, Field; /* Field: the toast of Windows can take the text itself */ }
 
     // On its own thread: the program that shows toasts can be slow to answer.
     class ToastReader
     {
         public Action<List<Toast>> Found; public Action Gone;       // called on the reader's thread; Found: all that are up now, whenever something has changed
-        class Held { public Toast Toast; public AutomationElement View, Dismiss; public List<AutomationElement> Verbs = new List<AutomationElement>(); }
+        class Held { public Toast Toast; public AutomationElement View, Dismiss, Edit, Go; public int Fields; public List<AutomationElement> Verbs = new List<AutomationElement>(); }
         int since; volatile bool busy, pressing; public bool Stuck { get { return busy && unchecked(Environment.TickCount - since) > (pressing ? 4000 : 1500); } } // Windows does not answer; a press may take UI Automation two seconds, although it has long worked
         internal static double LastMs; internal static string LastWhy; // for the tests
         readonly AutoResetEvent wake = new AutoResetEvent(false); readonly ConcurrentQueue<Action> jobs = new ConcurrentQueue<Action>(); readonly CacheRequest what; readonly Thread thread; volatile bool ended; long host;
@@ -50,16 +51,50 @@ namespace MacShell
                 catch (Exception e) { NotesSystem.Fail("press", e); } done(ok);
             }); wake.Set();
         }
+        // ---- a reply through the toast itself, for programs that take no presses from outside (NoteActs.cs). Windows gives the keyboard to
+        // the field of the toast, off the screen, and to nothing else as long as it is up; so it is typed in there, and the card shows what it says.
+        // Windows closes a toast in which nothing was typed for five seconds: until then the same text is put in once more.
+        public class Typed { public string Text = ""; public int At, Length; /* the caret, or what is marked */ public bool Keys; /* the keyboard is there */ }
+        const int Idle = 3000; string talk; Action<Typed> heard; Typed said; int stirred;
+        static bool Same(Typed a, Typed b) { return a != null && a.Text == b.Text && a.At == b.At && a.Length == b.Length && a.Keys == b.Keys; }
+        public IntPtr Host { get { return new IntPtr(Interlocked.Read(ref host)); } }
+        // heard: on the reader's thread; null: the toast has gone.
+        public void Type(string view, Action<Typed> heard) { jobs.Enqueue(delegate { talk = view; this.heard = heard; said = null; stirred = Environment.TickCount; try { var x = Talk(); if (x != null) x.Edit.SetFocus(); } catch (Exception e) { NotesSystem.Fail("type", e); } }); wake.Set(); }
+        public void Hush() { jobs.Enqueue(delegate { talk = null; heard = null; said = null; }); wake.Set(); }
+        Held Talk() { return held.FirstOrDefault(i => i.Toast.View == talk && i.Edit != null && i.Go != null); }
+        public void Send(Action<bool> done)
+        {
+            jobs.Enqueue(delegate
+            {
+                bool ok = false; try { Thread.Sleep(40); /* the last letters are still on their way */ var x = Talk(); if (x != null && ((ValuePattern)x.Edit.GetCurrentPattern(ValuePattern.Pattern)).Current.Value.Trim().Length > 0) { if (x.Go.Cached.ProcessId > 0) DockNative.AllowSetForegroundWindow(x.Go.Cached.ProcessId); ((InvokePattern)x.Go.GetCurrentPattern(InvokePattern.Pattern)).Invoke(); ok = true; talk = null; } }
+                catch (Exception e) { NotesSystem.Fail("send", e); } done(ok);
+            }); wake.Set();
+        }
+        static TextPatternRange Before(TextPattern p, TextPatternRange to) { var r = p.DocumentRange.Clone(); r.MoveEndpointByRange(TextPatternRangeEndpoint.End, to, TextPatternRangeEndpoint.Start); return r; }
+        void Listen()
+        {
+            if (talk == null || heard == null) return; var x = Talk(); if (x == null) { var h = heard; talk = null; heard = null; h(null); return; }
+            var v = (ValuePattern)x.Edit.GetCurrentPattern(ValuePattern.Pattern); var n = new Typed { Text = v.Current.Value, Keys = Native.GetForegroundWindow() == Host }; object o; TextPattern p = x.Edit.TryGetCurrentPattern(TextPattern.Pattern, out o) ? (TextPattern)o : null; TextPatternRange mark = null;
+            if (p != null) { var s = p.GetSelection(); if (s.Length > 0) { mark = s[0]; n.At = Before(p, mark).GetText(-1).Length; n.Length = mark.GetText(-1).Length; } } if (mark == null) n.At = n.Text.Length;
+            if (said == null || said.Text != n.Text || said.Keys != n.Keys) stirred = Environment.TickCount;
+            else if (n.Keys && unchecked(Environment.TickCount - stirred) > Idle)
+            {
+                stirred = Environment.TickCount; v.SetValue(n.Text); // the caret jumps to the beginning
+                if (p != null) { var r = p.DocumentRange.Clone(); r.MoveEndpointByUnit(TextPatternRangeEndpoint.Start, TextUnit.Character, n.At); r.MoveEndpointByRange(TextPatternRangeEndpoint.End, r, TextPatternRangeEndpoint.Start); if (n.Length > 0) r.MoveEndpointByUnit(TextPatternRangeEndpoint.End, TextUnit.Character, n.Length); r.Select(); }
+            }
+            if (!Same(said, n)) { said = n; heard(n); }
+        }
         void Run()
         {
             while (!ended)
             {
-                wake.WaitOne(!watching ? Timeout.Infinite : !given || again ? 40 : hard ? 1000 : 400); if (ended) return; since = Environment.TickCount; busy = true; Action job; pressing = true; while (jobs.TryDequeue(out job)) job(); since = Environment.TickCount; pressing = false;
+                wake.WaitOne(!watching ? Timeout.Infinite : !given || again || talk != null ? 40 : hard ? 1000 : 400); if (ended) return; since = Environment.TickCount; busy = true; Action job; pressing = true; while (jobs.TryDequeue(out job)) job(); since = Environment.TickCount; pressing = false;
                 try { Step(new IntPtr(Interlocked.Read(ref host))); } catch (Exception e) { if (watching && ++tries == 7) { NotesSystem.Fail("banner", e); Unread("error"); } } // a toast that is just closing also ends here
+                try { Listen(); } catch (Exception e) { if (talk != null && ++deaf == 25) { NotesSystem.Fail("listen", e); var h = heard; talk = null; heard = null; if (h != null) h(null); } if (talk == null) deaf = 0; }
                 busy = false;
             }
         }
-        bool hard;
+        int deaf; bool hard;
         void Give(List<Held> l, string all, string why) { bool was = hard; given = true; again = false; held = l; hard = l.Any(i => i.Toast.Hard); key = all; if (hard && (!was || why != LastWhy)) Log.Write("notes: Windows shows this one: " + why); LastWhy = why; if (Found != null) Found(l.Select(i => i.Toast).ToList()); }
         void Unread(string why) { Give(new List<Held> { new Held { Toast = new Toast { Hard = true, Key = "", View = "" } } }, "", why); }
         internal static bool Visible(IntPtr h) { RECT r; int c; return h != IntPtr.Zero && Native.IsWindowVisible(h) && Native.GetWindowRect(h, out r) && r.Height > 2 && r.Width > 2 && (DwmGetWindowAttribute(h, 14, out c, 4) != 0 || c == 0); }
@@ -81,37 +116,37 @@ namespace MacShell
             if (!watching) { watching = true; given = again = hard = false; tries = 0; }
             var w = Stopwatch.StartNew(); AutomationElement root; using (what.Activate()) root = AutomationElement.FromHandle(h);
             var views = new List<AutomationElement>(); Views(root, views, 0); if (views.Count == 0) { if (!given && ++tries == 9) Unread("nothing found"); return; } // it is still being built
-            typing = Native.GetForegroundWindow() == h; var l = new List<Held>(); string why = null; bool unready = false;
+            typing = talk == null && Native.GetForegroundWindow() == h; var l = new List<Held>(); string why = null; bool unready = false;
             foreach (var view in views) { string id = string.Join(".", view.GetRuntimeId()); l.Add(new Held { View = view, Toast = new Toast { View = id, Key = id + "\n" + view.Cached.Name, Lasting = view.Cached.AutomationId != "NormalToastView" } }); }
             string all = string.Join("\n\n", l.Select(i => i.Toast.Key)); if (given && all == key) { tries = 0; again = false; return; }
             foreach (var i in l)
             {
                 var t = i.Toast; bool odd = !SupportsView(i.View.Cached.AutomationId); odd_ = odd ? "unknown view" : null;
-                if (!odd) Take(i.View, t, i.Verbs, ref i.Dismiss, ref odd);
+                if (!odd) Take(i.View, i, ref odd); t.Field = i.Fields == 1 && i.Edit != null && i.Go != null;
                 bool empty = t.Title.Length == 0 && t.Body.Length == 0; if (!odd && empty) { unready = true; odd_ = "no text"; }
                 // A reminder can stay up indefinitely. Never strand its dismissal off screen.
                 if (!odd && t.Lasting && i.Dismiss == null) { unready = odd = true; odd_ = "missing dismissal"; }
                 t.Hard = odd || empty || t.Buttons.Count + (t.Reply ? 1 : 0) > 3; if (t.Hard && why == null) why = "special, " + (odd_ ?? (odd ? "a control" : t.Buttons.Count + " buttons, reply " + t.Reply));
             }
-            if (unready && ++tries <= 8) { again = true; return; }
+            if (unready && ++tries <= (odd_ == "no text" ? 20 : 8)) { again = true; return; } // one that comes right after another can take half a second to get its text
             tries = 0; LastMs = w.Elapsed.TotalMilliseconds; Give(l, all, why ?? "banner");
         }
         static void Views(AutomationElement e, List<AutomationElement> l, int depth) { foreach (AutomationElement c in e.CachedChildren) if (c.Cached.ClassName == "FlexibleToastView") l.Add(c); else if (depth < 4) Views(c, l, depth + 1); }
         bool typing; // the user is in the toast of Windows itself
-        void Take(AutomationElement e, Toast t, List<AutomationElement> verbs, ref AutomationElement dismiss, ref bool odd)
+        void Take(AutomationElement e, Held x, ref bool odd)
         {
-            foreach (AutomationElement c in e.CachedChildren)
+            var t = x.Toast; foreach (AutomationElement c in e.CachedChildren)
             {
                 var i = c.Cached; var type = i.ControlType; string name = (i.Name ?? "").Trim();
                 if (type == ControlType.Button)
                 {
-                    if (i.AutomationId == "DismissButton") dismiss = c; else if (i.AutomationId == "VerbButton") { t.Buttons.Add(name); verbs.Add(c); } else if (i.AutomationId == "BuddyButton") t.Reply = true; else if (i.AutomationId != "SettingsButton" && !i.IsOffscreen) { odd = true; odd_ = "a button"; }
+                    if (i.AutomationId == "DismissButton") x.Dismiss = c; else if (i.AutomationId == "VerbButton") { t.Buttons.Add(name); x.Verbs.Add(c); } else if (i.AutomationId == "BuddyButton") { t.Reply = true; x.Go = c; } else if (i.AutomationId != "SettingsButton" && !i.IsOffscreen) { odd = true; odd_ = "a button"; }
                 }
                 // A field to answer in: the banner has a button for it, which brings up the toast. Where the toast is just now says nothing: it is often read before it has been moved out of sight.
-                else if (type == ControlType.Edit || type == ControlType.ComboBox) { if (typing) { odd = true; odd_ = "typing"; } else t.Reply = true; }
+                else if (type == ControlType.Edit || type == ControlType.ComboBox) { x.Fields++; if (type == ControlType.Edit) x.Edit = c; if (typing) { odd = true; odd_ = "typing"; } else t.Reply = true; }
                 else if (type == ControlType.ProgressBar) { odd = true; odd_ = "progress"; }
                 else if (type == ControlType.Text) { if (name.Length == 0) continue; if (i.AutomationId == "SenderName") t.Sender = name; else if (i.AutomationId == "Title") t.Title = name; else t.Body += (t.Body.Length > 0 ? "\n" : "") + name; }
-                else if (type != ControlType.Image) Take(c, t, verbs, ref dismiss, ref odd);
+                else if (type != ControlType.Image) Take(c, x, ref odd);
             }
         }
     }
@@ -281,10 +316,10 @@ namespace MacShell
         // The toast of Windows has gone, and its buttons with it. Under the mouse the banner waits, and it stays long enough to be read.
         public void Gone()
         {
-            if (!open || gone) return; gone = true; if (writing != null) return; if (actions != null) actions.IsEnabled = false; int left = 3000 - unchecked(Environment.TickCount - shownAt); if (left > 0) Wait(left); else if (!root.IsMouseOver) Out();
+            if (!open || gone) return; gone = true; if (writing != null) { if (there && !writing.Sending) writing.Over(); return; } if (actions != null) actions.IsEnabled = false; int left = 3000 - unchecked(Environment.TickCount - shownAt); if (left > 0) Wait(left); else if (!root.IsMouseOver) Out();
         }
         void Wait(int ms) { leave.Stop(); if (writing != null) return; leave.Interval = TimeSpan.FromMilliseconds(ms); leave.Start(); }
-        public void Out() { if (!open) return; open = false; writing = null; NotesFocus.Give(hwnd); leave.Stop(); late.Stop(); if (hidden) { CompositionTarget.Rendering -= Frame; Vanish(); } else Go(Travel); }
+        public void Out() { if (!open) return; open = false; writing = null; Unhand(); NotesFocus.Give(hwnd); leave.Stop(); late.Stop(); if (hidden) { CompositionTarget.Rendering -= Frame; Vanish(); } else Go(Travel); }
         void Frame(object s, EventArgs e)
         {
             if (hidden) { if (++frames >= 2) Reveal(); return; }
@@ -299,19 +334,35 @@ namespace MacShell
         void Go(double target) { from = shift; to = target; run.Restart(); CompositionTarget.Rendering -= Frame; CompositionTarget.Rendering += Frame; }
         void Shift(double x) { shift = x; slide.X = x; double k = mon.Scale; if (glass != null) glass.Shape(x * k, (x + Wide) * k, Math.Round(high * k), Radius * k); }
         void Vanish() { win.Hide(); Native.ShowWindow(plate.Handle, Native.SW_HIDE); panel.Child = null; now = null; note = null; place = null; actions = null; shift = Travel; cross.Opacity = 0; } // the text goes with it
-        public void Dispose() { if (disposed) return; disposed = true; NotesFocus.Give(hwnd); all.Remove(this); if (lower == this) lower = null; leave.Stop(); late.Stop(); open = false; CompositionTarget.Rendering -= Frame; worker.Stop(); panel.Child = null; now = null; if (glass != null) glass.Dispose(); plate.DestroyHandle(); win.Close(); }
+        public void Dispose() { if (disposed) return; disposed = true; Unhand(); NotesFocus.Give(hwnd); all.Remove(this); if (lower == this) lower = null; leave.Stop(); late.Stop(); open = false; CompositionTarget.Rendering -= Frame; worker.Stop(); panel.Child = null; now = null; if (glass != null) glass.Dispose(); plate.DestroyHandle(); win.Close(); }
 
         // ---- a reply in the card. The program gets it directly (NoteActs.cs), the toast of Windows is only put away afterwards.
         ReplyBox writing; Note note; // note: this toast in the list of Windows
         internal string Answering { get { return writing == null || !open || now == null ? null : now.Key; } }
+        List<UIElement> Field(ReplyBox b)
+        {
+            leave.Stop(); writing = b; b.Margin = new Thickness(13, 0, 13, 13); var row = actions.Children.OfType<UIElement>().ToList(); actions.Children.Clear(); actions.Children.Add(b);
+            double was = 0; b.SizeChanged += delegate { if (writing == b && Math.Abs(b.ActualHeight - was) > 0.5) { was = b.ActualHeight; Place(); } }; return row;
+        }
         void Write()
         {
-            var t = now; var n = note; if (t == null || writing != null || actions == null) return; leave.Stop(); var b = writing = new ReplyBox(n.Acts.Hint, t.Sender) { Margin = new Thickness(13, 0, 13, 13), Grab = delegate { NotesFocus.Take(hwnd); } }; var row = actions.Children.OfType<UIElement>().ToList(); actions.Children.Clear(); actions.Children.Add(b);
-            double was = 0; b.SizeChanged += delegate { if (writing == b && Math.Abs(b.ActualHeight - was) > 0.5) { was = b.ActualHeight; Place(); } };
+            var t = now; var n = note; if (t == null || writing != null || actions == null) return; var b = new ReplyBox(n.Acts.Hint, t.Sender) { Grab = delegate { NotesFocus.Take(hwnd); } }; var row = Field(b);
             b.Cancel = delegate { if (writing != b) return; writing = null; NotesFocus.Give(hwnd); if (gone) { Out(); return; } actions.Children.Clear(); foreach (var r in row) actions.Children.Add(r); Place(); };
             b.Send = s => b.Deliver(n, s, () => writing == b, delegate { ReplyBox.Away(NotesModule.Source, n); if (!gone) reader.Press(-2, t.Key, ok => { }); stack.Closed(t); Out(); });
             Place(); NotesFocus.Take(hwnd); b.Begin();
         }
+        // The same card for a program that takes no presses: the toast of Windows has the keyboard, ToastReader.Type.
+        bool there; IntPtr before; NoteKeys keys;
+        void WriteThere()
+        {
+            var t = now; if (t == null || gone || writing != null || actions == null) return; var b = new ReplyBox("", t.Sender, true); Field(b); there = true; before = Shell.Behind; keys = new NoteKeys(reader.Host, b);
+            Action<ToastReader.Typed> heard = s => ui.BeginInvoke(new Action(delegate { if (writing != b || disposed) return; if (s != null) b.Mirror(s); else if (!b.Sending) b.Over(); }));
+            b.Grab = delegate { if (!gone) reader.Type(t.View, heard); };
+            b.Cancel = delegate { if (writing != b) return; if (!gone) reader.Press(-2, t.Key, ok => { }); Away(); };
+            b.Send = s => reader.Send(ok => ui.BeginInvoke(new Action(delegate { if (writing != b || disposed) return; if (ok) { stack.Closed(t); Out(); } else if (gone) b.Over(); else if (b.Box.Text.Trim().Length == 0) b.Busy(false); /* Enter in an empty field */ else b.Failed("Не отправилось. Откройте программу и ответьте в ней."); })));
+            Place(); reader.Type(t.View, heard);
+        }
+        void Unhand() { if (!there) return; there = false; keys.Dispose(); keys = null; reader.Hush(); NotesFocus.Back(reader.Host, before); }
         static string Flat(string s) { return string.Join(" ", (s ?? "").Split(new[] { ' ', '\n', '\r', '\t', '\u00A0' }, StringSplitOptions.RemoveEmptyEntries)); }
         // Which one in the list this toast is: by the program, the whole text and the time. Two alike, for example with hidden texts, could be from two chats: none then.
         internal static Note Find(Toast t, List<Note> l)
@@ -336,7 +387,7 @@ namespace MacShell
             if (t.Body.Length > 0) { var b = MenuBarModule.Label(t.Body, 12.5); b.TextWrapping = TextWrapping.Wrap; b.LineHeight = 16; b.MaxHeight = 64; b.ClipToBounds = true; b.Margin = new Thickness(0, 2, 0, 0); b.HorizontalAlignment = HorizontalAlignment.Left; text.Children.Add(b); }
             place = new Border { Width = 38, Height = 38, Margin = new Thickness(0, 0, 11, 0), VerticalAlignment = VerticalAlignment.Center }; DockPanel.SetDock(place, Dock.Left);
             var card = new MenuBarModule.FlatButton(new DockPanel { Children = { place, text } }, new Thickness(13, 12, 14, 12), Radius) { HoverBrush = Brushes.Transparent, MinHeight = 64, HorizontalContentAlignment = HorizontalAlignment.Stretch }; AutomationProperties.SetName(card, t.Sender + ": " + first); card.Click += delegate { Open(-1); };
-            actions = null; var all = new StackPanel { Children = { card } }; var names = new List<KeyValuePair<string, Action>>(); if (t.Reply) names.Add(new KeyValuePair<string, Action>("Ответить…", delegate { if (Early) return; if (note != null && note.Acts != null && note.Acts.Reply != null) Write(); else if (!gone) { toasts.Native(t); Out(); } }));
+            actions = null; var all = new StackPanel { Children = { card } }; var names = new List<KeyValuePair<string, Action>>(); if (t.Reply) names.Add(new KeyValuePair<string, Action>("Ответить…", delegate { if (Early) return; if (note != null && note.Acts != null && note.Acts.Reply != null) Write(); else if (!gone && t.Field) WriteThere(); else if (!gone) { toasts.Native(t); Out(); } }));
             for (int i = 0; i < t.Buttons.Count && names.Count < 3; i++) { int n = i; names.Add(new KeyValuePair<string, Action>(t.Buttons[i], delegate { Open(n); })); }
             if (names.Count > 0)
             {
