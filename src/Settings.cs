@@ -117,6 +117,7 @@ namespace MacShell
             PreviewKeyDown += delegate (object s, KeyEventArgs e) { if (e.Key == Key.Escape) Close(); };
             poll = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(200) }; poll.Tick += delegate { Sync(); }; poll.Start(); Closed += delegate { poll.Stop(); };
             Loaded += delegate { PollUpdates(true); };
+            Program.ConnectCompanion(this);
             Closing += delegate (object sender, System.ComponentModel.CancelEventArgs e) { if (preparingRestart) e.Cancel = true; };
             Closed += delegate { updatesClosed = true; updateTask?.Cancel(); };
         }

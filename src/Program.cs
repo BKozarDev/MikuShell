@@ -25,6 +25,11 @@ namespace MacShell
         {
             int companionResult;
             if (MikuCompanion.TryCommand(args, out companionResult)) return companionResult;
+            if (args.Length == 1 && args[0] == "--companion")
+            {
+                Signal(".ShowCompanion");
+                args[0] = "--settings";
+            }
             if (args.Length > 0 && args[0] == "--apply-update") return UpdateInstaller.Worker(args);
             if (args.Length == 2 && args[0] == "--watchdog") return Watchdog(int.Parse(args[1]));
             bool given = args.Length > 0; string cmd = given ? args[0] : "";
@@ -34,22 +39,14 @@ namespace MacShell
             if (cmd == "--quit") { Leave(); return Taskbar.Lost ? 1 : 0; }
             if (cmd == "--off") return ShowWindow("Off", "Выключить MacShell", delegate { return new OffWindow(); });
             if (Startup.Installed && (!given || (cmd == "--autostart" && args.Length == 1)) && !Running() && UpdateInstaller.TryQueued()) return 0;
-            if (cmd == "--settings" || cmd == "--companion" || cmd == "--updates" || cmd == "--calendar" || (!given && Running()))
+            if (cmd == "--settings" || cmd == "--updates" || cmd == "--calendar" || (!given && Running()))
             {
                 if (!Running()) Process.Start(new ProcessStartInfo(typeof(Program).Assembly.Location, "--autostart --from-settings") { UseShellExecute = false });
                 if (cmd == "--updates") Signal(".ShowUpdates");
-                if (cmd == "--companion") Signal(".ShowCompanion");
                 return ShowWindow("Settings", SettingsWindow.Name_, delegate
                 {
                     var w = new SettingsWindow(delegate { Signal(".Changed"); });
                     if (cmd == "--updates") w.ShowUpdates(); if (cmd == "--calendar") w.ShowCalendar();
-                    if (cmd == "--companion") w.Show(SettingsWindow.CompanionTab);
-                    var companion = new EventWaitHandle(false, EventResetMode.AutoReset, Name + ".ShowCompanion");
-                    var companionWait = ThreadPool.RegisterWaitForSingleObject(companion, delegate
-                    {
-                        w.Dispatcher.BeginInvoke(new Action(delegate { if (w.IsVisible) w.Show(SettingsWindow.CompanionTab); }));
-                    }, null, -1, false);
-                    w.Closed += delegate { companionWait.Unregister(null); companion.Dispose(); };
                     var request = new EventWaitHandle(false, EventResetMode.AutoReset, Name + ".ShowUpdates");
                     var wait = ThreadPool.RegisterWaitForSingleObject(request, delegate
                     {
@@ -66,6 +63,17 @@ namespace MacShell
                 if (!created) { Log.Write("already running"); return 0; }
                 return Run(args, quit, changed);
             }
+        }
+
+        internal static void ConnectCompanion(SettingsWindow w)
+        {
+            if (Array.IndexOf(Environment.GetCommandLineArgs(), "--companion") >= 0) w.Show(SettingsWindow.CompanionTab);
+            var request = new EventWaitHandle(false, EventResetMode.AutoReset, Name + ".ShowCompanion");
+            var wait = ThreadPool.RegisterWaitForSingleObject(request, delegate
+            {
+                w.Dispatcher.BeginInvoke(new Action(delegate { if (w.IsVisible) w.Show(SettingsWindow.CompanionTab); }));
+            }, null, -1, false);
+            w.Closed += delegate { wait.Unregister(null); request.Dispose(); };
         }
 
         // The settings and the question before switching off are windows of their own process; a second start shows the first window.
