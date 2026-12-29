@@ -139,6 +139,19 @@ namespace MacShell
             c.Show(toast("напоминание", 9000), true); Pump(400); centre = true; BannerWindow.Hush(true); Pump(500); Check(!c.IsOpen && !c.Idle, "reminder stays beside the centre"); centre = false; BannerWindow.Hush(false); Pump(400); Check(c.IsOpen, "reminder lost"); BannerWindow.Hush(true); Pump(400); still = false; BannerWindow.Hush(false); Pump(300); Check(c.Idle, "late reminder"); NotesModule.OpenForTests = null; other.Dispose(); c.Dispose();
         }
 
+        // "Connect" leads to the place in Google where the address is; with a calendar connected it does not.
+        static void GooglePage()
+        {
+            var opened = new List<string>(); var real = SettingsWindow.Browse; SettingsWindow.Browse = opened.Add; File.Delete(CalendarLinks.FileName); var s = new SettingsWindow(delegate { }) { WindowStartupLocation = WindowStartupLocation.Manual, Left = -32000, Top = -32000, ShowInTaskbar = false, ShowActivated = false };
+            try
+            {
+                s.ShowCalendar(); ((Window)s).Show(); Pump(300); Check(opened.Count == 1 && opened[0] == "https://calendar.google.com/calendar/r/settings", "no page of Google: " + opened.Count); s.ShowCalendar(); Pump(300); Check(opened.Count == 2, "an open window does not lead to Google");
+                Snapshot((FrameworkElement)Get(s, "calendarHost"), "calendar-connect", 2); CalendarLinks.Save(new List<CalendarLink> { new CalendarLink { Url = Secret, Name = "Работа" } }); s.ShowCalendar(); Pump(300); Check(opened.Count == 2, "Google although connected");
+            }
+            finally { SettingsWindow.Browse = real; s.Close(); File.Delete(CalendarLinks.FileName); }
+            Console.WriteLine("connect opens the settings of Google");
+        }
+
         // The answer of a widget to the mouse, on the hidden desktop.
         static void PlateChecks()
         {
