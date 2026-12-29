@@ -66,7 +66,7 @@ namespace MacShell
                 ui.BeginInvoke(new Action(delegate
                 {
                     if (mine != seq || timer == null) return; busy = false; if (bad != null && !told) { told = true; NotesSystem.Fail("mark", bad); }
-                    if (l != null) known = l; Set(centre || known == null ? 0 : known.Count(n => n.Time.ToUniversalTime() > seen), quiet ?? Quiet); if (again) { again = false; Look(); }
+                    if (l != null) known = l; Set(centre || known == null ? 0 : known.Count(n => n.Time.ToUniversalTime() > seen && !NotesMuted.Has(n.App)), quiet ?? Quiet); if (again) { again = false; Look(); }
                 }));
             });
         }

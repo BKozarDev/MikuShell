@@ -123,7 +123,7 @@ namespace MacShell
         static void ToastHost()
         {
             var list = new StackPanel(); var host = new Window { Title = "MacShell toast test", WindowStyle = WindowStyle.None, ShowActivated = false, ShowInTaskbar = false, Width = 396, SizeToContent = SizeToContent.Height, Left = 800, Top = 700, Content = list }; var h = new WindowInteropHelper(host).EnsureHandle();
-            var all = new Dictionary<string, FakeToast> { { "special", new FakeToast("NormalToastView", "", true) }, { "message", new FakeToast("NormalToastView", "") }, { "reminder", new FakeToast("PriorityToastView", "") } }; var ui = Dispatcher.CurrentDispatcher;
+            var all = new Dictionary<string, FakeToast> { { "special", new FakeToast("NormalToastView", "", true) }, { "message", new FakeToast("NormalToastView", "") }, { "reminder", new FakeToast("PriorityToastView", "") }, { "reply", new FakeToast("NormalToastView", "") } }; var answer = new Button { Content = "r" }; AutomationProperties.SetAutomationId(answer, "BuddyButton"); all["reply"].Children.Add(answer); var ui = Dispatcher.CurrentDispatcher;
             Func<string, string> run = line =>
             {
                 var w = line.Split(' '); if (w[0] == "window") return Native.Class(h) + "|" + h.ToInt64(); if (w[0] == "dismissed") return all[w[1]].Dismissed.ToString();

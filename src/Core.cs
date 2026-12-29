@@ -551,19 +551,34 @@ namespace MacShell
             var list = new List<AppWindow>();
             Native.EnumWindows(delegate (IntPtr h, IntPtr l)
             {
-                if (!Native.IsWindowVisible(h)) return true;
-                long ex = Native.GetWindowLongPtr(h, Native.GWL_EXSTYLE).ToInt64();
-                bool app = (ex & Native.WS_EX_APPWINDOW) != 0;
-                if ((ex & Native.WS_EX_TOOLWINDOW) != 0 || (!app && (Native.GetWindow(h, 4) != IntPtr.Zero || (ex & Native.WS_EX_NOACTIVATE) != 0))) return true;
-                int cloak; if (Native.DwmGetWindowAttribute(h, 14, out cloak, 4) != 0) cloak = 0;
-                if ((ex & Native.WS_EX_TRANSPARENT) != 0 || (cloak != 0 && !(elsewhere && cloak == 2))) return true; // click-through overlays are not app windows
-                string t = Native.Text(h); if (t.Length == 0) return true;
-                string c = Native.Class(h); if (c == "Progman" || c == "WorkerW") return true;
-                uint pid; Native.GetWindowThreadProcessId(h, out pid); if (pid == myPid) return true;
+                string t; uint pid; if (!IsApp(h, elsewhere, out t, out pid)) return true;
                 list.Add(new AppWindow { Handle = h, Pid = pid, Title = t, ExePath = Native.ProcessPath(pid), Aumid = WindowAumid(h) });
                 return true;
             }, IntPtr.Zero);
             return list;
+        }
+        static bool IsApp(IntPtr h, bool elsewhere, out string t, out uint pid)
+        {
+            t = null; pid = 0; if (!Native.IsWindowVisible(h)) return false;
+            long ex = Native.GetWindowLongPtr(h, Native.GWL_EXSTYLE).ToInt64();
+            bool app = (ex & Native.WS_EX_APPWINDOW) != 0;
+            if ((ex & Native.WS_EX_TOOLWINDOW) != 0 || (!app && (Native.GetWindow(h, 4) != IntPtr.Zero || (ex & Native.WS_EX_NOACTIVATE) != 0))) return false;
+            int cloak; if (Native.DwmGetWindowAttribute(h, 14, out cloak, 4) != 0) cloak = 0;
+            if ((ex & Native.WS_EX_TRANSPARENT) != 0 || (cloak != 0 && !(elsewhere && cloak == 2))) return false; // click-through overlays are not app windows
+            t = Native.Text(h); if (t.Length == 0) return false;
+            string c = Native.Class(h); if (c == "Progman" || c == "WorkerW") return false;
+            Native.GetWindowThreadProcessId(h, out pid); return pid != myPid;
+        }
+        // The two topmost app windows of each monitor, without asking who they belong to. Those that always lie on top do not count.
+        public static Dictionary<IntPtr, List<IntPtr>> TopTwo(int monitors)
+        {
+            var d = new Dictionary<IntPtr, List<IntPtr>>(); int full = 0;
+            Native.EnumWindows(delegate (IntPtr h, IntPtr l)
+            {
+                string t; uint pid; if (Native.IsIconic(h) || (Native.GetWindowLongPtr(h, Native.GWL_EXSTYLE).ToInt64() & 8) != 0 || !IsApp(h, false, out t, out pid)) return true; IntPtr m = Native.MonitorFromWindow(h, 2);
+                List<IntPtr> a; if (!d.TryGetValue(m, out a)) d[m] = a = new List<IntPtr>(); if (a.Count < 2) { a.Add(h); if (a.Count == 2) full++; } return full < monitors;
+            }, IntPtr.Zero);
+            return d;
         }
         public static string WindowAumid(IntPtr h) { return WindowText(h, 5); }
         // System.AppUserModel: 2 the command that starts it again, 3 its icon, 4 its name, 5 the ID.

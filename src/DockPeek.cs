@@ -46,7 +46,7 @@ namespace MacShell
             try
             {
                 if (tiles != null && tiles.Light != Theme.Light) { tiles.Dispose(); tiles = null; }
-                if (tiles == null) tiles = new DockPeek(ChooseTile);
+                if (tiles == null) tiles = new DockPeek(ChooseTile) { Both = ChoosePair, Pressed_ = PressTile };
                 // Above the icon at its largest, so that the way up is short.
                 RECT r; Native.GetWindowRect(hwnd, out r); tilesOf = i; tilesOff = null; tilesIn = Environment.TickCount;
                 tiles.Open(i.Wins, i.Rest, mon, r.Left + (int)((winW / 2 + (i.L + i.R) / 2) * unitPx), r.Bottom - (int)((Margin + PanelH - PadTop - Icon + Icon * Peak + 8) * unitPx));
@@ -59,6 +59,12 @@ namespace MacShell
             if (close) { Shell.Close(h); return; } // the scan that follows takes its picture away
             var i = hovered; CloseTiles(); tilesOff = i; Raise(h);
         }
+        void ChoosePair(WindowPair p, IntPtr mine)
+        {
+            var i = hovered; CloseTiles(); tilesOff = i; IntPtr other = p.Other(mine); if (!Native.IsWindow(mine) || !Native.IsWindow(other)) return;
+            foreach (IntPtr h in new[] { mine, other }) hiddenWins.Remove(h); Raise(mine); Order(new List<IntPtr> { mine, other }, true, delegate { Pairs.Settle(p); });
+        }
+        void PressTile(IntPtr h, BandButton b) { TaskBand.Press(h, b); if (b.Closes) { var i = hovered; CloseTiles(); tilesOff = i; } }
         void CloseTiles() { if (tiles != null) tiles.Close(); if (tilesOf != null) { tilesOf = null; Kick(); } }
         // The windows have changed.
         void RefreshTiles()
@@ -76,7 +82,9 @@ namespace MacShell
     class DockPeek : IDisposable
     {
         const double High = 118, Least = 132, Most = 212, Pad = 8, Inner = 7, Head = 26, Gap = 2, Radius = 14; // units; High, Least, Most: the picture
-        class Tile { public DockWin W; public IntPtr Thumb; public Rect At; public Border View; public MacText Name; }
+        const double Bar = 30; // the buttons that a program puts below its picture
+        class Tile { public DockWin W; public WindowPair Pair; public IntPtr Thumb, Thumb2; public Rect At, At2; public Border View; public MacText Name; public List<BandButton> Buttons; }
+        public Action<WindowPair, IntPtr> Both; public Action<IntPtr, BandButton> Pressed_;
         readonly Action<IntPtr, bool> choose; readonly SpotPlate plate; readonly DockGlass glass; readonly HwndSource source; readonly Border panel; readonly Canvas canvas = new Canvas(); readonly ScaleTransform zoom = new ScaleTransform(1, 1);
         List<Tile> tiles = new List<Tile>(); MonitorInfo mon; int cx, bottom, frames; RECT at; bool disposed; BitmapSource icon; string shape;
         public bool IsOpen { get; private set; } public readonly bool Light = Theme.Light;
@@ -110,7 +118,7 @@ namespace MacShell
         public IntPtr At(POINT p)
         {
             double k = mon.Scale, x = (p.X - (double)at.Left) / k - 1, y = (p.Y - (double)at.Top) / k - 1;
-            var t = tiles.FirstOrDefault(i => { double l = Canvas.GetLeft(i.View), o = Canvas.GetTop(i.View); return x >= l && x < l + i.View.Width && y >= o && y < o + i.View.Height; }); return t == null ? IntPtr.Zero : t.W.Handle;
+            var t = tiles.FirstOrDefault(i => { double l = Canvas.GetLeft(i.View), o = Canvas.GetTop(i.View); return x >= l && x < l + i.View.Width && y >= o && y < o + i.View.Height; }); return t == null || t.Pair != null ? IntPtr.Zero : t.W.Handle;
         }
         // The gap down to the icon belongs to it, so the mouse can cross it.
         public bool Holds(POINT p) { return IsOpen && p.X >= at.Left && p.X < at.Right && p.Y >= at.Top && p.Y < at.Bottom + (int)(9 * mon.Scale); }
@@ -128,24 +136,29 @@ namespace MacShell
         {
             if (!IsOpen) return; list = list.Where(w => Native.IsWindow(w.Handle)).ToList();
             // Only what the arrangement depends on; a title that counts something must not rebuild everything.
-            var next = new List<Tile>(); foreach (var w in list) { var t = tiles.FirstOrDefault(x => x.W.Handle == w.Handle) ?? new Tile(); t.W = w; next.Add(t); }
+            var next = new List<Tile>(); foreach (var w in list) { var t = tiles.FirstOrDefault(x => x.Pair == null && x.W.Handle == w.Handle) ?? new Tile(); t.W = w; t.Buttons = Shown(TaskBand.ButtonsOf(w.Handle)); next.Add(t); }
+            foreach (var w in list) { var p = Pairs.Of(w.Handle); if (p != null && !next.Any(x => x.Pair == p) && next.Count < list.Count + 3) next.Add(tiles.FirstOrDefault(x => x.Pair == p) ?? new Tile { W = w, Pair = p }); }
             foreach (var t in tiles.Except(next)) Free(t); tiles = next; this.icon = icon;
-            foreach (var t in tiles) if (t.Thumb == IntPtr.Zero && MissionNative.DwmRegisterThumbnail(source.Handle, t.W.Handle, out t.Thumb) != 0) t.Thumb = IntPtr.Zero;
-            var sizes = tiles.Select(Ratio).ToList(); string now = string.Join(" ", tiles.Select((t, n) => t.W.Handle + ":" + sizes[n].ToString("0.00"))) + (icon == null ? "" : "i");
+            foreach (var t in tiles) if (t.Thumb == IntPtr.Zero && MissionNative.DwmRegisterThumbnail(source.Handle, t.Pair != null ? t.Pair.A : t.W.Handle, out t.Thumb) != 0) t.Thumb = IntPtr.Zero;
+            foreach (var t in tiles) if (t.Pair != null && t.Thumb2 == IntPtr.Zero && MissionNative.DwmRegisterThumbnail(source.Handle, t.Pair.B, out t.Thumb2) != 0) t.Thumb2 = IntPtr.Zero;
+            foreach (var t in tiles.Where(x => x.Pair != null && (x.Thumb == IntPtr.Zero || x.Thumb2 == IntPtr.Zero)).ToList()) { Free(t); tiles.Remove(t); } // without the pictures it says nothing
+            var sizes = tiles.Select(Ratio).ToList(); string now = string.Join(" ", tiles.Select((t, n) => t.W.Handle + ":" + sizes[n].ToString("0.00") + (t.Pair != null ? "p" + t.Pair.A + "," + t.Pair.B : "") + (t.Buttons == null ? "" : "b" + string.Join(",", t.Buttons.Select(System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode))))) + (icon == null ? "" : "i");
             if (now != shape) { shape = now; Lay(sizes); }
-            foreach (var t in tiles) { string s = Native.Text(t.W.Handle); if (s.Length == 0) s = t.W.Title; if (t.Name.Text != s) { t.Name.Text = s; AutomationProperties.SetName(t.View, s); } }
+            foreach (var t in tiles) { string s = t.Pair != null ? "Оба окна" : Native.Text(t.W.Handle); if (s.Length == 0) s = t.W.Title; if (t.Name.Text != s) { t.Name.Text = s; AutomationProperties.SetName(t.View, s); } }
         }
-        static double Ratio(Tile t) { SIZE z; return t.Thumb == IntPtr.Zero || MissionNative.DwmQueryThumbnailSourceSize(t.Thumb, out z) != 0 || z.W < 8 || z.H < 8 ? 1.6 : z.W / (double)z.H; }
+        static List<BandButton> Shown(List<BandButton> l) { if (l == null) return null; l = l.Where(b => !b.Hidden && b.Icon != null).ToList(); return l.Count == 0 ? null : l; }
+        static Rect Box(RECT r) { return new Rect(r.Left, r.Top, r.Right - r.Left, r.Bottom - r.Top); }
+        static double Ratio(Tile t) { if (t.Pair != null) { var u = Rect.Union(Box(t.Pair.AtA), Box(t.Pair.AtB)); return u.Width / u.Height; } SIZE z; return t.Thumb == IntPtr.Zero || MissionNative.DwmQueryThumbnailSourceSize(t.Thumb, out z) != 0 || z.W < 8 || z.H < 8 ? 1.6 : z.W / (double)z.H; }
 
         // Rows of tiles, as many in a row as the monitor holds.
         void Lay(List<double> ratios)
         {
-            double k = mon.Scale, max = mon.Bounds.Width / k - 24 - 2 * Pad, shrink = 1; var rows = new List<List<int>>(); double tall = 0, wide = 0; double[] w = null;
+            double k = mon.Scale, max = mon.Bounds.Width / k - 24 - 2 * Pad, shrink = 1; var rows = new List<List<int>>(); double foot = tiles.Any(t => t.Buttons != null) ? Bar : 0, tall = 0, wide = 0; double[] w = null;
             for (; ; shrink -= 0.1)
             {
                 w = ratios.Select(r => Math.Round(Math.Max(Least, Math.Min(Most, r * High)) * shrink) + 2 * Inner).ToArray(); rows.Clear(); double x = 0;
                 for (int n = 0; n < w.Length; n++) { if (rows.Count == 0 || x + w[n] > max) { rows.Add(new List<int>()); x = 0; } rows[rows.Count - 1].Add(n); x += w[n] + Gap; }
-                tall = Math.Round(High * shrink) + Head + 2 * Inner; if (shrink < 0.55 || rows.Count * (tall + Gap) + 2 * Pad < (bottom - mon.Bounds.Top) / k - 40) break;
+                tall = Math.Round(High * shrink) + Head + 2 * Inner + foot; if (shrink < 0.55 || rows.Count * (tall + Gap) + 2 * Pad < (bottom - mon.Bounds.Top) / k - 40) break;
             }
             foreach (var r in rows) { double sum = (r.Count - 1) * Gap; foreach (int n in r) sum += w[n]; wide = Math.Max(wide, sum); } canvas.Children.Clear();
             for (int j = 0; j < rows.Count; j++)
@@ -153,8 +166,9 @@ namespace MacShell
                 double x = Pad + Math.Round((wide - rows[j].Sum(n => w[n]) - (rows[j].Count - 1) * Gap) / 2), y = Pad + j * (tall + Gap);
                 foreach (int n in rows[j])
                 {
-                    var t = tiles[n]; double pw = w[n] - 2 * Inner, ph = tall - Head - 2 * Inner; Build(t, w[n], tall, pw, ph); Canvas.SetLeft(t.View, x); Canvas.SetTop(t.View, y); canvas.Children.Add(t.View);
+                    var t = tiles[n]; double pw = w[n] - 2 * Inner, ph = tall - Head - 2 * Inner - foot; Build(t, w[n], tall, pw, ph, foot); Canvas.SetLeft(t.View, x); Canvas.SetTop(t.View, y); canvas.Children.Add(t.View);
                     double fit = Math.Min(pw / ratios[n], ph) * ratios[n], fh = fit / ratios[n]; t.At = new Rect(x + Inner + (pw - fit) / 2 + 1, y + Inner + Head + (ph - fh) / 2 + 1, fit, fh); x += w[n] + Gap; // 1: the outline
+                    if (t.Pair != null) { var u = Rect.Union(Box(t.Pair.AtA), Box(t.Pair.AtB)); var o = t.At; double f = o.Width / u.Width; Func<RECT, Rect> into = r => new Rect(o.X + (r.Left - u.X) * f, o.Y + (r.Top - u.Y) * f, (r.Right - r.Left) * f, (r.Bottom - r.Top) * f); t.At = into(t.Pair.AtA); t.At2 = into(t.Pair.AtB); }
                 }
             }
             panel.Width = wide + 2 * Pad + 2; panel.Height = rows.Count * (tall + Gap) - Gap + 2 * Pad + 2;
@@ -163,13 +177,25 @@ namespace MacShell
             at.Left = Math.Max(mon.Bounds.Left + edge, Math.Min(mon.Bounds.Right - edge - pxW, cx - pxW / 2)); at.Top = bottom - pxH; at.Right = at.Left + pxW; at.Bottom = bottom;
             Native.SetWindowPos(source.Handle, Native.HWND_TOPMOST, at.Left, at.Top, pxW, pxH, Native.SWP_NOACTIVATE | Native.SWP_SHOWWINDOW); panel.UpdateLayout();
             if (glass != null) glass.Shape(0, pxW, pxH, Radius * k); Native.SetWindowPos(plate.Handle, source.Handle, at.Left, at.Top, pxW, pxH, Native.SWP_NOACTIVATE | Native.SWP_SHOWWINDOW);
-            foreach (var t in tiles) if (t.Thumb != IntPtr.Zero)
-            {
-                var p = new MissionNative.THUMB { Flags = 1 | 4 | 8, Opacity = 255, Visible = 1 }; p.Dest.Left = (int)Math.Round(t.At.Left * k); p.Dest.Top = (int)Math.Round(t.At.Top * k); p.Dest.Right = (int)Math.Round(t.At.Right * k); p.Dest.Bottom = (int)Math.Round(t.At.Bottom * k);
-                if (MissionNative.DwmUpdateThumbnailProperties(t.Thumb, ref p) != 0) { MissionNative.DwmUnregisterThumbnail(t.Thumb); t.Thumb = IntPtr.Zero; }
-            }
+            foreach (var t in tiles) { Put(ref t.Thumb, t.At, k); Put(ref t.Thumb2, t.At2, k); }
         }
-        void Build(Tile t, double w, double h, double pw, double ph)
+        static void Put(ref IntPtr thumb, Rect at, double k)
+        {
+            if (thumb == IntPtr.Zero) return; var p = new MissionNative.THUMB { Flags = 1 | 4 | 8, Opacity = 255, Visible = 1 }; p.Dest.Left = (int)Math.Round(at.Left * k); p.Dest.Top = (int)Math.Round(at.Top * k); p.Dest.Right = (int)Math.Round(at.Right * k); p.Dest.Bottom = (int)Math.Round(at.Bottom * k);
+            if (MissionNative.DwmUpdateThumbnailProperties(thumb, ref p) != 0) { MissionNative.DwmUnregisterThumbnail(thumb); thumb = IntPtr.Zero; }
+        }
+        // One button of a player: its own sign, in our colour when it has only one.
+        FrameworkElement Button(IntPtr window, BandButton b, double wide)
+        {
+            FrameworkElement sign; if (b.Plain) sign = new System.Windows.Shapes.Rectangle { Fill = Theme.Text, OpacityMask = new ImageBrush(b.Icon) { Stretch = Stretch.Uniform } }; else sign = new Image { Source = b.Icon };
+            sign.Width = sign.Height = 16; RenderOptions.SetBitmapScalingMode(sign, BitmapScalingMode.HighQuality); sign.Opacity = b.Off ? Theme.DisabledOpacity : 1; sign.HorizontalAlignment = HorizontalAlignment.Center; sign.VerticalAlignment = VerticalAlignment.Center;
+            var v = new Border { Width = wide, Height = 26, CornerRadius = new CornerRadius(6), Background = Brushes.Transparent, Child = sign }; AutomationProperties.SetName(v, b.Tip);
+            v.MouseDown += delegate (object s, MouseButtonEventArgs e) { e.Handled = true; if (!b.Off && !b.Still) v.Background = Theme.Pressed; };
+            v.MouseUp += delegate (object s, MouseButtonEventArgs e) { e.Handled = true; if (b.Off || b.Still) return; v.Background = Theme.Selection; if (e.ChangedButton == MouseButton.Left && Pressed_ != null) Pressed_(window, b); };
+            if (!b.Off && !b.Still) { v.MouseEnter += delegate { v.Background = Theme.Hover; }; v.MouseLeave += delegate { v.Background = Brushes.Transparent; }; }
+            return v;
+        }
+        void Build(Tile t, double w, double h, double pw, double ph, double foot)
         {
             IntPtr me = t.W.Handle; string name = t.Name == null ? "" : t.Name.Text;
             t.Name = new MacText { Text = name, FontFamily = Theme.Font, FontSize = 12.5, Foreground = Theme.Text, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(23, 0, 0, 0), HorizontalAlignment = HorizontalAlignment.Left };
@@ -179,16 +205,18 @@ namespace MacShell
             var head = new Grid { Height = Head - 5, VerticalAlignment = VerticalAlignment.Top }; head.Children.Add(small); head.Children.Add(t.Name); head.Children.Add(shut);
             // The icon is only seen where Windows has no picture; the live one lies over it.
             var none = new Image { Source = icon, Width = 44, Height = 44 }; RenderOptions.SetBitmapScalingMode(none, BitmapScalingMode.HighQuality);
-            var bed = new Border { Width = pw, Height = ph, VerticalAlignment = VerticalAlignment.Bottom, Background = t.Thumb == IntPtr.Zero ? (Brush)Theme.Card : Brushes.Transparent, CornerRadius = new CornerRadius(5), Child = t.Thumb == IntPtr.Zero ? none : null };
+            var bed = new Border { Width = pw, Height = ph, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(0, 0, 0, foot), Background = t.Thumb == IntPtr.Zero ? (Brush)Theme.Card : Brushes.Transparent, CornerRadius = new CornerRadius(5), Child = t.Thumb == IntPtr.Zero ? none : null };
             var g = new Grid(); g.Children.Add(head); g.Children.Add(bed);
+            if (t.Buttons != null) { var row = new StackPanel { Orientation = Orientation.Horizontal, Height = 26, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Bottom }; foreach (var b in t.Buttons) row.Children.Add(Button(me, b, Math.Min(34, Math.Floor(pw / t.Buttons.Count)))); g.Children.Add(row); }
+            var pair = t.Pair; if (pair != null) head.Children.Remove(shut);
             var v = t.View = new Border { Width = w, Height = h, Padding = new Thickness(Inner), CornerRadius = new CornerRadius(9), Background = Brushes.Transparent, Child = g }; AutomationProperties.SetName(v, name);
             var text = t.Name; v.MouseEnter += delegate { v.Background = Theme.Hover; shut.Visibility = Visibility.Visible; text.Margin = new Thickness(23, 0, 24, 0); }; v.MouseLeave += delegate { v.Background = Brushes.Transparent; shut.Visibility = Visibility.Hidden; text.Margin = new Thickness(23, 0, 0, 0); };
             shut.MouseEnter += delegate { shut.Background = Theme.Pressed; }; shut.MouseLeave += delegate { shut.Background = Theme.Hover; };
             shut.MouseLeftButtonUp += delegate (object s, MouseButtonEventArgs e) { e.Handled = true; choose(me, true); };
-            v.MouseLeftButtonUp += delegate { choose(me, false); }; v.MouseDown += delegate { v.Background = Theme.Pressed; };
-            v.MouseUp += delegate (object s, MouseButtonEventArgs e) { v.Background = Theme.Hover; if (e.ChangedButton == MouseButton.Middle) { e.Handled = true; choose(me, true); } }; // as in Windows
+            v.MouseLeftButtonUp += delegate { if (pair == null) choose(me, false); else if (Both != null) Both(pair, me); }; v.MouseDown += delegate { v.Background = Theme.Pressed; };
+            v.MouseUp += delegate (object s, MouseButtonEventArgs e) { v.Background = Theme.Hover; if (e.ChangedButton == MouseButton.Middle && pair == null) { e.Handled = true; choose(me, true); } }; // as in Windows
         }
-        static void Free(Tile t) { if (t.Thumb != IntPtr.Zero) MissionNative.DwmUnregisterThumbnail(t.Thumb); t.Thumb = IntPtr.Zero; }
+        static void Free(Tile t) { if (t.Thumb != IntPtr.Zero) MissionNative.DwmUnregisterThumbnail(t.Thumb); if (t.Thumb2 != IntPtr.Zero) MissionNative.DwmUnregisterThumbnail(t.Thumb2); t.Thumb = t.Thumb2 = IntPtr.Zero; }
         public void Close()
         {
             if (!IsOpen) return; IsOpen = false; peek.Hide(); CompositionTarget.Rendering -= Drawn; foreach (var t in tiles) Free(t); tiles.Clear(); canvas.Children.Clear();

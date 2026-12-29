@@ -5,6 +5,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Windows;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 
 namespace MacShell
@@ -43,6 +44,7 @@ namespace MacShell
         static readonly bool[] keysDown = new bool[10]; static int keyAt;
         internal static bool Key(int vk, bool down)
         {
+            if (WalkKey(vk, down)) return true;
             if (vk < 0x30 || vk > 0x39) return false; int n = vk - 0x30; if (!down) { bool ours = keysDown[n]; keysDown[n] = false; return ours; }
             // Held down it repeats, also when the Windows key is up already. The time counts too: over a program with higher rights the release is missed.
             int now = Environment.TickCount; if (keysDown[n] && unchecked(now - keyAt) < 1200) { keyAt = now; return true; } keysDown[n] = false;
@@ -51,6 +53,57 @@ namespace MacShell
             if (!WinKey.Blank()) return false; WinKey.Used = true; keysDown[n] = true; // letting the Windows key go opens nothing now
             d.ui.BeginInvoke(DispatcherPriority.Send, new Action(delegate { try { d.Number(n == 0 ? 9 : n - 1, shift, ctrl); } catch (Exception e) { Log.Error("dock key", e); } })); return true;
         }
+        // ---------------------------------------------------------------- Win+T, then the arrows: the Dock without the mouse
+        // The keyboard stays with the program in front; the few keys below are taken from it while an icon is chosen. Any other key ends that and goes on to the program.
+        static volatile bool walking, inMenu; static int walkAt, walkAsked, walkKey; static readonly HashSet<int> walkDown = new HashSet<int>(); // walkAsked: when the UI thread was last told and has not answered yet, or 0
+        Item walk; DispatcherTimer walkTimer;
+        // Any thread, inside a keyboard hook. Only one hook at a time is asked.
+        static bool WalkKey(int vk, bool down)
+        {
+            Func<int, bool> held = k => (DockNative.GetAsyncKeyState(k) & 0x8000) != 0; bool win = held(0x5B) || held(0x5C);
+            lock (walkDown)
+            {
+                if (!down) return walkDown.Remove(vk);
+                int now = Environment.TickCount; if (now == 0) now = 1;
+                // Still held after the walk has ended: the program in front must not get the rest of it. Much later it is a new press whose release was missed.
+                if (walkDown.Contains(vk)) { if (unchecked(now - walkKey) > 1200) walkDown.Remove(vk); else if (!walking) { walkKey = now; return true; } }
+                bool t = vk == 0x54 && win && !held(0x11) && !held(0x12);
+                if (walking && ((walkAsked != 0 && unchecked(now - walkAsked) > 700) || unchecked(now - walkAt) > 30000)) walking = false; // it does not answer, or the end was missed: the keys are never dead
+                if (!walking && !t) return false; var d = current; if (d == null || !d.ready || !Features.Active("dock")) return false;
+                if (t) { if (!WinKey.Blank()) return false; WinKey.Used = true; }
+                int step = 0; char what = ' ';
+                if (t) step = held(0x10) ? -1 : 1; else if (win || held(0x11) || held(0x12)) { if (vk != 0x10 && vk != 0xA0 && vk != 0xA1) what = 'x'; } // another combination
+                else if (inMenu) switch (vk) { case 0x26: step = -1; break; case 0x28: step = 1; break; case 0x0D: case 0x20: what = 'g'; break; case 0x25: case 0x27: case 0x1B: what = 'b'; break; case 0x10: case 0xA0: case 0xA1: return false; default: what = 'x'; break; }
+                else switch (vk) { case 0x25: step = -1; break; case 0x27: step = 1; break; case 0x24: what = 'h'; break; case 0x23: what = 'e'; break; case 0x0D: case 0x20: what = 'g'; break; case 0x26: what = 'm'; break; case 0x28: case 0x1B: what = 'x'; break; case 0x10: case 0xA0: case 0xA1: return false; default: what = 'x'; break; }
+                bool ours = step != 0 || (what != ' ' && what != 'x') || (!win && (vk == 0x28 || vk == 0x1B)); if (step == 0 && what == ' ') return false;
+                walkAt = now; if (walkAsked == 0) walkAsked = now; walking = what != 'x'; if (ours) { walkDown.Add(vk); walkKey = now; } bool again = held(0x10);
+                d.ui.BeginInvoke(DispatcherPriority.Send, new Action(delegate { walkAsked = 0; try { (Awake() ?? d).Walk(step, what, again, t); } catch (Exception e) { walking = false; Log.Error("dock keys", e); } })); return ours;
+            }
+        }
+        // The Dock where an icon is chosen already, else the one on the monitor of the window in front.
+        static DockModule Awake() { var d = current; if (d == null) return null; if (d.walk != null) return d; return d.mirrors.FirstOrDefault(m => m.walk != null) ?? ForWindow(Shell.Foreground) ?? d; }
+        internal void Walk(int step, char what, bool shift, bool tab = false) // tab: Win+T, also out of a menu
+        {
+            if (stopped) { walking = false; return; } var l = cells.Where(i => i.Kind != Kind.Sep).ToList(); if (l.Count == 0) return;
+            if (walk == null)
+            {
+                if (what == 'x' || step == 0 && what != 'h' && what != 'e') return; CloseTiles(); if (menu != null) menu.Dismiss(); StartModule.Dismiss(); called = true; callTimer.Stop(); SetVisible(true); if (hide) Show(true); // out of hiding and over a full-screen program
+                if (walkTimer == null) walkTimer = Timer(60, WalkTick); Pressing(); walkTimer.Start(); walk = step < 0 ? l[l.Count - 1] : apps.Count > 0 ? apps[0] : l[0]; step = 0; // the first program, as Windows does
+            }
+            if (what == 'x') { EndWalk(); return; }
+            if (inMenu) { var m = menu; if (m == null || what == 'b') { inMenu = false; if (m != null) m.Dismiss(); return; } if (what == 'g') { inMenu = false; EndWalk(); Shell.Claim(); m.Run(); return; } if (step == 0) return; if (step != 0 && !tab) { m.Move(step); return; } inMenu = false; m.Dismiss(); }
+            // Several windows: their list instead of the pictures, which only the mouse can choose from.
+            if (what == 'm' || (what == 'g' && !shift && walk.Kind == Kind.App && walk.Wins.Count > 1)) { OpenMenu(walk, what == 'g'); if (menu != null) { inMenu = true; menu.Move(what == 'g' ? 1 : -1); } return; }
+            if (what == 'g') { var i = walk; EndWalk(); Shell.Claim(); if (shift && i.Kind == Kind.App) Launch(i); else Click(i); return; }
+            if (what == 'h') walk = l[0]; else if (what == 'e') walk = l[l.Count - 1];
+            else if (step != 0) walk = l[((l.IndexOf(walk) + step) % l.Count + l.Count) % l.Count];
+            Kick();
+        }
+        void WalkTick()
+        {
+            if (walk == null) { walkTimer.Stop(); return; } if (inMenu && menu == null) inMenu = false; if (!cells.Contains(walk) || !walking || Pressing()) EndWalk(); // a click anywhere
+        }
+        void EndWalk() { walking = false; if (inMenu && menu != null) { inMenu = false; menu.Dismiss(); } inMenu = false; if (walk == null) return; walk = null; walkTimer.Stop(); Kick(); calledFrom = false; Uncall(); if (called) callTimer.Start(); }
         void Number(int n, bool fresh, bool last)
         {
             if (stopped || n >= apps.Count) return; var i = apps[n]; i.Wins.RemoveAll(w => !Native.IsWindow(w.Handle)); CloseTiles(); StartModule.Dismiss(); Shell.Claim();
@@ -152,10 +205,18 @@ namespace MacShell
             return all;
         }
 
+        // ---------------------------------------------------------------- the small picture that a program puts on its icon
+        // A number in the title of a messenger says the same, and then the number is drawn (Dock.cs). The icon of a browser profile has its picture already.
+        static BitmapSource MarkOf(Item i) { if (Profile(i.Aumid)) return null; foreach (var w in i.Wins) { var b = TaskBand.MarkOf(w.Handle); if (b != null) return b; } return null; }
+        static void DrawMark(DrawingContext dc, BitmapSource b, double right, double y, double s)
+        {
+            double most = 22, f = Math.Min(most / b.PixelWidth, most / b.PixelHeight), w = b.PixelWidth * f * s, h = b.PixelHeight * f * s; dc.DrawImage(b, new Rect(right + 3 * s - w, y - 3 * s, w, h));
+        }
+
         // ---------------------------------------------------------------- progress
         static readonly Brush ProgressBed = Theme.Frozen(0xB0, 0, 0, 0), ProgressDone = Theme.Frozen(255, 255, 255, 255), ProgressBad = Theme.Frozen(255, 0xFF, 0x5A, 0x50), ProgressHeld = Theme.Frozen(255, 0xFF, 0xC8, 0x32);
         static readonly Pen ProgressEdge = FrozenPen(Theme.Frozen(110, 255, 255, 255)); DispatcherTimer progressTimer;
-        internal static void ProgressChanged() { var d = current; if (d == null || d.stopped) return; d.Kick(); foreach (var m in d.mirrors) m.Kick(); }
+        internal static void ProgressChanged() { var d = current; if (d == null || d.stopped) return; d.Kick(); d.RefreshTiles(); foreach (var m in d.mirrors) { m.Kick(); m.RefreshTiles(); } }
         // One for all windows of the icon: a failed one before a paused one before one that goes on.
         internal static TaskProgress Best(IEnumerable<TaskProgress> l) { return l.Where(p => p != null && p.State != 0).OrderBy(p => p.State == 4 ? 0 : p.State == 8 ? 1 : p.State == 2 ? 2 : 3).ThenByDescending(p => p.Value).FirstOrDefault(); }
         void DrawProgress(DrawingContext dc, Item i, double x, double y, double size)
@@ -195,7 +256,7 @@ namespace MacShell
 
     // ITaskbarList3 in other programs: how far a download or a copy is. State: 0 none, 1 no measure, 2 going on, 4 failed, 8 paused; Value: up to 65534.
     class TaskProgress { public int State, Value; }
-    static class TaskBand
+    static partial class TaskBand
     {
         static readonly Dictionary<IntPtr, TaskProgress> all = new Dictionary<IntPtr, TaskProgress>(); static int told;
         internal static Action Changed = DockModule.ProgressChanged; // UI thread
@@ -214,6 +275,6 @@ namespace MacShell
             if (System.Threading.Interlocked.Exchange(ref told, 1) != 0) return;
             ui.BeginInvoke(DispatcherPriority.Background, new Action(delegate { System.Threading.Interlocked.Exchange(ref told, 0); if (Changed != null) Changed(); }));
         }
-        public static void Clear() { lock (all) all.Clear(); }
+        public static void Clear() { lock (all) { all.Clear(); marks.Clear(); bars.Clear(); lists.Clear(); } }
     }
 }

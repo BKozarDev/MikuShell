@@ -90,7 +90,7 @@ namespace MacShell
             }, ui);
             host.Wait(); chosen = null; written = null; Features.Changed += OnFeatures; OnFeatures();
         }
-        public void Stop() { Features.Changed -= OnFeatures; var h = host; host = null; previous = null; if (h != null) h.Stop(); TaskBand.Clear(); if (TaskBand.Changed != null) TaskBand.Changed(); if (Changed != null) Changed(Icons); }
+        public void Stop() { Features.Changed -= OnFeatures; var h = host; host = null; previous = null; if (h != null) { h.Stop(); TaskBand.Greet(); } TaskBand.Clear(); if (TaskBand.Changed != null) TaskBand.Changed(); if (Changed != null) Changed(Icons); }
     }
 
     class TrayHost
@@ -128,7 +128,7 @@ namespace MacShell
                 TrayNative.ChangeWindowMessageFilterEx(me, 0x4A, 1, IntPtr.Zero); // as Explorer's window: also from sandboxed programs
                 // Programs look for the list of buttons by this name on the first taskbar they find, ours; without it their progress reaches nobody.
                 bandProc = Band; var bc = new TrayNative.WNDCLASS { Proc = bandProc, Instance = mod, Name = BandClass }; if (TrayNative.RegisterClass(ref bc) != 0) band = TrayNative.CreateWindowEx(0x08000080, BandClass, BandClass, 0x80000000, 0, 0, 0, 0, IntPtr.Zero, IntPtr.Zero, mod, IntPtr.Zero);
-                if (band == IntPtr.Zero) Log.Write("tray: no progress"); else { foreach (uint n in new uint[] { 0x43C, 0x440, 0x441 }) TrayNative.ChangeWindowMessageFilterEx(band, n, 1, IntPtr.Zero); TrayNative.SetProp(me, BandName, band); }
+                if (band == IntPtr.Zero) Log.Write("tray: no progress"); else { foreach (uint n in new uint[] { 0x43C, 0x440, 0x441 }.Concat(TaskBand.Extra)) TrayNative.ChangeWindowMessageFilterEx(band, n, 1, IntPtr.Zero); TrayNative.SetProp(me, BandName, band); }
                 // Explorer lifts its window while the taskbar is being hidden. The programs are asked when ours has stood first for a while, and again if it did not stay first while they answered.
                 First(); int calm = 0, calls = 0, since = 0, sweep = 0, warmup = 200;
                 var t = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) };
@@ -170,6 +170,7 @@ namespace MacShell
         // programs that have ever had an icon are asked. Not Explorer itself, and not Wallpaper Engine, which would start its wallpaper anew.
         void Call()
         {
+            TaskBand.Greet();
             var known = new HashSet<string>(StringComparer.OrdinalIgnoreCase); Settings(delegate (string exe, RegistryKey k) { known.Add(Name(exe)); return false; });
             foreach (string s in new[] { "", "explorer.exe", "wallpaper32.exe", "wallpaper64.exe" }) known.Remove(s);
             var yes = new Dictionary<uint, bool>(); uint mine = (uint)Process.GetCurrentProcess().Id;
@@ -236,6 +237,7 @@ namespace MacShell
             try
             {
                 if (m == 0x440 || m == 0x441) TaskBand.Take(m, w, l.ToInt64(), ui);
+                else if (Array.IndexOf(TaskBand.Extra, m) >= 0) { TaskBand.TakeExtra(m, w, l, ui); return IntPtr.Zero; }
                 if (m >= 0x432 && m <= 0x448)
                 {
                     IntPtr real = Native.TrayWindow(), to = real == IntPtr.Zero ? IntPtr.Zero : TrayNative.GetProp(real, BandName), r; if (to == IntPtr.Zero || to == band) return IntPtr.Zero;

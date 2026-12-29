@@ -20,7 +20,7 @@ using System.Windows.Threading;
 [assembly: AssemblyTitle("Настройки MacShell")] // the name that the Dock and the top bar show for the settings window
 [assembly: AssemblyProduct("MacShell")]
 [assembly: AssemblyCopyright("Copyright (c) 2026 fallenqwe (https://github.com/fallenqwe/MacShell)")]
-[assembly: AssemblyVersion("1.15.1.0")] // also in CHANGELOG.md
+[assembly: AssemblyVersion("1.16.0.0")] // also in CHANGELOG.md
 
 namespace MacShell
 {
@@ -85,7 +85,7 @@ namespace MacShell
                 R("captureWindow", "По активному окну", "Для снимков и видео выбирать экран с активным окном.", "Сейчас выбирается монитор под указателем мыши."),
                 R("mission", "Все окна", "Обзор открытых окон, как Mission Control.", "Кнопки нет, по Win+Tab открывается обзор Windows."),
                 R("switch", "Переключение окон по Alt+Tab и Win+Tab", "Alt+Tab показывает значки окон. Win+Tab открывает «Все окна».", "Работают обычные Alt+Tab и Win+Tab."),
-                R("spaces", "Рабочие столы в обзоре", "Полоса столов вверху обзора: переключить, добавить, закрыть, перетащить окно.", "В обзоре только окна. Столы Windows по Win+Tab работают всегда."),
+                R("spaces", "Рабочие столы в обзоре", "Полоса столов вверху обзора: переключить, добавить, закрыть, назвать, переставить, перетащить окно.", "В обзоре только окна. Столы Windows по Win+Tab работают всегда."),
                 R("stage", "Stage Manager", "Одна программа в центре, остальные слева. Значки рабочего стола остаются видимыми.", "Окна лежат друг на друге, как обычно."));
             Add("Активные углы", "\uE746", 0xFF375F, R("hot", "Активные углы", "Мышь в углу экрана запускает действие.", "Углы ничего не делают.")); sections[3].Extra = CornersRow;
             Add("Оформление", "\uE790", 0xBF5AF2); sections[4].Extra = ThemeRow;

@@ -56,7 +56,11 @@ namespace MacShell
                 if (args.Contains("feedback")) { FeedbackChecks(); Console.WriteLine("PASS"); return 0; }
                 if (args.Contains("copies")) { There("copies-there"); Console.WriteLine("PASS"); return 0; }
                 if (args.Contains("copies-there")) { pictures = true; Copies(); return 0; }
+                if (args.Contains("band-program")) { BandProgram(); return 0; }
                 if (args.Contains("copies-host")) { new Window { Title = args[1], Width = 500, Height = 300, Left = 100, Top = 100, ShowActivated = false }.Show(); new Thread(delegate () { Console.In.ReadLine(); Environment.Exit(0); }) { IsBackground = true }.Start(); Dispatcher.Run(); return 0; }
+                if (args.Contains("acts")) { ActsChecks(); Console.WriteLine("PASS"); return 0; }
+                if (args.Contains("acts-there")) { ActsThere(); return 0; }
+                if (args.Contains("acts-program")) { ActsProgram(); return 0; }
                 if (args.Contains("toasts")) { ToastChecks(); Console.WriteLine("PASS"); return 0; }
                 if (args.Contains("toasts-there")) { ToastRun(); return 0; }
                 if (args.Contains("toasts-host")) { ToastHost(); return 0; }

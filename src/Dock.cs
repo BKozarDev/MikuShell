@@ -189,7 +189,7 @@ namespace MacShell
             RegisterBin();
             shellHook = Native.RegisterWindowMessage("SHELLHOOK"); DockNative.RegisterShellHookWindow(back.Handle);
             LoadApps();
-            ShelfWindow.PrepareGames(Features.Active("games"));
+            ShelfWindow.PrepareGames(Features.Active("games")); Pairs.Start();
         }
 
         void StartPanel(MonitorInfo display)
@@ -254,6 +254,7 @@ namespace MacShell
             foreach (var d in mirrors) d.Stop();
             mirrors.Clear();
             Try(delegate { if (Moved != null) Moved(); }); // the islands beside it go too
+            if (walk != null) Try(EndWalk);
             Shell.WindowsChanged -= QueueScan; Shell.ForegroundChanged -= OnForeground; Shell.DisplaysChanged -= SyncScreens;
             Shell.ExplorerRestarted -= OnExplorer; Shell.FullscreenChanged -= OnFullscreen;
             Features.Changed -= OnFeatures;
@@ -271,7 +272,7 @@ namespace MacShell
             Try(delegate { if (veil != null) veil.DestroyHandle(); });
             if (owner == null)
             {
-                ShelfWindow.PrepareGames(false);
+                ShelfWindow.PrepareGames(false); Pairs.Stop();
                 Try(delegate { if (worker != null) worker.Stop(); }); Try(DockPins.Flush);
             }
         }
@@ -331,12 +332,12 @@ namespace MacShell
         void Uncall()
         {
             if (stopped || !called) { callTimer.Stop(); return; }
-            if (peek) { Peeking(); return; }
+            if (peek) { Peeking(); return; } if (walk != null) return;
             bool click = calledFrom && (unchecked(Environment.TickCount - calledAt) < 700 || new[] { 1, 2, 4 }.Any(k => (DockNative.GetAsyncKeyState(k) & 0x8000) != 0));
             if (click || Tiled || shelf?.Using == true || Island.Busy(this) || Island.Used(this) || dragging || sizing || menu != null || notice != null) return;
             callTimer.Stop(); called = false; SetVisible(!Covered()); if (hide && !visible) { shown = false; away = 1; edge = 0; } // else it would come out when the game ends
         }
-        bool Kept() { return called || Tiled || Island.Busy(this) || dragging || sizing || menu != null || notice != null || MissionModule.IsOpen; }
+        bool Kept() { return walk != null || called || Tiled || Island.Busy(this) || dragging || sizing || menu != null || notice != null || MissionModule.IsOpen; }
 
         static DispatcherTimer Timer(int ms, Action a) { var t = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(ms) }; t.Tick += delegate { a(); }; return t; }
         void Post(Action a) { ui.BeginInvoke(new Action(delegate { if (!stopped) a(); })); }
@@ -748,7 +749,7 @@ namespace MacShell
                     i.Top = y;
                     if (size >= 8 && (lift > 0 || s > 1.02))
                         dc.DrawEllipse(Contact, null, new Point(c + (l + r) / 2, floor - 0.5), (0.48 - 0.13 * lift / BounceHeight) * size, 4.5);
-                    if (i == dropOn) dc.DrawRoundedRectangle(Theme.Hover, null, new Rect(c + l, floor - Icon - 4, r - l, Icon + 8), Theme.CardRadius, Theme.CardRadius);
+                    if (i == dropOn || i == walk) dc.DrawRoundedRectangle(Theme.Hover, null, new Rect(c + l, floor - Icon - 4, r - l, Icon + 8), Theme.CardRadius, Theme.CardRadius);
                     if (i.Press > 0) { double inset = size * 0.034 * i.Press; x += inset; y += inset; size -= 2 * inset; }
                     DrawIcon(dc, i, c + x, y, size, i.Grow * (1 - 0.28 * i.Press));
                     int dots = Math.Min(3, i.Wins.Count); for (int n = 0; n < dots; n++) dc.DrawEllipse(Dot, null, new Point(c + (l + r) / 2 + (n - (dots - 1) / 2.0) * 6, floor + 6.5), 2, 2); // one for each window, up to three
@@ -756,7 +757,7 @@ namespace MacShell
                 if (moving != null) DrawIcon(dc, moving, c + dragX - Icon / 2, floor - Icon - 8, Icon, 0.9);
                 if (pinAt >= 0) { double at = c + PinEdge(); dc.DrawRoundedRectangle(Theme.AccentText, null, new Rect(at - 1.5, floor - Icon - 2, 3, Icon + 4), 1.5, 1.5); }
                 if (over && !dragging && !sizing) hovered = Hit(mouse);
-                Item tip = notice != null ? bin : dropOn ?? (over && !dragging && !sizing && menu == null && !(Tiled && hovered == tilesOf) ? hovered : null);
+                Item tip = notice != null ? bin : dropOn ?? walk ?? (over && !dragging && !sizing && menu == null && !(Tiled && hovered == tilesOf) ? hovered : null);
                 if (tip != null && tip.Name != null) DrawLabel(dc, tip, notice ?? (string.IsNullOrEmpty(tip.Tip) ? tip.Name : tip.Tip), c + (tip.L + tip.R) / 2, tip.Top);
             }
             if (glass != null)
@@ -772,7 +773,8 @@ namespace MacShell
             if (b != null) dc.DrawImage(b, new Rect(x, y, size, size));
             else dc.DrawRoundedRectangle(Blank, null, new Rect(x + 3, y + 3, size - 6, size - 6), 11, 11);
             if (i.Kind == Kind.App && i.Wins.Count > 0) DrawProgress(dc, i, x, y, size);
-            if (i.Count != null || i.Attention) DrawBadge(dc, i.Count, x + size, y, size / Icon);
+            var mark = i.Kind == Kind.App && i.Count == null ? MarkOf(i) : null; if (mark != null) DrawMark(dc, mark, x + size, y, size / Icon);
+            else if (i.Count != null || i.Attention) DrawBadge(dc, i.Count, x + size, y, size / Icon);
             if (opacity < 1) dc.Pop();
         }
         readonly Dictionary<string, MacLine> badges = new Dictionary<string, MacLine>();
@@ -1011,7 +1013,7 @@ namespace MacShell
         // Puts each window right below the one before it. One after the other and with waiting, because windows of different programs
         // would otherwise be placed below a window that has not moved yet; so on a thread of its own, which a slow program may hold up.
         int orders;
-        void Order(List<IntPtr> l, bool show)
+        void Order(List<IntPtr> l, bool show, Action done = null)
         {
             if (l.Count < 2) return; int me = Interlocked.Increment(ref orders);
             var t = new Thread(delegate ()
@@ -1031,6 +1033,7 @@ namespace MacShell
                     if (OnTop(h) || OnTop(above)) { if (!OnTop(h)) above = h; continue; }
                     Native.SetWindowPos(h, above, 0, 0, 0, 0, Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE); above = h;
                 }
+                if (done != null) try { done(); } catch (Exception e) { Log.Error("dock order", e); }
             }) { IsBackground = true, Name = "Order" }; t.Start();
         }
         readonly Dictionary<IntPtr, int> hiddenWins = new Dictionary<IntPtr, int>(); // and when
@@ -1240,8 +1243,12 @@ namespace MacShell
         }
         readonly Window w; readonly IntPtr h; readonly DispatcherTimer poll; readonly Action closed; bool done;
         static readonly int[] Keys = { 1, 2, 4, 0x1B };
+        readonly List<KeyValuePair<Action<bool>, Action>> rows = new List<KeyValuePair<Action<bool>, Action>>(); int row_ = -1; // for the arrow keys (DockExtras.cs)
+        public void Move(int step) { if (rows.Count == 0) return; if (row_ >= 0) rows[row_].Key(false); row_ = row_ < 0 ? step > 0 ? 0 : rows.Count - 1 : (row_ + step + rows.Count) % rows.Count; rows[row_].Key(true); }
+        public void Run() { if (row_ < 0) return; var a = rows[row_].Value; Dismiss(); a(); }
 
-        public DockMenu(List<Entry> entries, IntPtr owner, int cx, int bottom, MonitorInfo mon, Action closed)
+        // below: under that point instead of above it.
+        public DockMenu(List<Entry> entries, IntPtr owner, int cx, int bottom, MonitorInfo mon, Action closed, bool below = false)
         {
             this.closed = closed;
             var list = new StackPanel { Margin = new Thickness(5) };
@@ -1260,11 +1267,12 @@ namespace MacShell
                     b.MouseEnter += delegate { b.Background = Theme.Selection; ink(Theme.OnAccent); }; b.MouseLeave += delegate { b.Background = Brushes.Transparent; ink(Theme.Text); };
                     b.MouseLeftButtonDown += delegate { b.Background = MenuBarModule.FlatButton.Deeper(Theme.Selection); };
                     b.MouseLeftButtonUp += delegate { Dismiss(); x.Do(); };
+                    rows.Add(new KeyValuePair<Action<bool>, Action>(delegate (bool on) { b.Background = on ? Theme.Selection : Brushes.Transparent; ink(on ? Theme.OnAccent : Theme.Text); if (on) b.BringIntoView(); }, x.Do));
                 }
                 list.Children.Add(b);
             }
             // A long list on a low screen is scrolled.
-            var room = new ScrollViewer { Content = list, Focusable = false, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, MaxHeight = Math.Max(120, (bottom - mon.Bounds.Top) / mon.Scale - 12) }; room.Resources[typeof(System.Windows.Controls.Primitives.ScrollBar)] = SettingsWindow.ScrollStyle();
+            var room = new ScrollViewer { Content = list, Focusable = false, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, MaxHeight = Math.Max(120, ((below ? mon.Bounds.Bottom : bottom) - mon.Bounds.Top) / mon.Scale - 12) }; room.Resources[typeof(System.Windows.Controls.Primitives.ScrollBar)] = SettingsWindow.ScrollStyle();
             var root = new Border
             {
                 Child = room, Background = Theme.Menu, BorderBrush = Theme.Stroke, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(Theme.CardRadius), MinWidth = 180, Margin = new Thickness(14),
@@ -1281,7 +1289,7 @@ namespace MacShell
             double k = mon.Scale; // it is made on the main monitor and takes the scale of this one when it gets there
             int pw = (int)Math.Ceiling(root.DesiredSize.Width * k), ph = (int)Math.Ceiling(root.DesiredSize.Height * k), pad = (int)(14 * k);
             int left = Math.Max(mon.Bounds.Left, Math.Min(mon.Bounds.Right - pw, cx - pw / 2));
-            Native.SetWindowPos(h, Native.HWND_TOPMOST, left, bottom - ph + pad, 0, 0, Native.SWP_NOSIZE | Native.SWP_NOACTIVATE);
+            Native.SetWindowPos(h, Native.HWND_TOPMOST, left, below ? Math.Min(bottom - pad, mon.Bounds.Bottom - ph + pad) : bottom - ph + pad, 0, 0, Native.SWP_NOSIZE | Native.SWP_NOACTIVATE);
             w.Show();
             foreach (int key in Keys) DockNative.GetAsyncKeyState(key); // forget earlier presses
             Shell.ForegroundChanged += Dismiss;

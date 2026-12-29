@@ -112,7 +112,7 @@ namespace MacShell
                     var b = new System.Windows.Media.Imaging.RenderTargetBitmap(1100, 230, 288, 288, PixelFormats.Pbgra32); b.Render(row); var png = new System.Windows.Media.Imaging.PngBitmapEncoder(); png.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(b)); using (var f = File.Create(Path.Combine(Path.GetDirectoryName(typeof(Perf).Assembly.Location), "progress-" + palette + ".png"))) png.Save(f);
                 }
                 t.SetProgressState(h, 0); ToastPump(200); Check(TaskBand.Of(h) == null, "progress stays");
-                JumpMenu();
+                JumpMenu(); BandThere();
             }
             finally { win.Close(); host.Stop(); }
         }
