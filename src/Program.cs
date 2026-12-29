@@ -42,18 +42,18 @@ namespace MacShell
             if (cmd == "--settings" || cmd == "--updates" || cmd == "--calendar" || (!given && Running()))
             {
                 if (!Running()) Process.Start(new ProcessStartInfo(typeof(Program).Assembly.Location, "--autostart --from-settings") { UseShellExecute = false });
-                if (cmd == "--updates") Signal(".ShowUpdates");
+                if (cmd == "--updates") Signal(".ShowUpdates"); if (cmd == "--calendar") Signal(".ShowCalendar"); // for a window that is already open
                 return ShowWindow("Settings", SettingsWindow.Name_, delegate
                 {
                     var w = new SettingsWindow(delegate { Signal(".Changed"); });
                     if (cmd == "--updates") w.ShowUpdates(); if (cmd == "--calendar") w.ShowCalendar();
-                    var request = new EventWaitHandle(false, EventResetMode.AutoReset, Name + ".ShowUpdates");
-                    var wait = ThreadPool.RegisterWaitForSingleObject(request, delegate
+                    Action<string, Action> on = delegate (string name, Action show)
                     {
-                        w.Dispatcher.BeginInvoke(new Action(delegate { if (w.IsVisible) w.ShowUpdates(); }));
-                    }, null, -1, false);
-                    w.Closed += delegate { wait.Unregister(null); request.Dispose(); };
-                    return w;
+                        var request = new EventWaitHandle(false, EventResetMode.AutoReset, Name + name);
+                        var wait = ThreadPool.RegisterWaitForSingleObject(request, delegate { w.Dispatcher.BeginInvoke(new Action(delegate { if (w.IsVisible) show(); })); }, null, -1, false);
+                        w.Closed += delegate { wait.Unregister(null); request.Dispose(); };
+                    };
+                    on(".ShowUpdates", w.ShowUpdates); on(".ShowCalendar", w.ShowCalendar); return w;
                 });
             }
             bool created;
