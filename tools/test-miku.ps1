@@ -9,6 +9,8 @@ $proc = Start-Process -FilePath $binary -ArgumentList '--miku-self-test' -Window
 if (!$proc.WaitForExit(20000)) { throw 'Companion timeout' }
 if ($proc.ExitCode -ne 0) { throw "Companion self-test failed ($($proc.ExitCode))" }
 'OK companion self-test, local channel and hooks'
+& "$root\tests\catalog\run.ps1"
+& "$root\tests\play\run.ps1"
 # .NET Framework WPF must run in Windows PowerShell STA, even if invoked in pwsh.
 & powershell.exe -NoProfile -NonInteractive -STA -File "$root\wallpapers\check.ps1" -Assembly $binary
 if ($LASTEXITCODE -ne 0) { throw 'Wallpaper tests failed' }

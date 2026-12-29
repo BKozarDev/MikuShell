@@ -23,6 +23,7 @@ namespace MacShell
         [STAThread]
         static int Main(string[] args)
         {
+            if (args.Length == 2 && args[0] == "--wallpaper-host") return WallpaperAddon.Run(args[1]);
             int companionResult;
             if (MikuCompanion.TryCommand(args, out companionResult)) return companionResult;
             if (args.Length == 1 && args[0] == "--companion")
@@ -159,6 +160,7 @@ namespace MacShell
             app.Startup += delegate
             {
                 if (Config.Only == null || !Features.KeepTaskbar) Process.Start(new ProcessStartInfo(typeof(Program).Assembly.Location, "--watchdog " + Process.GetCurrentProcess().Id) { UseShellExecute = false });
+                if (Config.Only == null) WallpaperAddon.Start();
                 try { Startup.MenuEntry(); Startup.Update(); } catch (Exception e) { Log.Error("start menu", e); }
                 if (DesktopIcons.Lost) DesktopIcons.Show(); // the last copy and its watchdog were both ended
                 if (!Features.KeepTaskbar && Taskbar.Lost) Recover();
@@ -190,7 +192,7 @@ namespace MacShell
             if (stopped) return; stopped = true;
             UpdateService.Stop();
             try { MikuCompanion.Stop(); } catch (Exception e) { Log.Error("companion stop", e); }
-            try { MikuWallpaper.Stop(); } catch (Exception e) { Log.Error("wallpaper stop", e); }
+            WallpaperAddon.Stop();
             bool fit = !ending && (Features.Active("gaps") || Features.Active("stage")); Features.StopAll();
             if (fit) try { GapsModule.Finish(); } catch (Exception e) { Log.Error("stop", e); }
             try { Shell.Stop(); } catch (Exception e) { Log.Error("stop", e); }

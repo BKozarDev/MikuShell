@@ -1,45 +1,21 @@
-param([string]$Screenshots)
+param([string]$Screenshots, [switch]$Lite)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path (Split-Path $PSScriptRoot)
 Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, System.Web.Extensions
-$exe = Join-Path $root 'build\base\MikuShell.exe'
+$exe = if ($Lite) { Join-Path $root 'build\lite\MikuShell.exe' } else { Join-Path $root 'build\base\MikuShell.exe' }
 $app = [Reflection.Assembly]::LoadFrom($exe)
 if (![MikuShell.Log]::Test) { throw 'Expected isolated build' }
 $flags = [Reflection.BindingFlags]'NonPublic,Static'
 $instance = [Reflection.BindingFlags]'NonPublic,Instance'
-foreach ($key in 'Chibi','Portrait','DotSkill','UpdateKey','Changes','Guide','LICENSE') {
+foreach ($key in 'Chibi','DotSkill','UpdateKey','Changes','Guide','LICENSE') {
     if ($app.GetManifestResourceNames() -cnotcontains "MikuShell.$key") { throw "Missing $key" }
 }
+if (($app.GetManifestResourceNames() -ccontains 'MikuEngine.dll') -eq [bool]$Lite) { throw 'Unexpected module configuration' }
 $release = $app.GetType('MikuShell.UpdateRelease',$true)
 if ($release.GetField('Latest',$flags).GetRawConstantValue() -cne 'https://api.github.com/repos/BKozarDev/MikuShell/releases/latest') { throw 'Wrong feed' }
-$cfg = New-Object MikuShell.Config
-if ($cfg.Scene -cne 'Signal' -or $cfg.Updates -cne 'launch') { throw 'Wrong first launch defaults' }
-$cfg.Scene = 'Custom'
-$cfg.ScenePaused = $true
-$cfg.SceneFps = 30
-$cfg.SceneFile = Join-Path $root "assets\test's 01 #100%.mp4"
-$cfg.Library.Add($cfg.SceneFile)
-$cfg.Library.Add((Join-Path $root 'assets\chibi.png'))
-# Isolate the config round trip from any developer settings, even within build/base.
-$temp = Join-Path $root ('build\checks-' + [guid]::NewGuid().ToString('N'))
-[IO.Directory]::CreateDirectory($temp) | Out-Null
-$dir = $app.GetType('MikuShell.Log').GetField('Dir')
-$original = $dir.GetValue($null)
-try {
-    $dir.SetValue($null,$temp)
-    $cfg.Save()
-    $copy = [MikuShell.Config]::Load()
-    if ($copy.SceneFile -cne $cfg.SceneFile -or $copy.Scene -cne 'Custom' -or !$copy.ScenePaused -or $copy.SceneFps -ne 30 -or $copy.Library.Count -ne 2) { throw 'Gallery settings lost' }
-} finally {
-    $dir.SetValue($null,$original)
-    $file = Join-Path $temp 'settings.json'
-    if (Test-Path -LiteralPath $file) { [IO.File]::Delete($file) }
-    if (![IO.Directory]::GetFileSystemEntries($temp).Length) { [IO.Directory]::Delete($temp) }
-}
-'OK update channel, assets and gallery round trip'
-$thumb = $app.GetType('MikuShell.MikuThumbnail').GetMethod('Load',$flags)
-$p = $thumb.Invoke($null,@([string](Join-Path $root 'assets\portrait.png'),352,198))
-if (!$p.IsFrozen -or $p.PixelWidth -ne 352 -or $p.PixelHeight -ne 198) { throw 'Thumbnail failure' }
+if ((New-Object MikuShell.Config).Updates -cne 'launch') { throw 'Wrong updater default' }
+if ($app.GetReferencedAssemblies().Name -contains 'MikuEngine') { throw 'Cannot require a sibling DLL' }
+'OK product channel and optional engine'
 if ($Screenshots) { [IO.Directory]::CreateDirectory($Screenshots) | Out-Null }
 $context = New-Object Windows.Application
 $context.ShutdownMode = 'OnExplicitShutdown'
@@ -64,8 +40,40 @@ function Test-MikuPage([int]$Index,[string]$Name,[int]$W=968,[int]$H=690) {
     } finally { $buf.Dispose() }
     "OK page $Name"
 }
+if (!$Lite) {
 Test-MikuPage 10 'Gallery'
+$owner = $window.GetType().GetField('page',$instance).GetValue($window)
+$gallery = $owner.Children[0]
+if ($gallery.GetType().FullName -cne 'MikuEngine.GalleryPage') { throw 'Gallery did not load' }
+foreach ($index in 1,2) {
+    $gallery.GetType().GetField('tab',$instance).SetValue($gallery,$index)
+    $gallery.GetType().GetMethod('Paint',$instance).Invoke($gallery,@())
+    Test-MikuPage 10 @('Gallery','Playlist','Displays')[$index]
+}
+}
 Test-MikuPage 11 'Companion'
+# Decode a synthetic two-frame sheet in memory. No actual companion is started.
+$sprite = $app.GetType('MikuShell.MikuCompanion',$true)
+$encode = [Windows.Media.Imaging.PngBitmapEncoder]::new()
+$sheet = [Windows.Media.Imaging.BitmapSource]::Create(32,16,96,96,[Windows.Media.PixelFormats]::Pbgra32,$null,[byte[]]::new(2048),128)
+$encode.Frames.Add([Windows.Media.Imaging.BitmapFrame]::Create($sheet))
+$stream=[IO.MemoryStream]::new()
+try {
+    $encode.Save($stream)
+    $strip = $sprite.GetMethod('ReadStrip',$flags).Invoke($null,(,$stream.ToArray()))
+    if ($strip.Count -ne 2 -or $strip[1].PixelWidth -ne 16 -or !$strip[0].IsFrozen) { throw 'Sprite decode failed' }
+} finally { $stream.Dispose() }
+'OK sprite import'
+$set=$sprite.GetMethod('Set',$flags)
+$read=$sprite.GetMethod('Enabled',$flags)
+try {
+    foreach ($key in 'walk','prank') { $set.Invoke($null,@($key,$true)) }
+    $sprite.GetMethod('Seat',$flags).Invoke($null,@())
+    if (!$read.Invoke($null,@('chair')) -or $read.Invoke($null,@('prank')) -or $read.Invoke($null,@('walk'))) { throw 'Chair must stop all play' }
+    $view=$sprite.GetMethod('PetView',$flags).Invoke($null,@())
+    if ($view.Children.Count -ne 2) { throw 'Missing chair' }
+} finally { foreach ($key in 'walk','prank','chair') { $set.Invoke($null,@($key,$false)) } }
+'OK stop and seat'
 Test-MikuPage 0 'Dock' 765 590
 Test-MikuPage 4 'Theme'
 Test-MikuPage 8 'Updates'

@@ -3,12 +3,16 @@ MikuShell   /   Windows 11 x64
 Распакуйте ZIP в отдельную постоянную папку. Завершите работу MacShell или другой оболочки, которая управляет панелью задач. Запустите MikuShell.exe. Второй запуск открывает настройки. Отключить оболочку можно в разделе «Запуск» или через меню слева вверху. При выходе возвращаются панель задач и обычный фон Windows.
 
 ОБОИ
-По умолчанию работает «Сигнал». Нажмите на любую карточку, чтобы сменить фон на всех мониторах. «Пауза» останавливает движение. «Фон Windows» убирает обои MikuShell. Встроенные сцены экономят ресурсы, когда экран занят развёрнутым окном.
+Движок MikuEngine уже встроен. Выберите карточку или нажмите «Примерить» и выберите обои на минуту. Кнопка «Выключить» возвращает системный фон. По умолчанию работает «Сигнал». Нажмите «+» на двух карточках и задайте интервал в разделе «Плейлист». В разделе «Экраны и звук» доступны повтор, панорама и отдельные настройки мониторов.
 
-Перетащите один или несколько файлов в галерею. Один файл применяется сразу. Фото и видео остаются на диске по прежнему пути. Крестик на карточке только убирает её из коллекции. Для MP4, MOV и WMV нужны подходящие кодеки Windows. Для WebM, MKV и проверенных HTML установите frame-rust. Страница загрузки открывается по ссылке «Подключить Frame».
+«Добавить» открывает файлы. «Папка» добавляет проекты из каталога. Перетаскивание тоже работает. Файлы остаются на диске по прежнему пути. Крестик на карточке убирает её из коллекции. Для видео нужны подходящие кодеки Windows. Для WebM, GIF, WebP и HTML требуется Microsoft Edge WebView2 Runtime. Открывайте только доверенные страницы, храните их в отдельной папке.
+
+ОТДЕЛЬНАЯ ВЕРСИЯ И ДОПОЛНИТЕЛЬНЫЕ СЦЕНЫ
+Если нужны только обои, распакуйте MikuWallpapers и запустите MikuWallpapers.exe. Сверните окно в трей, чтобы оставить обои работающими. Крестик окна завершает программу. Эта версия использует общую коллекцию с MikuShell и обновляется вручную. Для двух добавочных сцен распакуйте MikuPacks в постоянную папку и выберите её кнопкой «Папка».
 
 МИНИ-МИКУ
 Переместите сидящую Мику мышью. Настройки «Мини-Мику» позволяют вернуть её на место и проверить реплики.
+«Выпустить нотку» запускает прогулку. «Своя ходьба · PNG» принимает лист из 2–24 квадратных кадров в ряд. Шалости включаются отдельно. Во время паузы в работе они могут свернуть одно фоновое окно редактора на три секунды. «Посадить на стул» останавливает прогулку, отключает шалости и сразу возвращает окно.
 • Для ChatGPT включите системные уведомления, «Верхняя полоса → Уведомления MikuShell» и «Баннеры ChatGPT». Уведомления распознаются по тексту.
 • Для локального Codex включите «Локальные задачи Codex», затем проверьте и разрешите три обработчика в Settings → Hooks. Новые задачи смогут сообщать о завершении ответа, вопросах через инструмент уточнения и запросах разрешений.
 • Для Dots включите «Реплики Dots», подключите этот компьютер к своей dot и попросите её сказать фразу через Мику. Для звука включите «Читать вслух». Используется установленный голос Windows.
@@ -25,3 +29,118 @@ Hatsune Miku by Crypton Future Media, INC. 2007 — CC BY-NC 3.0 Unported
 https://creativecommons.org/licenses/by-nc/3.0/
 Based on a work at https://piapro.net/license
 Для этого некоммерческого проекта с помощью ImageGen созданы портрет и чиби по мотивам дизайна персонажа.
+
+Microsoft.Web.WebView2 1.0.4402.50 / LICENSE.txt
+Copyright (C) Microsoft Corporation. All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+   * Redistributions of source code must retain the above copyright
+notice, this list of conditions and the following disclaimer.
+   * Redistributions in binary form must reproduce the above
+copyright notice, this list of conditions and the following disclaimer
+in the documentation and/or other materials provided with the
+distribution.
+   * The name of Microsoft Corporation, or the names of its contributors
+may not be used to endorse or promote products derived from this
+software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+Microsoft.Web.WebView2 1.0.4402.50 / NOTICE.txt
+NOTICES AND INFORMATION
+Do Not Translate or Localize
+
+This software incorporates material from third parties. Microsoft makes certain
+open source code available at https://3rdpartysource.microsoft.com, or you may
+send a check or money order for US $5.00, including the product name, the open
+source component name, and version number, to:
+
+Source Code Compliance Team
+Microsoft Corporation
+One Microsoft Way
+Redmond, WA 98052
+USA
+
+Notwithstanding any other terms, you may reverse engineer this software to the
+extent required to debug changes to any libraries licensed under the GNU Lesser
+General Public License.
+
+----------------------------------------------------------------
+
+Antlr3.Runtime 3.5.2-rc1 - BSD 3-Clause
+
+[The "BSD license"]
+Copyright (c) 2011 The ANTLR Project
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions
+are met:
+
+ 1. Redistributions of source code must retain the above copyright
+    notice, this list of conditions and the following disclaimer.
+ 2. Redistributions in binary form must reproduce the above copyright
+    notice, this list of conditions and the following disclaimer in the
+    documentation and/or other materials provided with the distribution.
+ 3. Neither the name of the copyright holder nor the names of its
+    contributors may be used to endorse or promote products derived from
+    this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE AUTHOR ``AS IS'' AND ANY EXPRESS OR
+IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES
+OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED.
+IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY DIRECT, INDIRECT,
+INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT
+NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
+THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+---------------------------------------------------------
+
+---------------------------------------------------------
+
+StringTemplate4 4.0.9-rc1 - BSD 3-Clause
+
+[The "BSD license"]
+Copyright (c) 2011 The ANTLR Project
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions
+are met:
+
+ 1. Redistributions of source code must retain the above copyright
+    notice, this list of conditions and the following disclaimer.
+ 2. Redistributions in binary form must reproduce the above copyright
+    notice, this list of conditions and the following disclaimer in the
+    documentation and/or other materials provided with the distribution.
+ 3. Neither the name of the copyright holder nor the names of its
+    contributors may be used to endorse or promote products derived from
+    this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE AUTHOR ``AS IS'' AND ANY EXPRESS OR
+IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES
+OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED.
+IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY DIRECT, INDIRECT,
+INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT
+NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
+THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+---------------------------------------------------------

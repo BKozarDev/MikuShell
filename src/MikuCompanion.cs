@@ -25,7 +25,7 @@ using Map = System.Collections.Generic.Dictionary<string, object>;
 
 namespace MacShell
 {
-    static class MikuCompanion
+    static partial class MikuCompanion
     {
         const int MaxPhrase = 180, MaxBytes = MaxPhrase * 4 + 16;
         static readonly UTF8Encoding Utf8 = new UTF8Encoding(false, true);
@@ -155,7 +155,7 @@ namespace MacShell
             Microsoft.Win32.SystemEvents.DisplaySettingsChanged += OnDisplays;
             Shell.FullscreenChanged += Position;
             Shell.DisplaysChanged += Position;
-            Position();
+            ApplyPlay(); Position();
         }
 
         static async Task Listen()
@@ -192,6 +192,7 @@ namespace MacShell
 
         internal static void Stop()
         {
+            MikuPlay.Stop();
             running = false;
             Microsoft.Win32.SystemEvents.DisplaySettingsChanged -= OnDisplays;
             Shell.FullscreenChanged -= Position;
@@ -206,7 +207,7 @@ namespace MacShell
         static int Dispatch(string msg)
         {
             if (!running) return 3;
-            if (msg == "refresh") { Position(); if (!Enabled("voice")) Silence(); return 0; }
+            if (msg == "refresh") { ApplyPlay(); Position(); if (!Enabled("voice")) Silence(); return 0; }
             if (msg == "preview") return Show("preview", "MikuShell", "Привет! Я сообщу, когда ответ будет готов.", false);
             if (msg.StartsWith("say ", StringComparison.Ordinal))
             {
@@ -359,16 +360,14 @@ namespace MacShell
             {
                 if (popup != null) popup.Close();
                 RECT bounds; var m = Target(out bounds);
-                if (Enabled("hidden") || Shell.IsFullscreen(m) || Picture() == null)
+                if (Enabled("hidden") || MikuPlay.Custom || Shell.IsFullscreen(m) || Picture() == null)
                 {
                     if (pet != null) pet.Hide();
                     return;
                 }
                 if (pet == null)
                 {
-                    var art = new Image { Source = Picture(), Width = Side, Height = Side, Stretch = Stretch.Uniform };
-                    RenderOptions.SetBitmapScalingMode(art, BitmapScalingMode.HighQuality);
-                    pet = Overlay(art);
+                    pet = Overlay(PetView());
                     pet.ToolTip = "Перетащите Мику мышью. Правая кнопка откроет настройки.";
                     pet.MouseRightButtonUp += delegate { Program.Open("--companion"); };
                     pet.MouseLeftButtonDown += delegate
@@ -385,6 +384,7 @@ namespace MacShell
                         Position();
                     };
                 }
+                if (seated != Enabled("chair") || walking != Enabled("walk")) pet.Content = PetView();
                 Place(pet, bounds);
             }
             catch (Exception e) { Log.Error("companion position", e); }
@@ -424,7 +424,7 @@ namespace MacShell
             w.ToolTip = "Нажмите, чтобы закрыть и остановить голос";
             var timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(kind == "say" ? Math.Max(8, body.Length / 9) : kind == "done" ? 6 : 10) };
             timer.Tick += delegate { w.Close(); };
-            w.MouseLeftButtonDown += delegate { w.Close(); Silence(); };
+            w.MouseLeftButtonDown += delegate { if (kind == "prank") MikuPlay.Undo(); w.Close(); Silence(); };
             w.Closed += delegate { timer.Stop(); if (popup == w) popup = null; };
             popup = w;
             Place(w, new RECT { Left = left, Top = top, Right = left + width, Bottom = top + height });
@@ -558,6 +558,7 @@ namespace MacShell
             intro.Children.Add(Text("Мику рядом", 16, Theme.Text, true));
             intro.Children.Add(Text("Перетащите Мику туда, где ей удобно сидеть.", 12, Theme.SubText));
             header.Children.Add(intro); stack.Children.Add(header);
+            stack.Children.Add(PlayControls(status));
             const string save = "Не удалось сохранить настройку.";
             stack.Children.Add(Toggle("Показывать Мику", "В полноэкранных приложениях Мику прячется. Если убрать её, реплики останутся.",
                 () => !Enabled("hidden"), on => { Set("hidden", !on); Reload(status); }, status, save));

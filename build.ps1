@@ -1,7 +1,7 @@
 # Offline build. Generate the branded sources in build/ so future upstream changes
 # don't conflict with a wholesale rename of every namespace, IPC name and path.
 # -Out: output folder; -Sources: source files (default: everything in src)
-param([string]$Out = "$PSScriptRoot\build\base", [string[]]$Sources, [string[]]$Target = '/target:winexe')
+param([string]$Out = "$PSScriptRoot\build\base", [string[]]$Sources, [string[]]$Target = '/target:winexe', [switch]$WithoutWallpapers)
 $ErrorActionPreference = 'Stop'
 $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
 $csc = & $vswhere -latest -products '*' -requires Microsoft.Component.MSBuild -find 'MSBuild\Current\Bin\Roslyn\csc.exe' | Select-Object -First 1
@@ -42,7 +42,11 @@ $refs += "/r:$($metadata.FullName)"
 $refs += "/resource:$PSScriptRoot\LICENSE,MikuShell.LICENSE"
 $refs += "/r:$fw\System.Net.Http.dll", "/r:$fw\System.IO.Compression.dll"
 $refs += "/resource:$PSScriptRoot\assets\miku-update.pub,MikuShell.UpdateKey", "/resource:$PSScriptRoot\docs\miku-changes.md,MikuShell.Changes", "/resource:$PSScriptRoot\docs\miku-guide.txt,MikuShell.Guide"
-$refs += "/resource:$PSScriptRoot\assets\chibi.png,MikuShell.Chibi", "/resource:$PSScriptRoot\assets\portrait.png,MikuShell.Portrait"
+$refs += "/resource:$PSScriptRoot\assets\chibi.png,MikuShell.Chibi"
+if (!$WithoutWallpapers) {
+    & "$PSScriptRoot\engine\build.ps1" -Out "$Out\engine"
+    $refs += "/resource:$Out\engine\MikuEngine.dll,MikuEngine.dll"
+}
 $refs += "/resource:$PSScriptRoot\integrations\mikushell-say\SKILL.md,MikuShell.DotSkill"
 $refs += Get-ChildItem "$PSScriptRoot\cursors\*" -Include *.cur, *.ani | ForEach-Object { "/resource:$($_.FullName),cursors.$($_.Name)" }
 & $csc /nologo /noconfig /nostdlib+ /codepage:65001 /langversion:7.3 $Target "/pathmap:$PSScriptRoot=MikuShell" /platform:x64 /optimize+ /debug:pdbonly "/win32manifest:$gen\app.manifest" "/win32icon:$PSScriptRoot\assets\miku.ico" "/out:$Out\MikuShell.exe" $refs $Sources

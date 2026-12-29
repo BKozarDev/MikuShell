@@ -101,7 +101,7 @@ namespace MacShell
             Add("Обои", "\uE91B", 0x39C5BB);
             Add("Мини-Мику", "\uEB51", 0xF16698);
             sections[CompanionTab].Extra = MikuCompanion.Settings;
-            shown = GalleryTab;
+            shown = WallpaperAddon.Included ? GalleryTab : CompanionTab;
 
             var g = new Grid(); g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(226) }); g.ColumnDefinitions.Add(new ColumnDefinition());
             sidebar = new ScrollViewer { Content = side, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Focusable = false };
@@ -160,6 +160,7 @@ namespace MacShell
                 new Setter(Border.BackgroundProperty, (Brush)Theme.Selection, "face"), new Setter(ForegroundProperty, Theme.OnAccent) } });
             foreach (int i in new[] { GalleryTab, CompanionTab }.Concat(Enumerable.Range(0, GalleryTab)))
             {
+                if (i == GalleryTab && !WallpaperAddon.Included) continue;
                 if (i == 0 || i == 7) side.Children.Add(new Border { Background = Theme.Rule, Height = 1, Margin = new Thickness(9, 7, 9, 7) });
                 int k = i; var s = sections[i]; var p = new StackPanel { Orientation = Orientation.Horizontal };
                 p.Children.Add(new Border { Width = 22, Height = 22, CornerRadius = new CornerRadius(5.5), Background = Brushes.Transparent, Child = new MacText { Text = s.Glyph, FontFamily = Theme.Icons, FontSize = 15, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, LayoutTransform = s.Glyph == "\uE75B" ? new RotateTransform(180) : null } });

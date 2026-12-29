@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Afterglow</title>
+<style>html,body,canvas{margin:0;display:block;width:100%;height:100%;overflow:hidden;background:#041524}</style>
+<canvas aria-hidden="true"></canvas>
+<script>
+'use strict';
+const canvas = document.querySelector('canvas'), ctx = canvas.getContext('2d');
+const sky = document.createElement('canvas'), art = sky.getContext('2d');
+const still = matchMedia('(prefers-reduced-motion: reduce)');
+const tau = Math.PI * 2;
+let W, H, horizon, cx, cy, r, tick = 0, last = 0;
+
+function seed(n) {
+  return () => ((n = Math.imul(1664525,n) + 1013904223 >>> 0) / 4294967296);
+}
+function gradient(c, top, bottom, stops) {
+  const fill = c.createLinearGradient(0, top, 0, bottom);
+  for (const [offset,color] of stops) fill.addColorStop(offset,color);
+  return fill;
+}
+function halo(c,x,y,r,color) {
+  const g = c.createRadialGradient(x,y,0,x,y,r);
+  g.addColorStop(0,color);
+  g.addColorStop(1,'transparent');
+  c.fillStyle = g;
+  c.fillRect(x-r,y-r,2*r,2*r);
+}
+function dot(c,x,y,r,color) {
+  c.beginPath();
+  c.arc(x,y,r,0,tau);
+  c.fillStyle = color;
+  c.fill();
+}
+function mountain(layer,base,amplitude,top,bottom) {
+  const noise = seed(layer * 135);
+  const p = noise()*tau;
+  art.beginPath();
+  art.moveTo(0,horizon);
+  for (let i=0; i<=650; ++i) {
+    let u = i/650;
+    const slope = .48 + .28*Math.sin(8*u+p) + .19*Math.sin(21*u+p*2)
+        + .07*Math.sin(53*u+p*3) + .04*Math.sin(103*u) + .02*Math.sin(163*u+p) + noise()*.035;
+    const valley = .29 + Math.min(.95, Math.abs(u-cx/W)*3);
+    art.lineTo(u*W, horizon-H*(base+amplitude*slope*valley));
+  }
+  art.lineTo(W,horizon);
+  art.closePath();
+  art.fillStyle = gradient(art, horizon-H*(amplitude+base), horizon, [[0,top],[1,bottom]]);
+  art.fill();
+}
+function paintSky() {
+  const rand = seed(129);
+  art.fillStyle = gradient(art,0,horizon,[
+    [0,'#031022'], [.47,'#082d43'], [.78,'#126269'], [1,'#56ada1']
+  ]);
+  art.fillRect(0,0,W,horizon);
+  halo(art,cx,cy,4*r,'rgba(55,244,207,.32)');
+  for (let i=0; i<W*H/5000; ++i) {
+    const y = rand()*horizon*.84;
+    dot(art,rand()*W,y,H*(.00025+rand()*.0011),'rgba(205,255,254,'+(.15+rand()*.44)+')');
+  }
+  halo(art,cx,cy,1.6*r,'rgba(137,255,228,.35)');
+  art.strokeStyle = 'rgba(201,255,242,.3)';
+  art.lineWidth = H*.001;
+  art.beginPath();
+  art.arc(cx,cy,r*1.18,Math.PI*.9,Math.PI*1.91);
+  art.stroke();
+  art.save();
+  art.beginPath();
+  art.arc(cx,cy,r,0,tau);
+  art.clip();
+  art.fillStyle = gradient(art,cy-r,cy+r,[[0,'#f2fff6'],[.48,'#aaffdf'],[1,'#43d2bb']]);
+  art.fillRect(cx-r,cy-r,r*2,2*r);
+  art.restore();
+  // Windblown bands of mist.
+  for (let i=0; i<30; ++i) {
+    const x = rand()*W, y = cy+r*(.28+rand()*.94), half = (.02+rand()*.19)*W;
+    const cloud = art.createLinearGradient(x-half,0,x+half,0);
+    cloud.addColorStop(0,'rgba(95,206,179,0)');
+    cloud.addColorStop(.5,'rgba(93,215,184,.26)');
+    cloud.addColorStop(1,'rgba(95,206,179,0)');
+    art.fillStyle = cloud;
+    art.fillRect(x-half,y,2*half,H*(.001+rand()*.01));
+  }
+  mountain(1,.03,.19,'#135764','#368687');
+  mountain(2,.022,.13,'#104057','#19626a');
+  mountain(5,.012,.09,'#0d3449','#114752');
+  mountain(7,0,.07,'#072132','#08293e');
+  // Leave a quiet lane for a column of desktop icons.
+  const shade = art.createLinearGradient(0,0,W*.65,0);
+  shade.addColorStop(0,'rgba(0,9,26,.62)');
+  shade.addColorStop(1,'rgba(0,9,26,0)');
+  art.fillStyle = shade;
+  art.fillRect(0,0,W,horizon);
+  art.fillStyle = gradient(art,horizon,H,[[0,'#12515b'],[.25,'#093245'],[1,'#020e21']]);
+  art.fillRect(0,horizon,W,H-horizon);
+  art.fillStyle = shade;
+  art.fillRect(0,horizon,W,H-horizon);
+  halo(art,cx,horizon,.29*H,'rgba(91,255,206,.14)');
+}
+function draw(t) {
+  ctx.drawImage(sky,0,0);
+  const wave = seed(46);
+  for (let i=0; i<570; ++i) {
+    const depth = wave()**1.6;
+    const y = horizon+depth*(H-horizon);
+    const phase = wave()*tau+t*(.35+wave()*.55);
+    const brightness = .56+.44*Math.sin(phase);
+    const reflection = i<220;
+    const x = (reflection ? cx+r*(wave()-wave())*(1.15-depth*.7) : wave()*W)
+      + Math.sin(phase*.6)*H*(.003+depth*.027);
+    const len = H*(.003+(.015+.06*depth)*wave());
+    ctx.globalAlpha = brightness*(reflection ? .52*(1-depth)**2 : .13);
+    ctx.fillStyle = reflection ? '#aeffdc' : '#75d3db';
+    ctx.fillRect(x-len*.5,y,len,H*(.0008+depth*.0015));
+  }
+  ctx.globalAlpha = 1;
+  const a = 4.12 + .19*Math.sin(.11*t);
+  const px = cx + 1.18*r*Math.cos(a), py = cy + 1.18*r*Math.sin(a);
+  halo(ctx,px,py,H*.024,'rgba(255,109,156,.4)');
+  dot(ctx,px,py,H*.0045,'#ff859f');
+}
+function resize() {
+  const k = Math.min(devicePixelRatio || 1, 2400/Math.max(1,innerWidth), 1440/Math.max(1,innerHeight));
+  W = canvas.width = sky.width = Math.max(1,Math.round(innerWidth*k));
+  H = canvas.height = sky.height = Math.max(1,Math.round(innerHeight*k));
+  cx = W*.683; cy = H*.462;
+  horizon = Math.round(H*.608);
+  r = Math.min(H*.154,W*.235);
+  paintSky();
+  draw(tick);
+}
+function step(now) {
+  if (document.hidden || still.matches) last = 0;
+  else if (now-last >= 50) {
+    if (last) tick += Math.min(now-last,120)*.001;
+    last = now;
+    draw(tick);
+  }
+  requestAnimationFrame(step);
+}
+addEventListener('resize',resize);
+resize();
+requestAnimationFrame(step);
+</script>
+</html>
