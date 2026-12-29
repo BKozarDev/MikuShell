@@ -47,6 +47,8 @@ namespace MacShell
         public static void Toggle() { Toggle(null); }
         // m: the monitor whose clock was clicked; null: the one with the pointer.
         public static void Toggle(MonitorInfo m) { var c = current; if (c != null) c.Guard(delegate { c.ToggleNow(m); }); }
+        // The card of an event, from its reminder.
+        internal static void Show(CalEvent e) { var c = current; if (c != null) c.Guard(delegate { c.Make(); if (!c.window.IsOpen) c.ToggleNow(null); if (c.window != null && c.window.IsOpen) c.window.Event(e); }); }
         public static void Dismiss() { var m = current; if (m != null && m.window != null) m.Guard(delegate { m.window.Close(); }); }
 
         public void Start()
@@ -308,7 +310,7 @@ namespace MacShell
             var top = new DockPanel { Margin = new Thickness(0, 0, 0, 4), Children = { arrows, name } };
             foot = new Border { Child = new StackPanel { Children = { top, month, place } }, Background = Theme.Card, BorderBrush = Theme.CardStroke, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(Theme.CardRadius), Padding = new Thickness(8, 8, 8, 8), Margin = new Thickness(Side, 8, Side, Side) };
 
-            month.Pick += delegate (DateTime d) { month.Selected = d; if (d.Year != shown.Year || d.Month != shown.Month) Turn(new DateTime(d.Year, d.Month, 1)); else { month.InvalidateVisual(); Agenda(); } };
+            month.Pick += delegate (DateTime d) { chosen = null; month.Selected = d; if (d.Year != shown.Year || d.Month != shown.Month) Turn(new DateTime(d.Year, d.Month, 1)); else { month.InvalidateVisual(); Agenda(); } };
             CalendarService.Changed += Events;
 
             foreach (var h in new[] { GridLength.Auto, new GridLength(1, GridUnitType.Star), GridLength.Auto }) rows.RowDefinitions.Add(new RowDefinition { Height = h });
@@ -373,7 +375,7 @@ namespace MacShell
             if (hidden) { CompositionTarget.Rendering -= Frame; Vanish(); } else Go(Travel); if (Shown != null) Shown(false);
         }
         // Nothing of the notifications stays in the pictures of a hidden window.
-        void Vanish() { win.Hide(); Native.ShowWindow(plate.Handle, Native.SW_HIDE); list.Children.Clear(); places.Clear(); agenda.Children.Clear(); agendaScroll.Content = null; }
+        void Vanish() { win.Hide(); Native.ShowWindow(plate.Handle, Native.SW_HIDE); list.Children.Clear(); places.Clear(); chosen = carded = null; agenda.Children.Clear(); agendaScroll.Content = null; }
 
         void Watch()
         {
@@ -405,7 +407,7 @@ namespace MacShell
         }
         void Month(int step)
         {
-            var t = DateTime.Today; if (step == 0) month.Selected = t; Turn(step == 0 ? new DateTime(t.Year, t.Month, 1) : shown.AddMonths(step));
+            chosen = null; var t = DateTime.Today; if (step == 0) month.Selected = t; Turn(step == 0 ? new DateTime(t.Year, t.Month, 1) : shown.AddMonths(step));
         }
         void Turn(DateTime first)
         {
@@ -419,9 +421,21 @@ namespace MacShell
             if (!IsOpen) return;
             try { month.Busy = CalendarService.Connected ? CalendarService.Page(month.First) : null; month.InvalidateVisual(); Agenda(); } catch (Exception e) { NotesSystem.Fail("calendar", e); }
         }
+        CalEvent chosen, carded; // chosen: its card is there instead of the list
+        internal void Event(CalEvent e) { chosen = e; month.Selected = e.Start.Date; Turn(new DateTime(e.Start.Year, e.Start.Month, 1)); if (low) scroll.ScrollToEnd(); }
+        void Card()
+        {
+            // It may have been read again meanwhile, moved or deleted.
+            var d = month.Selected; var from = d.AddDays(-(((int)d.DayOfWeek + 6) % 7)); var e = CalendarService.Page(from).FirstOrDefault(x => x.Id == chosen.Id && x.Start == chosen.Start && x.Calendar == chosen.Calendar); if (e == null) { chosen = null; return; }
+            double at = carded != null && carded.Id == e.Id && carded.Start == e.Start ? agendaScroll.VerticalOffset : 0; chosen = carded = e; agendaScroll.Content = null; agenda.Children.Clear(); place.Child = null; agenda.Children.Add(new Border { Height = 1, Background = Theme.Rule, Margin = new Thickness(0, 6, 0, 5) });
+            agendaScroll.MaxHeight = Math.Max(Few, Math.Min(340, panel.Height - 560)); agendaScroll.ScrollToVerticalOffset(at); var part = agendaScroll.Parent as Panel; if (part != null) part.Children.Remove(agendaScroll);
+            agenda.Children.Add(CalendarCard.View(e, DateTime.Now, low ? null : agendaScroll, delegate { chosen = null; Agenda(); }, delegate { Google(e.Start.Date); }, delegate (string url) { Close(); CalendarCard.Browse(url); })); Put(agenda);
+        }
         // What there is to do on the chosen day. Another month can be leafed to meanwhile.
+        const double Few = 176; // the height of the list
         void Agenda()
         {
+            if (chosen != null && CalendarService.Connected) { Card(); if (chosen != null) return; } var old = agendaScroll.Parent as Panel; if (old != null) old.Children.Remove(agendaScroll); agendaScroll.MaxHeight = Few; carded = null;
             agenda.Children.Clear(); var rule = new Border { Height = 1, Background = Theme.Rule, Margin = new Thickness(0, 6, 0, 5) }; agenda.Children.Add(rule);
             if (!CalendarService.Connected)
             {
@@ -430,7 +444,7 @@ namespace MacShell
             var d = month.Selected; var head = new DockPanel { Margin = new Thickness(7, 0, 0, 2) }; var g = MenuBarModule.Glyph("\uE8A7", 11); g.HorizontalAlignment = HorizontalAlignment.Center;
             var web = new MenuBarModule.FlatButton(g, new Thickness(0), 6) { Width = 26, Height = 22, ToolTip = "Открыть в Google Календаре" }; AutomationProperties.SetName(web, "Открыть этот день в Google Календаре"); web.Click += delegate { Google(d); }; DockPanel.SetDock(web, Dock.Right); head.Children.Add(web);
             var name = MenuBarModule.Label(CalendarView.DayName(d, DateTime.Today), 12.5, FontWeights.SemiBold); name.TextTrimming = TextTrimming.CharacterEllipsis; head.Children.Add(name); agenda.Children.Add(head);
-            var from = d.AddDays(-(((int)d.DayOfWeek + 6) % 7)); var l = CalendarView.Day(d, CalendarService.Page(from), DateTime.Now, Google);
+            var from = d.AddDays(-(((int)d.DayOfWeek + 6) % 7)); var l = CalendarView.Day(d, CalendarService.Page(from), DateTime.Now, e => { chosen = e; Agenda(); });
             if (l.Children.Count == 0) l.Children.Add(CalendarView.Say(CalendarService.Waiting ? "Загружаю события…" : "Событий нет")); agendaScroll.Content = null; place.Child = null;
             if (low) agenda.Children.Add(l); else
             {

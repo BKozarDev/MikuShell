@@ -20,7 +20,7 @@ namespace MacShell
     // One time that something takes place, in the time of this PC. All day: Start and End are dates, End is the first day after it.
     class CalEvent
     {
-        public string Id = "", Title = "", Place = ""; public bool AllDay; public DateTime Start, End; public int Calendar; public List<DateTime> Alarms = new List<DateTime>();
+        public string Id = "", Title = "", Place = ""; public bool AllDay; public DateTime Start, End; public int Calendar; public List<DateTime> Alarms = new List<DateTime>(); public CalDetails Info; // null: nothing but that
         public bool On(DateTime day) { return Start < day.AddDays(1) && (End > day || Start >= day); }
     }
 
@@ -184,7 +184,7 @@ namespace MacShell
     // One event as Google describes it: once or repeated.
     class CalSeries
     {
-        internal string Id = "", Title = "", Place = ""; internal bool AllDay; internal DateTime Start; /* by the clock of its zone */ internal CalZone Zone; internal TimeSpan Long; internal CalRule Rule;
+        internal string Id = "", Title = "", Place = ""; internal CalDetails Info; internal bool AllDay; internal DateTime Start; /* by the clock of its zone */ internal CalZone Zone; internal TimeSpan Long; internal CalRule Rule;
         internal readonly HashSet<long> Except = new HashSet<long>(), ExceptDays = new HashSet<long>(); internal readonly List<DateTime> More = new List<DateTime>(); internal readonly List<CalAlarm> Alarms = new List<CalAlarm>();
         // The moment that marks one of the repetitions: UTC, or just the date.
         internal long Mark(DateTime wall) { return AllDay ? wall.Date.Ticks : Zone.Utc(wall).Ticks; }
@@ -208,7 +208,7 @@ namespace MacShell
             foreach (var p in root.Parts.Where(x => x.Name == "VEVENT"))
                 try
                 {
-                    var s = new CalSeries { Id = p.Text("UID") ?? "", Title = Clean(p.Text("SUMMARY"), 300), Place = Clean(p.Text("LOCATION"), 300) };
+                    var s = new CalSeries { Id = p.Text("UID") ?? "", Title = Clean(p.Text("SUMMARY"), 300), Place = Clean(p.Text("LOCATION"), 300), Info = CalDetails.Of(p, owner) };
                     DateTime at, end; bool date, utc; var b = p.Line("DTSTART"); if (b == null || !Time(b.Value, out at, out date, out utc)) continue;
                     s.AllDay = date; s.Zone = utc ? CalZone.Of(TimeZoneInfo.Utc) : zone(b); s.Start = at;
                     var e = p.Line("DTEND"); TimeSpan length; bool endDate, endUtc;
@@ -255,7 +255,7 @@ namespace MacShell
                     foreach (var t in times)
                     {
                         if (t < a || t > b || s.ExceptDays.Contains(t.Date.Ticks) || (s.Except.Count > 0 && s.Except.Contains(s.Mark(t)))) continue;
-                        var e = new CalEvent { Id = s.Id, Title = s.Title, Place = s.Place, AllDay = s.AllDay, Calendar = calendar };
+                        var e = new CalEvent { Id = s.Id, Title = s.Title, Place = s.Place, Info = s.Info, AllDay = s.AllDay, Calendar = calendar };
                         if (s.AllDay) { e.Start = t.Date; e.End = t.Date + s.Long; } else { var u = s.Zone.Utc(t); e.Start = Local(u, here); e.End = Local(u + s.Long, here); }
                         if (e.Start >= to || (e.End <= from && e.Start < from)) continue;
                         foreach (var x in s.Alarms) e.Alarms.Add(x.At.HasValue ? Local(x.At.Value, here) : (x.FromEnd ? e.End : e.Start) + x.Before);

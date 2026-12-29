@@ -21,7 +21,7 @@ using System.Windows.Threading;
 
 namespace MacShell
 {
-    class Toast { public ImageSource Picture; public Action Click; public int Stay; public Func<Toast, bool> Again; /* before it is shown a second time: false when it makes no sense any more */ /* these only for a card of our own, see BannerWindow.Own; Stay: ms, 0 is the usual time. A card with a time of its own gives way to no other */ public int Number; public bool Hard, Lasting; /* it stays until it is answered */ public string Key, View; /* View: its place in the window of Windows, Key: with the text */ public string Sender = "", Title = "", Body = ""; public List<string> Buttons = new List<string>(); public bool Reply; }
+    class Toast { public ImageSource Picture; public Action Click, Verb; /* its button */ public int Stay; public Func<Toast, bool> Again; /* before it is shown a second time: false when it makes no sense any more */ /* these only for a card of our own, see BannerWindow.Own; Stay: ms, 0 is the usual time. A card with a time of its own gives way to no other */ public int Number; public bool Hard, Lasting; /* it stays until it is answered */ public string Key, View; /* View: its place in the window of Windows, Key: with the text */ public string Sender = "", Title = "", Body = ""; public List<string> Buttons = new List<string>(); public bool Reply; }
 
     // On its own thread: the program that shows toasts can be slow to answer.
     class ToastReader
@@ -325,7 +325,7 @@ namespace MacShell
         // Inside the click: it gives us the right to let another program come to the front, and that is passed on.
         void Open(int index)
         {
-            var t = now; if (t == null || !open || Early) return; if (Own) { Out(); if (t.Click != null) t.Click(); return; } string a = app; Action other = delegate { if (a != null) NotesModule.Source.Open(a); };
+            var t = now; if (t == null || !open || Early) return; if (Own) { Out(); var run = index >= 0 ? t.Verb : t.Click; if (run != null) run(); return; } string a = app; Action other = delegate { if (a != null) NotesModule.Source.Open(a); };
             if (gone) other(); else reader.Press(index, t.Key, ok => { if (ok) return; if (index == -1 && a != null) ui.BeginInvoke(other); else toasts.Native(t); }); Away();
         }
         // A new one has just taken the place of another under the mouse: this click was meant for the old one.

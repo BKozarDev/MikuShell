@@ -36,7 +36,7 @@ namespace MacShell
         public static void Open(DateTime day) { MenuBarModule.Launch("https://calendar.google.com/calendar/r/day/" + day.ToString("yyyy'/'M'/'d", CultureInfo.InvariantCulture)); }
 
         // The things to do on one day.
-        public static StackPanel Day(DateTime day, IEnumerable<CalEvent> events, DateTime now, Action<DateTime> open)
+        public static StackPanel Day(DateTime day, IEnumerable<CalEvent> events, DateTime now, Action<CalEvent> open)
         {
             var p = new StackPanel(); var l = events.Where(e => e.On(day)).OrderBy(e => !e.AllDay).ThenBy(e => e.Start).ToList();
             foreach (var e in l)
@@ -46,7 +46,7 @@ namespace MacShell
                 var w = MenuBarModule.Label(e.Place.Length > 0 ? when + " · " + e.Place : when, 11.5); w.Foreground = Theme.SubText; w.TextTrimming = TextTrimming.CharacterEllipsis; w.Margin = new Thickness(0, 1, 0, 0);
                 var bar = new Border { Width = 3, CornerRadius = new CornerRadius(1.5), Background = Colour(e.Calendar), Margin = new Thickness(0, 1, 9, 1) }; DockPanel.SetDock(bar, Dock.Left);
                 var row = new MenuBarModule.FlatButton(new DockPanel { Children = { bar, new StackPanel { Children = { t, w } } } }, new Thickness(7, 4, 7, 4), 6) { HorizontalContentAlignment = HorizontalAlignment.Stretch, Opacity = over ? 0.55 : 1 };
-                AutomationProperties.SetName(row, title + ", " + when + ", открыть в Google Календаре"); row.Click += delegate { open(day); }; p.Children.Add(row);
+                AutomationProperties.SetName(row, title + ", " + when + ", показать событие"); var one = e; row.Click += delegate { open(one); }; p.Children.Add(row);
             }
             return p;
         }
@@ -109,7 +109,8 @@ namespace MacShell
             while (waiting.Count > 0 && cards.Count < Cards)
             {
                 var e = waiting[0].Event; waiting.RemoveAll(o => o.Event == e || (o.Event.Id == e.Id && o.Event.Start == e.Start)); var c = new BannerWindow(null); cards.Add(c);
-                c.Show(new Toast { Key = "", View = "", Sender = "Календарь", Title = CalendarView.Title(e), Body = Say(e, now), Picture = CalendarView.Sheet(e.Start), Stay = Stay, Again = t => { t.Body = Say(e, DateTime.Now); return DateTime.Now <= e.Start.AddMinutes(2) || e.AllDay; }, Click = delegate { CalendarView.Open(e.Start.Date); } }, true);
+                var t0 = new Toast { Key = "", View = "", Sender = "Календарь", Title = CalendarView.Title(e), Body = Say(e, now), Picture = CalendarView.Sheet(e.Start), Stay = Stay, Again = t => { t.Body = Say(e, DateTime.Now); return DateTime.Now <= e.Start.AddMinutes(2) || e.AllDay; }, Click = delegate { NotesModule.Show(e); } };
+                var join = CalendarCard.Join(e); if (join != null && join.Meeting) { t0.Buttons.Add("Подключиться · " + join.Host); t0.Verb = delegate { CalendarCard.Browse(join.Url); }; } c.Show(t0, true);
             }
         }
         internal static string Say(CalEvent e, DateTime now)
