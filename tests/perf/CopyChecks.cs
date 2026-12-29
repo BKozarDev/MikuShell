@@ -15,11 +15,29 @@ namespace MacShell
 {
     static partial class Perf
     {
+        static void Peeks(DockModule d, List<DockWin> l)
+        {
+            var item = ((IEnumerable)Get(d, "apps")).Cast<object>().Single(); var on = (HashSet<string>)typeof(Features).GetField("active", BindingFlags.Static | BindingFlags.NonPublic).GetValue(null); bool had = on.Contains("peek"); on.Add("peek");
+            try
+            {
+                IntPtr low = l[1].Handle; Native.ShowWindow(low, Native.SW_MINIMIZE); ToastPump(300);
+                Set(d, "visible", true); Set(d, "over", true); Set(d, "hovered", item); Action click = () => typeof(DockModule).GetMethod("Click", Fields).Invoke(d, new[] { item }); click(); var peek = (DockPeek)Get(d, "tiles"); Check(peek != null && peek.IsOpen && peek.Count == l.Count, "a click does not show the windows"); ToastPump(300);
+                Console.WriteLine("  {0} pictures, {1} live", peek.Count, peek.Live); Snapshot(peek.View, "peek"); click(); Check(!peek.IsOpen, "the second click does not close them"); click(); Check(peek.IsOpen, "no third time");
+                var tiles = ((Canvas)((Border)peek.View).Child).Children.Cast<Border>().ToList(); Check(tiles.All(t => t.ActualWidth > 100 && Canvas.GetLeft(t) >= 0 && Canvas.GetLeft(t) + t.ActualWidth <= peek.View.ActualWidth), "a tile outside");
+                var wins = (List<DockWin>)Get(item, "Wins"); int n = wins.FindIndex(x => x.Handle == low);
+                tiles[n].RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left) { RoutedEvent = UIElement.MouseLeftButtonUpEvent }); var w = Stopwatch.StartNew(); while (w.ElapsedMilliseconds < 3000 && Native.IsIconic(low)) ToastPump(50); Check(!Native.IsIconic(low) && !peek.IsOpen, "the picture does not bring its window");
+                click(); ToastPump(600); Check(peek.IsOpen, "closed by itself");
+                peek.Update(l.Take(2).ToList(), null); Check(peek.Count == 2, "a closed window stays"); peek.Close(); Console.WriteLine("  a click opens, chooses and closes");
+            }
+            finally { if (!had) on.Remove("peek"); }
+        }
         static void Copies()
         {
             string exe = Assembly.GetExecutingAssembly().Location; var made = new List<Process>(); DockWorker worker = null;
             var match = typeof(DockModule).GetMethod("Match", BindingFlags.Static | BindingFlags.NonPublic); Func<string, string, bool> pair = (pin, run) => (bool)match.Invoke(null, new object[] { new DockPin { Target = pin }, new DockWin { Exe = run } });
             Check(pair(@"C:\Blender\blender-launcher.exe", @"C:\Blender\blender.exe") && pair(@"C:\Blender\blender.exe", @"C:\Blender\blender.exe"), "a pinned starter does not know its program"); Check(!pair(@"C:\A\blender-launcher.exe", @"C:\B\blender.exe") && !pair(@"C:\A\other-launcher.exe", @"C:\A\blender.exe"), "a strange program under a pin");
+            Func<DockPin, string, string, bool> own = (pin, id, args) => (bool)match.Invoke(null, new object[] { pin, new DockWin { Exe = pin.Target, Aumid = id, Args = args } }); var chrome = new DockPin { Target = @"C:\C\chrome.exe", Aumid = "Chrome" }; var second = new DockPin { Target = chrome.Target, Args = "--profile-directory=\"Profile 2\"" };
+            Check(own(chrome, "Chrome", null) && !own(chrome, "Chrome.UserData.Profile2", second.Args) && own(second, "Chrome.UserData.Profile2", second.Args) && !own(second, "Chrome.UserData.Profile3", "--profile-directory=\"Profile 3\""), "profiles of a browser"); Check(new DockWin { Exe = chrome.Target, Aumid = "Chrome.UserData.Profile2" }.Key != new DockWin { Exe = chrome.Target, Aumid = "Chrome" }.Key, "profiles share an icon");
             try
             {
                 var names = new[] { "one.blend", "two.blend", "three.blend", "three.blend" }; // two copies even with the same file
@@ -33,6 +51,8 @@ namespace MacShell
                 var list = (StackPanel)((Border)((Window)Get(menu, "w")).Content).Child; Check(list.Children.Count == names.Length, "rows: " + list.Children.Count); Snapshot((FrameworkElement)((Window)Get(menu, "w")).Content, "copies-list");
                 ((Border)list.Children[2]).RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left) { RoutedEvent = UIElement.MouseLeftButtonUpEvent }); w.Restart(); while (w.ElapsedMilliseconds < 3000 && Native.IsIconic(low)) ToastPump(50);
                 Check(!Native.IsIconic(low) && Get(d, "menu") == null, "the chosen window did not come"); Console.WriteLine("  {0} copies, one icon, all in the list", names.Length);
+                // Pictures of the windows, also of the minimised one.
+                Peeks(d, l);
                 // An icon for each window.
                 var on = (HashSet<string>)typeof(Features).GetField("active", BindingFlags.Static | BindingFlags.NonPublic).GetValue(null); bool had = on.Contains("dockEach"); on.Add("dockEach");
                 try

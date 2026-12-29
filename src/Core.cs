@@ -565,13 +565,15 @@ namespace MacShell
             }, IntPtr.Zero);
             return list;
         }
-        public static string WindowAumid(IntPtr h)
+        public static string WindowAumid(IntPtr h) { return WindowText(h, 5); }
+        // System.AppUserModel: 2 the command that starts it again, 3 its icon, 4 its name, 5 the ID.
+        public static string WindowText(IntPtr h, uint what)
         {
             Guid iid = typeof(IPropertyStore).GUID; IPropertyStore s;
             if (Native.SHGetPropertyStoreForWindow(h, ref iid, out s) != 0 || s == null) return null;
             try
             {
-                var k = new PROPERTYKEY { Fmt = new Guid("9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3"), Pid = 5 };
+                var k = new PROPERTYKEY { Fmt = new Guid("9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3"), Pid = what };
                 PROPVARIANT v; if (s.GetValue(ref k, out v) != 0) return null;
                 try { return v.Vt == 31 ? Marshal.PtrToStringUni(v.Ptr) : null; } finally { Native.PropVariantClear(ref v); }
             }

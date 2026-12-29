@@ -34,7 +34,7 @@ namespace MacShell
         class Item
         {
             public object Token = new object();
-            public Kind Kind; public DockPin Pin; public string Key, Name, Exe, Aumid;
+            public Kind Kind; public DockPin Pin; public string Key, Name, Exe, Aumid, Args, Icon; // Args, Icon: of a browser profile
             public List<DockWin> Wins = new List<DockWin>();
             public object Of; public int All; public string Tip;  // "dockEach": the Token of the first icon of the same app, null for the first itself; how many windows the app has; what to write above the icon
             public BitmapSource Rest, Big; public bool IconAsked;
@@ -261,6 +261,7 @@ namespace MacShell
             Rest();
             // Each step on its own: a failure must not leave a window or reserved space behind.
             Try(delegate { if (shelf != null) { shelf.Dispose(); shelf = null; } });
+            Try(delegate { if (tilesTimer != null) tilesTimer.Stop(); if (tiles != null) tiles.Dispose(); tiles = null; });
             Try(delegate { if (menu != null) menu.Dismiss(); });
             Try(delegate { if (binNotify != 0) DockNative.SHChangeNotifyDeregister(binNotify); if (shellHook != 0 && back != null) DockNative.DeregisterShellHookWindow(back.Handle); });
             Try(delegate { if (bar != null) bar.Release(); });
@@ -322,7 +323,7 @@ namespace MacShell
         }
         bool Near(POINT p)
         {
-            if (Island.Under(this, p)) return true;
+            if (Island.Under(this, p) || (Tiled && tiles.Holds(p))) return true;
             RECT r; Native.GetWindowRect(hwnd, out r); double c = r.Left + winW / 2 * unitPx, pad = 24 * mon.Scale;
             return p.X >= c + Map(panelL) * unitPx - pad && p.X < c + Map(panelR) * unitPx + pad && p.Y < mon.Bounds.Bottom && p.Y >= r.Bottom - (Margin + PanelH + (over ? 30 : 6)) * unitPx;
         }
@@ -332,10 +333,10 @@ namespace MacShell
             if (stopped || !called) { callTimer.Stop(); return; }
             if (peek) { Peeking(); return; }
             bool click = calledFrom && (unchecked(Environment.TickCount - calledAt) < 700 || new[] { 1, 2, 4 }.Any(k => (DockNative.GetAsyncKeyState(k) & 0x8000) != 0));
-            if (click || shelf?.Using == true || Island.Busy(this) || Island.Used(this) || dragging || sizing || menu != null || notice != null) return;
+            if (click || Tiled || shelf?.Using == true || Island.Busy(this) || Island.Used(this) || dragging || sizing || menu != null || notice != null) return;
             callTimer.Stop(); called = false; SetVisible(!Covered()); if (hide && !visible) { shown = false; away = 1; edge = 0; } // else it would come out when the game ends
         }
-        bool Kept() { return called || Island.Busy(this) || dragging || sizing || menu != null || notice != null || MissionModule.IsOpen; }
+        bool Kept() { return called || Tiled || Island.Busy(this) || dragging || sizing || menu != null || notice != null || MissionModule.IsOpen; }
 
         static DispatcherTimer Timer(int ms, Action a) { var t = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(ms) }; t.Tick += delegate { a(); }; return t; }
         void Post(Action a) { ui.BeginInvoke(new Action(delegate { if (!stopped) a(); })); }
@@ -380,6 +381,7 @@ namespace MacShell
             winPxW = w; unitPx = unit; winW = w / unitPx; winH = PanelH + Margin + 26 + BounceHeight + 48 * LabelZoom;
             if (px != iconPx) { bool first = iconPx == 0; iconPx = px; if (!first && loaded) { iconTimer.Stop(); iconTimer.Start(); } }
             int x = mon.Bounds.Left + (mon.Bounds.Width - w) / 2, hh = (int)Math.Ceiling(winH * unitPx), ph = (int)Math.Round((PanelH + Margin) * unitPx);
+            CloseTiles();
             // A hidden taskbar may still hold its strip; the Dock belongs at the screen edge then.
             int bottom = Native.IsWindowVisible(Native.TrayWindow()) ? granted.Bottom : mon.Bounds.Bottom;
             winX = x; winBottom = bottom;
@@ -405,7 +407,7 @@ namespace MacShell
             }
             else
             {
-                if (menu != null) menu.Dismiss();
+                if (menu != null) menu.Dismiss(); CloseTiles();
                 Leave(); amp = ampVelocity = awayVelocity = 0; Rest(); win.Hide(); Native.ShowWindow(back.Handle, Native.SW_HIDE);
             }
             Tell();
@@ -516,7 +518,7 @@ namespace MacShell
                     hit = apps.FirstOrDefault(i => i.Pin == null && i.Of == null && i.Key == key);
                     if (hit == null)
                     {
-                        hit = new Item { Kind = Kind.App, Key = key, Name = w.Name, Exe = w.Exe, Aumid = w.Aumid, Grow = 0 };
+                        hit = new Item { Kind = Kind.App, Key = key, Name = w.Name, Exe = w.Exe, Aumid = w.Aumid, Args = w.Args, Icon = w.Icon, Grow = 0 };
                         apps.Add(hit); changed = true;
                     }
                 }
@@ -543,6 +545,7 @@ namespace MacShell
             MarkReady();
             foreach (var d in mirrors) d.CopyItems(this, changed);
             if (changed) { if (hovered != null && hovered.Kind == Kind.App && !apps.Contains(hovered)) hovered = null; Relayout(); WidgetClients.ProgramsChanged(); }
+            RefreshTiles(); foreach (var d in mirrors) d.RefreshTiles();
         }
 
         // An icon for each window, as in the taskbar of Windows when it does not combine them. The first icon of an app keeps the pin, the others stand behind it.
@@ -556,7 +559,7 @@ namespace MacShell
                 {
                     var w = l[n]; var i = apps.FirstOrDefault(a => a.Of == first.Token && before.ContainsKey(a) && before[a].Count > 0 && before[a][0].Handle == w.Handle);
                     if (i == null) { i = new Item { Kind = Kind.App, Of = first.Token, Grow = 0, Rest = first.Rest, Big = first.Big, IconAsked = first.Rest != null }; changed = true; } else apps.Remove(i);
-                    i.Key = "of"; i.Name = first.Name; i.Exe = w.Exe; i.Aumid = w.Aumid; i.Wins = new List<DockWin> { w }; i.All = 1; i.Tip = w.Title; at = apps.IndexOf(first); apps.Insert(at + n, i);
+                    i.Key = "of"; i.Name = first.Name; i.Exe = w.Exe; i.Aumid = w.Aumid; i.Args = w.Args; i.Icon = w.Icon; i.Wins = new List<DockWin> { w }; i.All = 1; i.Tip = w.Title; at = apps.IndexOf(first); apps.Insert(at + n, i);
                 }
             }
             return changed;
@@ -569,6 +572,7 @@ namespace MacShell
             // Packaged apps and installed web apps have their own identity, whatever the exe is.
             if (w.Aumid != null && (w.Aumid.Contains("!") || w.Aumid.Contains("_crx_"))) return false;
             if (p.Target == null) return false;
+            if (Profile(w.Aumid) && !(p.Args != null && w.Args != null && Same(p.Args.Trim(), w.Args.Trim()))) return false; // another profile of the browser, unless the pin starts just this one
             string file = Path.GetFileName(p.Target);
             if (Same(file, "Update.exe") && p.Args != null)
             {
@@ -589,6 +593,7 @@ namespace MacShell
             var names = new List<string>(); var pin = First(i).Pin;
             if (pin != null && pin.Launch != null) names.Add(pin.LaunchPath);
             if (i.Aumid != null && (i.Aumid.Contains("!") || i.Aumid.Contains("_crx_"))) names.Add("shell:AppsFolder\\" + i.Aumid);
+            string own = pin != null ? pin.Icon : i.Icon; if (own != null && File.Exists(own)) names.Insert(0, own);
             if (i.Exe != null) names.Add(i.Exe);
             IntPtr h = i.Wins.Count > 0 ? i.Wins[0].Handle : IntPtr.Zero;
             worker.Post(delegate
@@ -749,7 +754,7 @@ namespace MacShell
                 }
                 if (moving != null) DrawIcon(dc, moving, c + dragX - Icon / 2, floor - Icon - 8, Icon, 0.9);
                 if (over && !dragging && !sizing) hovered = Hit(mouse);
-                Item tip = notice != null ? bin : dropOn ?? (over && !dragging && !sizing && menu == null ? hovered : null);
+                Item tip = notice != null ? bin : dropOn ?? (over && !dragging && !sizing && menu == null && !(Tiled && hovered == tilesOf) ? hovered : null);
                 if (tip != null && tip.Name != null) DrawLabel(dc, tip, notice ?? (string.IsNullOrEmpty(tip.Tip) ? tip.Name : tip.Tip), c + (tip.L + tip.R) / 2, tip.Top);
             }
             if (glass != null)
@@ -852,6 +857,7 @@ namespace MacShell
                 dragging = true; ampTarget = 0;
             }
             if (dragging) { dragX = p.X; DragTo(p.X); Kick(); return; }
+            WatchTiles();
             if (!over) { over = true; hoverTimer.Start(); binTimer.Stop(); binTimer.Start(); }
             if (amp == 0) mouse = p.X;
             hovered = Hit(p.X); ampTarget = menu == null ? 1 : 0; Kick();
@@ -923,13 +929,14 @@ namespace MacShell
         static bool CanPin(Item i) { return (i.Aumid != null && i.Aumid.Contains("!")) || (i.Exe != null && !(i.Aumid ?? "").Contains("_crx_")); }
         static void SetPin(Item i)
         {
-            i.Pin = new DockPin { Name = i.Name, Target = i.Exe, Aumid = i.Aumid };
+            i.Pin = PinOf(i);
             // Discord-style updaters replace the versioned folder, so pin the launcher next to it.
             var m = i.Exe == null ? null : Regex.Match(i.Exe, @"^(.+)\\app-[\d.]+\\([^\\]+\.exe)$", RegexOptions.IgnoreCase);
             if (m != null && m.Success && File.Exists(m.Groups[1].Value + "\\Update.exe")) { i.Pin.Target = m.Groups[1].Value + "\\Update.exe"; i.Pin.Args = "--processStart \"" + m.Groups[2].Value + "\""; }
         }
         void Unpin(Item i)
         {
+            if (i.Pin != null) { i.Args = i.Pin.Args; i.Icon = i.Pin.Icon; }
             i.Pin = null;
             if (i.Wins.Count == 0) apps.Remove(i); else i.Key = i.Wins[0].Key;
             Normalize(); Save();
@@ -963,8 +970,11 @@ namespace MacShell
             if (i == games || i == wallpapers) { OpenShelf(i); return; }
             if (i.Kind == Kind.Bin) { OpenBin(); return; }
             i.Wins.RemoveAll(w => !Native.IsWindow(w.Handle));
+            // Several windows: their pictures come at once, whether the app is in front or not; the second click takes them away.
+            if (i.Wins.Count > 1 && Features.Active("peek") && !MissionModule.IsOpen && !(Tiled && tilesOf == i && tilesClicked)) { ShowTiles(i, true); return; }
+            bool shut = Tiled && tilesOf == i && tilesClicked; CloseTiles(); tilesOff = i; if (shut) return;
             if (i.Wins.Count == 0) { Launch(i); return; }
-            if (Features.Active("wins") && !Features.Active("dockEach")) { Front(i); return; } // an icon of its own brings its window and minimises it, as a button of the taskbar
+            if (Features.Active("wins") && !Features.Active("dockEach")) { Front(i, true); return; } // an icon of its own brings its window and minimises it, as a button of the taskbar
             bool active = !MissionModule.IsOpen && i.Wins[0].Handle == Shell.Foreground && !Native.IsIconic(i.Wins[0].Handle);
             if (!active) Raise(i.Wins[0].Handle);
             else if (i.Wins.Count == 1) Native.ShowWindowAsync(i.Wins[0].Handle, Native.SW_MINIMIZE);
@@ -973,9 +983,9 @@ namespace MacShell
         // As on a Mac: all windows of the app come forward and keep their order; a click never minimises. If all of them are minimised,
         // the ones that went together with "Hide" come back together, otherwise only the one used last.
         // The app is in front already and has several windows: its list opens, for one can hide all the others or they are minimised.
-        void Front(Item i)
+        void Front(Item i, bool click = false)
         {
-            bool choose = i.Wins.Count > 1 && !MissionModule.IsOpen && i.Wins.Any(w => w.Handle == Native.GetAncestor(Native.GetForegroundWindow(), 3));
+            bool choose = click && i.Wins.Count > 1 && !MissionModule.IsOpen && i.Wins.Any(w => w.Handle == Native.GetAncestor(Native.GetForegroundWindow(), 3));
             var mine = new HashSet<IntPtr>(i.Wins.Select(w => w.Handle)); var up = Shell.Windows().Select(w => w.Handle).Where(h => mine.Contains(h) && !Native.IsIconic(h)).ToList(); // from top to bottom
             Interlocked.Increment(ref orders); // an older click has nothing to say any more
             // A window needs a moment to go down after "Hide".
@@ -1029,7 +1039,7 @@ namespace MacShell
         void Launch(Item i)
         {
             i = First(i); i.Jump(clock.Elapsed.TotalSeconds, false); Kick();
-            var pin = i.Pin ?? new DockPin { Target = i.Exe, Aumid = i.Aumid };
+            var pin = PinOf(i);
             Run(delegate { DockShell.Launch(pin); }, delegate { i.FinishJump(clock.Elapsed.TotalSeconds); });
         }
         static void OpenBin() { Run(delegate { DockShell.Start("explorer.exe", "shell:RecycleBinFolder"); }, null); }
@@ -1062,7 +1072,7 @@ namespace MacShell
                 Run(delegate { string err = DockShell.Recycle(files); if (err != null) Post(delegate { Notice(err); }); }, delegate { Notice("Не удалось переместить в Корзину"); });
             else
             {
-                var pin = First(i).Pin ?? new DockPin { Target = i.Exe, Aumid = i.Aumid };
+                var pin = PinOf(First(i));
                 if (i.Wins.Count == 0) { i.Jump(clock.Elapsed.TotalSeconds, false); Kick(); }
                 string real = i.Wins.Count > 0 ? i.Wins[0].Exe : null;
                 Run(delegate { DockShell.OpenFiles(pin, real, files); }, delegate { i.FinishJump(clock.Elapsed.TotalSeconds); });
@@ -1075,7 +1085,7 @@ namespace MacShell
         // windows: only the windows of the app, to choose from.
         void OpenMenu(Item i, bool windows = false)
         {
-            if (windows && menu != null) menu.Dismiss(); var m = new List<DockMenu.Entry>();
+            CloseTiles(); if (windows && menu != null) menu.Dismiss(); var m = new List<DockMenu.Entry>();
             if (i.Kind == Kind.Sep)
             {
                 m.Add(new DockMenu.Entry("Скрывать автоматически", delegate { bool on = !hide; Features.Change(c => c.Set("hide", on)); }) { Mark = hide ? "\u2713" : null });
@@ -1300,12 +1310,13 @@ namespace MacShell
 
     class DockWin
     {
-        public IntPtr Handle; public string Title, Exe, Aumid, Proc, Name;
+        public IntPtr Handle; public string Title, Exe, Aumid, Proc, Name, Args, Icon;
         public string Key
         {
             get
             {
                 if (Aumid != null && (Aumid.Contains("!") || Aumid.Contains("_crx_"))) return "a:" + Aumid.ToLowerInvariant();
+                if (DockModule.Profile(Aumid)) return "u:" + Aumid.ToLowerInvariant();
                 return Exe != null ? "e:" + Exe.ToLowerInvariant() : "p:" + (Proc ?? Handle.ToString());
             }
         }
@@ -1314,7 +1325,7 @@ namespace MacShell
     // ==================================================================== pins and dock.json
     class DockPin
     {
-        public string Name, Launch, Target, Args, Aumid;
+        public string Name, Launch, Target, Args, Aumid, Icon;
         public string LaunchPath { get { return Path.Combine(Log.Dir, Launch); } }
     }
 
@@ -1418,7 +1429,7 @@ namespace MacShell
             {
                 var p = pins[i]; var f = new List<string>();
                 Action<string, string> add = delegate (string k, string v) { if (!string.IsNullOrEmpty(v)) f.Add(Quote(k) + ": " + Quote(v)); };
-                add("name", p.Name); add("launch", p.Launch); add("target", p.Target); add("args", p.Args); add("aumid", p.Aumid);
+                add("name", p.Name); add("launch", p.Launch); add("target", p.Target); add("args", p.Args); add("aumid", p.Aumid); add("icon", p.Icon);
                 s.Append("  { ").Append(string.Join(", ", f)).Append(i + 1 < pins.Count ? " },\r\n" : " }\r\n");
             }
             string tmp = FileName + ".tmp"; var bytes = new UTF8Encoding(false).GetBytes(s.Append("] }\r\n").ToString());
@@ -1455,7 +1466,7 @@ namespace MacShell
                     if (!value) { key = b.ToString(); continue; }
                     if (p == null) continue;
                     string v = b.ToString();
-                    if (key == "name") p.Name = v; else if (key == "launch") p.Launch = v; else if (key == "target") p.Target = v; else if (key == "args") p.Args = v; else if (key == "aumid") p.Aumid = v;
+                    if (key == "name") p.Name = v; else if (key == "launch") p.Launch = v; else if (key == "target") p.Target = v; else if (key == "args") p.Args = v; else if (key == "aumid") p.Aumid = v; else if (key == "icon") p.Icon = v;
                 }
             }
             if (depth != 0 || !s.Contains("\"pins\"")) throw new FormatException("damaged");
@@ -1684,9 +1695,17 @@ namespace MacShell
                 else if (d.Exe.IndexOf("\\WindowsApps\\", StringComparison.OrdinalIgnoreCase) >= 0) d.Aumid = PackageAumid(w.Pid, d.Exe) ?? d.Aumid;
                 bool host = d.Exe != null && d.Exe.EndsWith("\\ApplicationFrameHost.exe", StringComparison.OrdinalIgnoreCase);
                 if (host) { if (d.Aumid == null) continue; d.Exe = null; } // the frame of a UWP app that is starting
-                d.Name = Name(d) ?? d.Title; list.Add(d);
+                d.Name = Name(d) ?? d.Title; if (DockModule.Profile(d.Aumid)) Profile(d); list.Add(d);
             }
             return list;
+        }
+        // A browser tells Windows how to start this profile again, its picture and its name. Only taken when that starts the same program.
+        static void Profile(DockWin d)
+        {
+            string command = Shell.WindowText(d.Handle, 2), icon = Shell.WindowText(d.Handle, 3), name = Shell.WindowText(d.Handle, 4); if (command == null || d.Exe == null) return;
+            var m = Regex.Match(command, "^\\s*(?:\"([^\"]+)\"|(\\S+))\\s*(.*)$"); if (!m.Success || !string.Equals(m.Groups[1].Value + m.Groups[2].Value, d.Exe, StringComparison.OrdinalIgnoreCase)) return;
+            d.Args = m.Groups[3].Value; if (!string.IsNullOrWhiteSpace(name)) d.Name = name;
+            if (icon != null) { icon = Regex.Replace(icon, ",-?\\d+$", ""); if (icon.EndsWith(".ico", StringComparison.OrdinalIgnoreCase)) d.Icon = icon; }
         }
         static string Name(DockWin d)
         {
@@ -1755,7 +1774,7 @@ namespace MacShell
             string exe = runningExe ?? p.Target; if (exe == null) throw new FileNotFoundException("no program for " + p.Name);
             if (Path.GetFileName(exe).Equals("explorer.exe", StringComparison.OrdinalIgnoreCase))
                 foreach (string f in files) Start(exe, Directory.Exists(f) ? "\"" + f + "\"" : "/select,\"" + f + "\"");
-            else Start(exe, quoted);
+            else Start(exe, DockModule.Profile(p.Aumid) && p.Args != null ? p.Args + " " + quoted : quoted);
         }
 
         // Looks for a first item only, so a large bin costs nothing.

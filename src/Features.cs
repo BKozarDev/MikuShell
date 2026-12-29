@@ -35,7 +35,7 @@ namespace MacShell
 
     public class Config
     {
-        public static readonly string[] Ids = { "bar", "dock", "tray", "batteries", "mini", "wins", "gaps", "notes", "icons", "cc", "spot", "start", "startFull", "winDock", "barOnWin", "shot", "record", "captureWindow", "mission", "switch", "spaces", "stage", "hide", "dockAll", "dockEach", "widgetsAll", "games", "gameIcons", "gameArt", "wallpapers", "hot", "spotify", "yandex", "discord", "telegram", "look", "cursors" }; // in the order of starting
+        public static readonly string[] Ids = { "bar", "dock", "tray", "batteries", "mini", "wins", "gaps", "notes", "icons", "cc", "spot", "start", "startFull", "winDock", "barOnWin", "shot", "record", "captureWindow", "mission", "switch", "spaces", "stage", "hide", "dockAll", "dockEach", "peek", "widgetsAll", "games", "gameIcons", "gameArt", "wallpapers", "hot", "spotify", "yandex", "discord", "telegram", "look", "cursors" }; // in the order of starting
         static readonly HashSet<string> Quiet = new HashSet<string> { "winDock", "hide", "dockAll", "dockEach", "widgetsAll", "games", "gameIcons", "wallpapers", "stage", "spotify", "yandex", "discord", "telegram", "captureWindow" }; // off until the user chooses them, as on a Mac
         public static readonly string[] Acts = { "none", "mission", "app", "desktop", "notes", "pad", "spot", "lock" }; // what a hot corner can do
         public static string Only;                                  // --only: tests, settings.json is not used
@@ -83,7 +83,7 @@ namespace MacShell
             if (id == "captureWindow") return new[] { "shot", "record" };
             if (id == "gameIcons" || id == "gameArt") return new[] { "games" };
             if (id == "widgetsAll") return new[] { "dockAll" };
-            return id == "mini" || id == "hide" || id == "dockAll" || id == "dockEach" || id == "games" || id == "wallpapers" || id == "spotify" || id == "yandex" || id == "discord" || id == "telegram" ? new[] { "dock" } : id == "spaces" ? new[] { "mission" } : id == "cc" || id == "spot" || id == "tray" || id == "batteries" ? new[] { "bar" } : id == "startFull" ? new[] { "start" } : id == "mission" ? new[] { "dock", "bar" }
+            return id == "mini" || id == "hide" || id == "dockAll" || id == "dockEach" || id == "peek" || id == "games" || id == "wallpapers" || id == "spotify" || id == "yandex" || id == "discord" || id == "telegram" ? new[] { "dock" } : id == "spaces" ? new[] { "mission" } : id == "cc" || id == "spot" || id == "tray" || id == "batteries" ? new[] { "bar" } : id == "startFull" ? new[] { "start" } : id == "mission" ? new[] { "dock", "bar" }
                 : id == "icons" ? new[] { "dock", "spot", "start", "switch" } : new string[0];
         }
         // On, and what it needs is on too.
@@ -155,7 +155,7 @@ namespace MacShell
                 if (legacyPad.Value) on["start"] = true;
             }
             // Upgrading a disabled shell must not claim any new shortcuts.
-            if (on.Count > 0 && !on.Keys.Any(i => i != "batteries" && i != "dockAll" && i != "dockEach" && i != "widgetsAll" && i != "games" && i != "gameIcons" && i != "gameArt" && i != "wallpapers" && i != "startFull" && i != "winDock" && i != "barOnWin" && i != "captureWindow" && Wanted(i)))
+            if (on.Count > 0 && !on.Keys.Any(i => i != "batteries" && i != "dockAll" && i != "dockEach" && i != "peek" && i != "widgetsAll" && i != "games" && i != "gameIcons" && i != "gameArt" && i != "wallpapers" && i != "startFull" && i != "winDock" && i != "barOnWin" && i != "captureWindow" && Wanted(i)))
             {
                 if (!on.ContainsKey("hot")) on["hot"] = on["spaces"] = false;
                 if (!on.ContainsKey("start")) on["start"] = false;
@@ -277,7 +277,7 @@ namespace MacShell
         static HashSet<string> told = new HashSet<string>(); static string toldValues; // what Changed was last raised for
         static void Refresh()
         {
-            var now = new HashSet<string>(modules.Keys); foreach (string i in new[] { "icons", "cc", "batteries", "hide", "dockAll", "dockEach", "widgetsAll", "games", "gameIcons", "gameArt", "wallpapers", "spaces", "startFull", "winDock", "barOnWin", "captureWindow" }) if (Good(i)) now.Add(i);
+            var now = new HashSet<string>(modules.Keys); foreach (string i in new[] { "icons", "cc", "batteries", "hide", "dockAll", "dockEach", "peek", "widgetsAll", "games", "gameIcons", "gameArt", "wallpapers", "spaces", "startFull", "winDock", "barOnWin", "captureWindow" }) if (Good(i)) now.Add(i);
             string v = Config.Values + Theme.Light; bool changed = !now.SetEquals(told) || v != toldValues; toldValues = v; active = now; told = now; // not compared with active: Off has taken the function out of it already
             Publish(); if (!changed || Changed == null) return;
             foreach (Action a in Changed.GetInvocationList()) try { a(); } catch (Exception e) { Log.Error("features", e); }

@@ -175,7 +175,7 @@ namespace MacShell
                 var i = apps[n]; var from = source.apps[n];
                 dirty |= i.Count != from.Count || i.Attention != from.Attention;
                 i.Pin = from.Pin; i.Name = from.Name; i.Key = from.Key;
-                i.Aumid = from.Aumid; i.Exe = from.Exe;
+                i.Aumid = from.Aumid; i.Exe = from.Exe; i.Args = from.Args; i.Icon = from.Icon;
                 i.Wins = from.Wins; i.Count = from.Count; i.Attention = from.Attention; i.Of = from.Of; i.All = from.All; i.Tip = from.Tip;
                 if (i.Bounce >= 0 && i.All > i.BounceWins) i.FinishJump(clock.Elapsed.TotalSeconds);
                 if (loaded && !i.IconAsked) AskIcon(i);
