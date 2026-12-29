@@ -64,6 +64,9 @@ namespace MacShell
                 }
                 else if (args[0] == "--miku-event" && args.Length == 2 && States.Contains(args[1]))
                 {
+                    // Legacy hook: a tool entering permission review does not
+                    // imply that a human has been asked to approve anything.
+                    if (args[1]=="approval") { code=0; return true; }
                     // Notification hooks are advisory. Neither a muted voice nor an offline shell
                     // should become a failed hook (or affect a pending approval).
                     try { Send(PipeName(), args[1]); } catch (IOException) { } catch (TimeoutException) { }
@@ -82,7 +85,7 @@ namespace MacShell
         static bool Valid(string s)
         {
             return s == "silence" || s=="clip-preview" || s=="clip-ask" || s=="clip-done" || s=="clip-approval" ||
-                s == "refresh" || s == "score" || s == "done" || s == "ask" || s == "approval" || s == "preview" ||
+                s == "refresh" || s == "score" || s == "done" || s == "ask" || s == "preview" ||
                 (s.StartsWith("say ", StringComparison.Ordinal) && s.Length <= MaxPhrase + 4 &&
                 !string.IsNullOrWhiteSpace(s.Substring(4)) && !s.Any(char.IsControl));
         }
@@ -146,7 +149,7 @@ namespace MacShell
         static dynamic speech;
         static DateTime last;
         static string lastKind;
-        static bool lastFromToast;
+        static readonly Dictionary<string,DateTime> announced = new Dictionary<string,DateTime>();
 
         internal static void Start()
         {
@@ -239,32 +242,56 @@ namespace MacShell
         // The existing Notes module already presents these visible banners. Never speak or copy their text.
         static string Classify(string text)
         {
-            var t = text.ToLowerInvariant();
-            if (t.Contains("approv") || t.Contains("permission") || t.Contains("разрешен") || t.Contains("одобр") || t.Contains("подтвержд")) return "approval";
-            if (t.Contains("input needed") || t.Contains("needs input") || t.Contains("needs your") || t.Contains("question") ||
-                t.Contains("уточн") || t.Contains("нужен ответ") || t.Contains("требуется ответ") || t.Contains("ждёт ответа") ||
-                t.Contains("ждет ответа") || t.TrimEnd().EndsWith("?")) return "ask";
+            var t = (text??"").Trim().TrimEnd('.', '!', '…', ':').TrimEnd().ToLowerInvariant().Replace('ё','е');
+            // Only explicit status lines count. Replies can contain quotes,
+            // questions and words such as "approved" or "разрешение".
+            if(t.StartsWith("codex ",StringComparison.Ordinal))t=t.Substring(6).TrimStart();
+            switch(t) {
+                case "needs approval": case "needs your approval": case "approval requested":
+                case "approval required": case "waiting for your approval": case "permission required":
+                case "требуется разрешение": case "нужно ваше разрешение": case "требуется ваше разрешение":
+                case "требуется одобрение": case "нужно ваше одобрение": case "ждет вашего одобрения":
+                case "требуется подтверждение": case "запрашивает разрешение": return "approval";
+                case "input needed": case "needs input": case "needs your input": case "waiting for your input":
+                case "требуется уточнение": case "нужно уточнение": case "нужен ответ":
+                case "требуется ответ": case "ждет ответа": case "ждет вашего ответа": return "ask";
+            }
             if (t.Contains("completed") || t.Contains("task complete") || t.Contains("finished") || t.Contains("is ready") ||
                 t.Contains("has responded") || t.Contains("ответ готов") || t.Contains("готово") || t.Contains("завершена") ||
                 t.Contains("выполнена") || t.Contains("закончил работу")) return "done";
             return "notice";
         }
 
-        static readonly HashSet<string> seen = new HashSet<string>();
-        internal static void Observe(List<Toast> banners)
+        static HashSet<string> seen = new HashSet<string>();
+        internal static void BannersGone() { seen.Clear(); }
+        static int Priority(string kind) { return kind=="approval"?3:kind=="ask"?2:kind=="done"?1:0; }
+        static string NewBanner(IEnumerable<Toast> banners, out string sender)
+        {
+            var current=new HashSet<string>();
+            string best=null;
+            sender=null;
+            foreach(var b in banners)
+            {
+                if(b.Sender!="ChatGPT" && b.Sender!="Codex" && b.Sender!="ChatGPT Work")continue;
+                string kind=Classify(b.Title);
+                if(kind=="notice")kind=Classify(b.Body);
+                // Number changes whenever a neighbour joins/leaves the stack.
+                // Keep only runtime identities and categories, never the text.
+                var id=b.Sender+"|"+(b.View??(b.Key??"").GetHashCode().ToString())+"|"+kind;
+                if(!current.Add(id) || seen.Contains(id)) continue;
+                if(best==null || Priority(kind)>Priority(best)){best=kind; sender=b.Sender;}
+            }
+            seen=current;
+            return best;
+        }
+        internal static void Observe(IEnumerable<Toast> banners)
         {
             if (!running || !Enabled("toasts")) return;
             try
             {
-                var relevant = banners.Where(b => b.Sender == "ChatGPT" || b.Sender == "Codex" || b.Sender == "ChatGPT Work").ToList();
-                if (seen.Count > 64) seen.Clear();
-                foreach (var b in relevant)
-                {
-                    // Keep only a short-lived, non-persistent identifier for duplicate suppression.
-                    if (!seen.Add(b.Number.ToString() + "-" + (b.Key ?? "").GetHashCode())) continue;
-                    var kind = Classify(b.Title + "\n" + b.Body);
-                    Show(kind, b.Sender, Phrase(kind), true);
-                }
+                string sender;
+                var kind=NewBanner(banners,out sender);
+                if(kind!=null && (kind!="notice" || sender!="Codex"))Show(kind,sender,Phrase(kind),true);
             }
             catch (Exception e) { Log.Error("companion toast", e); }
         }
@@ -334,15 +361,48 @@ namespace MacShell
             if (running && !ui.HasShutdownStarted) ui.BeginInvoke(new Action(Position));
         }
 
+        // Keep the drop point relative to the selected display. Older profiles
+        // contain only an absolute pair of desktop coordinates.
+        static void RememberDisplay(MonitorInfo monitor, RECT rect)
+        {
+            if(monitor==null || rect.Width<=0)return;
+            try {
+                int dx=(int)Math.Round((rect.Left-monitor.Work.Left)/monitor.Scale);
+                int dy=(int)Math.Round((rect.Top-monitor.Work.Top)/monitor.Scale);
+                Exchange.Write(PlaceFile,dx+","+dy+","+monitor.Device,false);
+            } catch(Exception e) { Log.Error("companion display",e); }
+        }
+        static string HomeDisplay()
+        {
+            string[] saved=(Exchange.Read(PlaceFile)??"").Split(',');
+            if(saved.Length==3)return saved[2];
+            if(saved.Length!=2)return null;
+            RECT rect;return Target(out rect)?.Device;
+        }
         static MonitorInfo Target(out RECT bounds)
         {
             var monitors = MonitorInfo.All();
-            var m = monitors.FirstOrDefault(a => a.Primary) ?? monitors.First();
+            return ResolvePlace(monitors,Exchange.Read(PlaceFile),out bounds);
+        }
+        static MonitorInfo ResolvePlace(List<MonitorInfo> monitors,string value,out RECT bounds)
+        {
+            bounds=default(RECT);
+            var m = monitors.FirstOrDefault(a => a.Primary) ?? monitors.FirstOrDefault();
+            if(m==null)return null;
             int x = m.Work.Right - (int)((Side + 20) * m.Scale);
             int y = m.Work.Bottom - (int)((Side + 72) * m.Scale);
-            string[] saved = (Exchange.Read(PlaceFile) ?? "").Split(',');
+            string[] saved = (value??"").Split(',');
             int sx, sy;
-            if (saved.Length == 2 && int.TryParse(saved[0], out sx) && int.TryParse(saved[1], out sy))
+            if (saved.Length == 3 && int.TryParse(saved[0],out sx) && int.TryParse(saved[1],out sy))
+            {
+                var match=monitors.FirstOrDefault(a=>a.Device==saved[2]);
+                if(match!=null) {
+                    m=match;
+                    x=m.Work.Left+(int)Math.Round(sx*m.Scale);
+                    y=m.Work.Top+(int)Math.Round(sy*m.Scale);
+                }
+            }
+            else if (saved.Length == 2 && int.TryParse(saved[0], out sx) && int.TryParse(saved[1], out sy))
             {
                 x = sx; y = sy;
                 m = monitors.OrderBy(a => Distance(a.Work, sx, sy)).First();
@@ -369,7 +429,7 @@ namespace MacShell
             {
                 if (popup != null) popup.Close();
                 RECT bounds; var m = Target(out bounds);
-                if (Enabled("hidden") || MikuPlay.Custom || Shell.IsFullscreen(m) || Picture() == null)
+                if (m==null || Enabled("hidden") || MikuPlay.Custom || Shell.IsFullscreen(m) || Picture() == null)
                 {
                     if (pet != null) pet.Hide();
                     return;
@@ -386,8 +446,11 @@ namespace MacShell
                             if (popup != null) popup.Close();
                             pet.DragMove();
                             RECT r;
-                            if (pet != null && Native.GetWindowRect(new WindowInteropHelper(pet).Handle, out r))
-                                Exchange.Write(PlaceFile, r.Left + "," + r.Top, false);
+                            if (pet != null && Native.GetWindowRect(new WindowInteropHelper(pet).Handle, out r)) {
+                                int cx=r.Left+r.Width/2,cy=r.Top+r.Height/2;
+                                var chosen=MonitorInfo.All().OrderBy(a=>Distance(a.Bounds,cx,cy)).FirstOrDefault();
+                                RememberDisplay(chosen,r);
+                            }
                         }
                         catch (Exception e) { Log.Error("companion move", e); }
                         Position();
@@ -411,49 +474,84 @@ namespace MacShell
                 Background = Theme.Frozen(250, 13, 27, 34), Child = words };
         }
 
+        static RECT Bubble(RECT anchor, RECT work, bool visible, int width, int height, int pad)
+        {
+            int left = !visible ? anchor.Right - width : anchor.Left - pad - width >= work.Left ? anchor.Left - width - pad : anchor.Right + pad;
+            int top = !visible ? anchor.Bottom - height : anchor.Top + (anchor.Height - height) / 2;
+            left = Clamp(left, work.Left, work.Right - width);
+            top = Clamp(top, work.Top, work.Bottom - height);
+            return new RECT { Left=left, Top=top, Right=left+width, Bottom=top+height };
+        }
+
         static int Show(string kind, string source, string body, bool fromToast)
         {
             var now = DateTime.UtcNow;
             if (lastKind=="score" && (kind=="done" || kind=="notice") && (now-last).TotalSeconds<10) return 0;
-            if (fromToast != lastFromToast && (kind == lastKind || (fromToast && kind == "notice")) && (now - last).TotalSeconds < 5) return 0;
-            last = now; lastKind = kind; lastFromToast = fromToast;
-            if (popup != null) popup.Close();
-            RECT anchor; var m = Target(out anchor);
-            if (Shell.IsFullscreen(m) && kind != "preview") return 3;
+            bool auto=fromToast || kind=="done" || kind=="ask" || kind=="approval";
+            DateTime previous;
+            if(auto && announced.TryGetValue(kind,out previous) && (now-previous).TotalSeconds<5)return 0;
+            if(fromToast && kind=="notice" && (now-last).TotalSeconds<5)return 0;
+            RECT anchor; MonitorInfo m;
             if (MikuPlay.Custom) {
-                if (MikuPlay.Bounds.Width==0)return 3;
+                if (MikuPlay.Hidden || MikuPlay.Bounds.Width==0)return 3;
                 anchor=MikuPlay.Bounds;
-                m=MonitorInfo.All().FirstOrDefault(v=>v.Primary)??m;
-                if(Shell.IsFullscreen(m))return 3;
-            }
+                m=MikuPlay.CurrentScreen;
+            } else m=Target(out anchor);
+            if(m==null)return 3;
+            if (Shell.IsFullscreen(m) && kind != "preview") return 3;
+            if (popup != null) popup.Close();
             var card = Card(source, body, kind == "approval" || kind == "ask");
             card.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
             int width = (int)Math.Ceiling(card.DesiredSize.Width * m.Scale);
             int height = (int)Math.Ceiling(card.DesiredSize.Height * m.Scale);
             int pad = (int)(8 * m.Scale);
             bool visible = MikuPlay.Custom || (pet != null && pet.IsVisible);
-            int left = !visible ? anchor.Right - width : anchor.Left - pad - width >= m.Work.Left ? anchor.Left - width - pad : anchor.Right + pad;
-            int top = !visible ? anchor.Bottom - height : anchor.Top + (anchor.Height - height) / 2;
-            left = Clamp(left, m.Work.Left, m.Work.Right - width);
-            top = Clamp(top, m.Work.Top, m.Work.Bottom - height);
+            var bounds=Bubble(anchor,m.Work,visible,width,height,pad);
             var w = Overlay(card);
             w.ToolTip = kind=="score"?"Открыть папку Piapro":"Нажмите, чтобы закрыть и остановить голос";
-            var timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(kind == "say" ? Math.Max(8, body.Length / 9) : kind == "done" ? 6 : 10) };
+            var timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(kind == "say" ? Math.Max(8, body.Length / 9) : kind == "done" ? 5 : 7) };
             timer.Tick += delegate { w.Close(); };
             w.MouseLeftButtonDown += delegate {
                 if (kind == "prank") MikuPlay.Undo();
                 w.Close(); Silence();
                 if (kind=="score") OpenScores();
             };
-            w.Closed += delegate { timer.Stop(); if (popup == w) {popup = null; MikuPlay.Paused=false;Silence();} };
-            MikuPlay.Paused=MikuPlay.Custom;
+            w.Closed += delegate {
+                timer.Stop();
+                if (popup==w) {popup=null;MikuPlay.OnMove=null;MikuPlay.PopupVisible=false;Silence();}
+            };
             popup = w;
-            Place(w, new RECT { Left = left, Top = top, Right = left + width, Bottom = top + height });
-            timer.Start();
+            try {
+                Place(w,bounds);
+                if(MikuPlay.Custom) {
+                    MikuPlay.PopupVisible=true;
+                    var handle=new WindowInteropHelper(w).Handle;
+                    MikuPlay.OnMove=pos=>{
+                        if(popup!=w || !w.IsVisible)return;
+                        var active=MikuPlay.CurrentScreen;
+                        if(active!=null && active!=m) {
+                            m=active;
+                            width=(int)Math.Ceiling(card.DesiredSize.Width*m.Scale);
+                            height=(int)Math.Ceiling(card.DesiredSize.Height*m.Scale);
+                            pad=(int)(8*m.Scale);
+                        }
+                        var next=Bubble(pos,m.Work,true,width,height,pad);
+                        if(next.Left==bounds.Left && next.Top==bounds.Top)return;
+                        bounds=next;
+                        Native.SetWindowPos(handle,IntPtr.Zero,bounds.Left,bounds.Top,width,height,Native.SWP_NOACTIVATE | Native.SWP_NOZORDER);
+                    };
+                }
+                timer.Start();
+            } catch {
+                timer.Stop(); MikuPlay.OnMove=null; MikuPlay.PopupVisible=false; popup=null;
+                try { w.Close(); } catch {}
+                throw;
+            }
+            last=now;lastKind=kind;
+            if(auto)announced[kind]=now;
             if(kind=="score")return 0;
             if(Enabled("sing-wav") && (kind=="done" || kind=="ask" || kind=="approval" || kind=="preview")){
-                if(!PlayWave(kind))return 4;
-                timer.Interval=TimeSpan.FromSeconds(24); return 0;
+                return PlayWave(kind,timer)?0:4;
             }
             return Speak(body) ? 0 : 4;
         }
@@ -503,7 +601,8 @@ namespace MacShell
                 var groups = values.ToList();
                 int removed = groups.RemoveAll(item => Ours(item, i));
                 if (removed != 0) ++existing;
-                if (enable) groups.Add(Group(i));
+                // Keep recognizing the old group for removal on reinstall.
+                if (enable && Events[i]!="PermissionRequest") groups.Add(Group(i));
                 if (groups.Count > 0) hooks[Events[i]] = groups.ToArray();
                 else if (removed != 0) hooks.Remove(Events[i]);
             }
@@ -582,17 +681,17 @@ namespace MacShell
             header.Children.Add(portrait);
             var intro = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
             intro.Children.Add(Text("Мику рядом", 16, Theme.Text, true));
-            intro.Children.Add(Text("Перетащите Мику мышью. Правая кнопка откроет настройки.", 12, Theme.SubText));
+            intro.Children.Add(Text("Перетащите Мику на любой монитор. Правая кнопка откроет настройки.", 12, Theme.SubText));
             header.Children.Add(intro); stack.Children.Add(header);
-            stack.Children.Add(PlayControls(status));
+            stack.Children.Add(PlayControls(status,portrait));
             stack.Children.Add(StudioControls(status));
             const string save = "Не удалось сохранить настройку.";
             stack.Children.Add(Toggle("Показывать Мику", "В полноэкранных приложениях Мику прячется. Если убрать её, реплики останутся.",
                 () => !Enabled("hidden"), on => { Set("hidden", !on); Reload(status); }, status, save));
             stack.Children.Add(Toggle("Баннеры ChatGPT", "Для видимых уведомлений ChatGPT и Codex. Включите уведомления MikuShell на странице «Верхняя полоса».",
                 () => Enabled("toasts"), on => { Set("toasts", on); status.Text = ""; }, status, save));
-            stack.Children.Add(Toggle("Локальные задачи Codex", "Добавляет в hooks.json события готовности ответа, вопроса и запроса разрешения. Подтвердите их в Codex → Settings → Hooks.",
-                HooksInstalled, on => { InstallHooks(on); status.Text = on ? "Откройте Hooks в Codex и проверьте три новых команды MikuShell." : "Обработчики MikuShell удалены."; },
+            stack.Children.Add(Toggle("Локальные задачи Codex", "Сообщать о готовом ответе и вопросах Codex. Для разрешений используется явный запрос в видимом баннере.",
+                HooksInstalled, on => { InstallHooks(on); status.Text = on ? "Откройте Hooks в Codex и проверьте две команды MikuShell." : "Обработчики MikuShell удалены."; },
                 status, "Проверьте права и формат hooks.json, а также путь к MikuShell."));
             stack.Children.Add(Toggle("Реплики Dots", "Устанавливает навык mikushell-say. В ChatGPT подключите этот компьютер к своей dot и попросите её сказать фразу через Мику.",
                 SkillInstalled, on => { InstallSkill(on); status.Text = on ? "Навык установлен. Если он не появился, откройте новую локальную задачу." : "Навык удалён."; },
@@ -637,10 +736,48 @@ namespace MacShell
             if (!Valid("say Привет!") || Valid("say ") || Valid("say " + new string('x', 181)) || Valid("say a\nb") || Valid("shell")) return 11;
             if (Classify("Требуется уточнение") != "ask" || Classify("Needs input") != "ask" || Classify("Needs approval") != "approval" ||
                 Classify("Task completed") != "done" || Classify("Проверьте доступ") != "notice") return 12;
+            if(Valid("approval") || !Valid("clip-approval") || Classify("Автоматически одобрено")!="notice" ||
+                Classify("Permission granted")!="notice" || Classify("Нужно ли разрешение?")!="notice" ||
+                Classify("Запрос разрешения не требуется")!="notice" || Classify("Codex needs your approval")!="approval" ||
+                Classify("Требуется ваше разрешение.")!="approval" || Classify("Всё готово, разрешение получено")!="done")return 20;
+            int legacy;
+            if(!TryCommand(new[]{"--miku-event","approval"},out legacy) || legacy!=0)return 21;
+            var a=new Toast{Sender="Codex",View="A",Title="Needs approval",Number=1};
+            var b=new Toast{Sender="ChatGPT",View="B",Title="Ответ готов",Number=2};
+            string sender;
+            if(NewBanner(new[]{a},out sender)!="approval")return 22;
+            a.Number=2;
+            if(NewBanner(new[]{a,b},out sender)!="done" || sender!="ChatGPT")return 23;
+            a.Number=3;
+            if(NewBanner(new[]{a},out sender)!=null)return 24;
+            a.Title="Task completed"; a.Body="Needs approval";
+            if(NewBanner(new[]{a},out sender)!="done")return 25;
+            BannersGone();
+            if(NewBanner(new[]{a},out sender)!="done")return 26;
+            var work=new RECT{Left=0,Top=0,Right=900,Bottom=600};
+            var bubble=Bubble(new RECT{Left=40,Right=142,Top=2,Bottom=104},work,true,250,124,8);
+            if(bubble.Left!=150 || bubble.Top!=0)return 27;
+            bubble=Bubble(new RECT{Left=798,Right=900,Top=498,Bottom=600},work,true,250,124,8);
+            if(bubble.Right!=790 || bubble.Bottom!=600)return 28;
             int found;
             const string input = "{\"hooks\":{\"Stop\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"example\"}]}]},\"custom\":true}";
             string first = Merge(input, true, out found), second = Merge(first, true, out found);
-            if (found != 3 || first != second || Merge(second, false, out found) != input) return 13;
+            if (found != 2 || first != second || first.Contains("PermissionRequest") || Merge(second, false, out found) != input) return 13;
+            var serializer=new JavaScriptSerializer();
+            var old=serializer.DeserializeObject(first) as Map;
+            var other=new Map {{"hooks",new object[]{new Map{{"type","command"},{"command","custom-approval"}}}}};
+            ((Map)old["hooks"])["PermissionRequest"]=new object[]{Group(1),other};
+            var migrated=Merge(serializer.Serialize(old),true,out found);
+            if(!migrated.Contains("custom-approval") || migrated.Contains("--miku-event approval") || found!=3)return 29;
+            var center=new MonitorInfo {Device="center",Primary=true,Scale=1,Work=new RECT{Left=8,Top=36,Right=2552,Bottom=1352}};
+            var left=new MonitorInfo {Device="left",Scale=1.5,Work=new RECT{Left=-2552,Top=36,Right=-8,Bottom=1352}};
+            var screens=new List<MonitorInfo>{center,left};
+            RECT pos;
+            if(ResolvePlace(screens,"24,60,left",out pos)!=left || pos.Left!=-2516 || pos.Top!=126 || pos.Width!=153)return 30;
+            if(ResolvePlace(screens,"-900,200",out pos)!=left || pos.Left!=-900 || pos.Top!=200)return 31;
+            if(ResolvePlace(screens,"24,60,missing",out pos)!=center || pos.Left<8 || pos.Right>2552)return 32;
+            if(ResolvePlace(screens,"9999,-60,left",out pos)!=left || pos.Right!=-8 || pos.Top!=36)return 33;
+            if(ResolvePlace(screens,null,out pos)!=center || ResolvePlace(new List<MonitorInfo>(),null,out pos)!=null)return 34;
             if (Clamp(-100, 0, 100) != 0 || Clamp(10000, -500, -1) != -1) return 14;
             string name = "MikuShell.Test." + Guid.NewGuid().ToString("N");
             using (var pipe = CreatePipe(name))

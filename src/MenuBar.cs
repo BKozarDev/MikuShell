@@ -39,7 +39,7 @@ namespace MacShell
         DispatcherTimer clock, layoutPoll, replace;
         Flyout flyout; Button flyoutOwner;
         static Window dialog;
-        bool running;
+        bool running, watchingLimits;
         string layoutText = "", netGlyph = "", netTip = "";
         int netSeq;
 
@@ -78,6 +78,7 @@ namespace MacShell
         public void Stop()
         {
             running = false; if (current == this) current = null;
+            if (watchingLimits) { CodexLimits.Changed -= UpdateLimits; watchingLimits = false; }
             Shell.ForegroundChanged -= OnForeground;
             Shell.WindowsChanged -= OnWindows;
             Shell.DisplaysChanged -= OnDisplays;
@@ -120,7 +121,7 @@ namespace MacShell
                 try { b = new Bar(this, m); bars.Add(b); b.Place(); b.ApplyVisibility(); }
                 catch (Exception e) { Log.Error("bar create " + m.Device, e); if (b != null && !bars.Contains(b)) b.Close(); }
             }
-            Front(); UpdateTray(); UpdateVolume(); UpdateClock(); UpdateBattery(); UpdatePeripherals();
+            Front(); UpdateTray(); UpdateVolume(); UpdateClock(); UpdateBattery(); UpdatePeripherals(); UpdateLimits();
             foreach (var b in bars) { b.LayoutLabel.Text = layoutText; SetNetwork(b); }
         }
 
@@ -191,6 +192,20 @@ namespace MacShell
             var n = DateTime.Now;
             string t = Days[(int)n.DayOfWeek] + " " + n.Day + " " + Months[n.Month - 1] + "  " + n.ToString("HH:mm", CultureInfo.InvariantCulture);
             foreach (var b in bars) b.ClockLabel.Text = t;
+        }
+        void UpdateLimits()
+        {
+            bool enabled = running && Features.Active("codexLimits");
+            if (watchingLimits != enabled)
+            {
+                watchingLimits = enabled;
+                if (enabled) CodexLimits.Changed += UpdateLimits;
+                else CodexLimits.Changed -= UpdateLimits;
+            }
+            if (!enabled) return;
+            int? remaining = CodexLimits.Remaining;
+            string details = CodexLimits.Details;
+            foreach (var b in bars) b.ShowLimits(remaining, details);
         }
         void UpdateBattery()
         {
@@ -289,6 +304,7 @@ namespace MacShell
         {
             peripherals.Configure();
             if (light != Theme.Light) { light = Theme.Light; if (dialog != null) dialog.Close(); Rebuild(); return; }
+            UpdateLimits();
             foreach (var b in bars)
             {
                 b.Fit();
@@ -609,6 +625,41 @@ namespace MacShell
             protected override bool Lit { get { return open || IsMouseOver; } }
         }
 
+        sealed class LimitRing : FrameworkElement
+        {
+            readonly Pen track = new Pen(Theme.Stroke, 1.8), fill = new Pen(Theme.AccentText, 1.8);
+            int? remaining;
+            public LimitRing()
+            {
+                Width = Height = 14; VerticalAlignment = VerticalAlignment.Center;
+                track.Freeze(); fill.Freeze();
+            }
+            public void Show(int? value)
+            {
+                if (remaining == value) return;
+                remaining = value;
+                InvalidateVisual();
+            }
+            protected override void OnRender(DrawingContext dc)
+            {
+                var centre = new Point(ActualWidth / 2, ActualHeight / 2);
+                double r = Math.Max(0, Math.Min(centre.X, centre.Y) - 1);
+                dc.DrawEllipse(null, remaining == 100 ? fill : track, centre, r, r);
+                if (!remaining.HasValue) dc.DrawLine(track, new Point(centre.X - 2, centre.Y), new Point(centre.X + 2, centre.Y));
+                if (r == 0 || !remaining.HasValue || remaining <= 0 || remaining >= 100) return;
+                double angle = remaining.Value * Math.PI / 50;
+                var arc = new StreamGeometry();
+                using (var path = arc.Open())
+                {
+                    path.BeginFigure(new Point(centre.X, centre.Y - r), false, false);
+                    path.ArcTo(new Point(centre.X + r * Math.Sin(angle), centre.Y - r * Math.Cos(angle)),
+                        new Size(r, r), 0, remaining > 50, SweepDirection.Clockwise, true, false);
+                }
+                arc.Freeze();
+                dc.DrawGeometry(null, fill, arc);
+            }
+        }
+
         // The wide macOS slider. Draws itself; the base class provides range handling and UI Automation.
         internal class VolumeSlider : Slider
         {
@@ -800,6 +851,10 @@ namespace MacShell
             public readonly BarButton App, Volume, Network, Centre; public readonly FrameworkElement Battery;
             readonly StackPanel readings = new StackPanel { Orientation = Orientation.Horizontal };
             readonly BarButton devices;
+            readonly StackPanel right;
+            readonly BarButton codex;
+            readonly LimitRing limitRing = new LimitRing();
+            readonly MacText limitLabel;
             readonly HwndSource source; readonly AppBar appbar; readonly BarButton chevron, search; RECT rect; bool closed;
 
             public Bar(MenuBarModule o, MonitorInfo m)
@@ -807,7 +862,7 @@ namespace MacShell
                 owner = o; Monitor = m; Active = new ActiveApp(m.Handle); Active.Changed += delegate { AppLabel.Text = Active.Name; App.IsEnabled = Active.Window != IntPtr.Zero; };
                 var root = new DockPanel { LastChildFill = false, Background = Brushes.Transparent }; Content = root;
                 var left = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(8, 0, 0, 0) };
-                var right = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 8, 0) };
+                right = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 8, 0) };
                 DockPanel.SetDock(left, Dock.Left); DockPanel.SetDock(right, Dock.Right); root.Children.Add(right); root.Children.Add(left);
 
                 var logo = new BarButton(Logo(22), "Меню системы", 7); Menu(o, logo, delegate { return o.MenuContent(o.LogoMenu()); }); left.Children.Add(logo);
@@ -825,6 +880,19 @@ namespace MacShell
                 right.Children.Add(devices);
                 BatteryIcon = Glyph("", 17); BatteryLabel = Label("", 12); BatteryLabel.Margin = new Thickness(0, 0, 5, 0);
                 var bat = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(8, 0, 8, 0), Visibility = Visibility.Collapsed }; bat.Children.Add(BatteryLabel); bat.Children.Add(BatteryIcon); Battery = bat; right.Children.Add(bat);
+                var limits = new StackPanel { Orientation = Orientation.Horizontal };
+                limitLabel = Label("Codex 100%", 12, FontWeights.SemiBold);
+                limitLabel.Measure(new Size(double.PositiveInfinity, BarHeight));
+                limitLabel.Width = limitLabel.DesiredSize.Width + 1; // keep the tray still as digits change
+                limitLabel.Margin = new Thickness(5, 0, 0, 0);
+                limitLabel.Text = "Codex —";
+                limits.Children.Add(limitRing); limits.Children.Add(limitLabel);
+                codex = new BarButton(limits, "Лимиты Codex", 7) { Visibility = Visibility.Collapsed };
+                ToolTipService.SetShowDuration(codex, 15000);
+                codex.Click += delegate { o.CloseFlyout(); if (Features.Active("codexLimits")) Try("Codex", CodexLimits.Refresh); };
+                right.Children.Add(codex);
+                right.SizeChanged += delegate { FitLimits(); };
+                root.SizeChanged += delegate { FitLimits(); };
                 search = new BarButton(Glyph("\uE721", 13), "Поиск"); search.Click += delegate { o.CloseFlyout(); SpotlightModule.Toggle(Monitor); }; right.Children.Add(search);
                 Centre = new BarButton(ControlCentreIcon(), "Пункт управления"); right.Children.Add(Centre);
                 Action centre = delegate { o.Toggle(this, Centre, delegate { return o.CentrePanel(Monitor); }); }; // switched off, the button opens the Windows panel
@@ -856,11 +924,34 @@ namespace MacShell
                 AutomationProperties.SetHelpText(devices, description);
             }
 
+            public void ShowLimits(int? remaining, string details)
+            {
+                limitRing.Show(remaining);
+                limitLabel.Text = "Codex " + (remaining.HasValue ? remaining.Value + "%" : "—");
+                codex.ToolTip = details;
+                AutomationProperties.SetName(codex, remaining.HasValue ? "Codex, осталось " + remaining.Value + "%" : "Лимиты Codex");
+                AutomationProperties.SetHelpText(codex, details ?? "");
+            }
+
+            void FitLimits()
+            {
+                if (closed) return;
+                if (!Features.Active("codexLimits")) { codex.Visibility = Visibility.Collapsed; return; }
+                // Reserve the logo, full app title and every other status item.
+                // Ignore our own width so collapsing the label cannot make it oscillate.
+                double spare = Content.ActualWidth - 8 - 36 - 18 - AppLabel.MaxWidth - right.Margin.Right;
+                foreach (UIElement child in right.Children) if (child != codex) spare -= child.DesiredSize.Width;
+                double small = limitRing.Width + codex.Padding.Left + codex.Padding.Right + 2;
+                limitLabel.Visibility = spare >= small + limitLabel.Margin.Left + limitLabel.Width ? Visibility.Visible : Visibility.Collapsed;
+                codex.Visibility = spare >= small ? Visibility.Visible : Visibility.Collapsed;
+            }
+
             // Shows the buttons of the functions that are on.
             public void Fit()
             {
                 bool tray = Features.Active("tray") && !Taskbar.Peeking; ChevronIcon.Text = tray ? (hidden.Children.Count > 0 ? "\uE76C" : "\uE76B") : Taskbar.Peeking ? "\uE70E" : "\uE70D"; chevron.Visibility = (tray ? behind || carrying : Taskbar.Managed) ? Visibility.Visible : Visibility.Collapsed;
                 search.Visibility = Features.Active("spot") ? Visibility.Visible : Visibility.Collapsed;
+                FitLimits();
                 Centre.ClickMode = Features.Active("cc") ? ClickMode.Press : ClickMode.Release;
             }
 

@@ -36,7 +36,7 @@ static class Standalone
                 var gallery = (FrameworkElement)module.GetMethod("Gallery").Invoke(null,new object[]{data,false});
                 gallery.Margin = new Thickness(23,18,23,25);
                 var scroll = new ScrollViewer { Content=gallery, VerticalScrollBarVisibility=ScrollBarVisibility.Auto };
-                var window = new Window { Title="Miku Wallpapers", Width=812, Height=790, MinWidth=570, MinHeight=420,
+                var window = new Window { Title="Miku Wallpapers", Width=Math.Min(1060,SystemParameters.WorkArea.Width-32), Height=Math.Min(834,SystemParameters.WorkArea.Height-32), MinWidth=570, MinHeight=420,
                     WindowStartupLocation=WindowStartupLocation.CenterScreen, Background=new SolidColorBrush(Color.FromRgb(9,27,35)),
                     Foreground=Brushes.White, Content=scroll, UseLayoutRounding=true };
                 Action show = delegate { window.Show(); window.WindowState = WindowState.Normal; window.Activate(); };

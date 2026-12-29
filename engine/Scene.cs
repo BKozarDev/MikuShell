@@ -104,6 +104,7 @@ namespace MikuEngine
             return new Rect((width - x) * (contain ? .5 : focusX), (height - y) * (contain ? .5 : focusY), x, y);
         }
 
+        internal static BitmapSource PortraitImage { get { return portrait.Value; } }
         static readonly Lazy<BitmapSource> portrait = new Lazy<BitmapSource>(() =>
         {
             using (var stream = typeof(Scene).Assembly.GetManifestResourceStream("MikuShell.Portrait"))

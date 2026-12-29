@@ -53,6 +53,10 @@ namespace MacShell
         public SettingsWindow(Action signal)
         {
             this.signal = signal; Title = Name_; Width = 970; Height = 730; MinWidth = 765; MinHeight = 420; WindowStartupLocation = WindowStartupLocation.CenterScreen;
+            if (WallpaperAddon.Included) {
+                Width = Math.Max(MinWidth,Math.Min(1290,SystemParameters.WorkArea.Width-48));
+                Height = Math.Max(MinHeight,Math.Min(834,SystemParameters.WorkArea.Height-48));
+            }
             FontFamily = Theme.Font; FontSize = 13; UseLayoutRounding = true;
             Add("Dock", "\uE90E", 0x0A84FF, R("dock", "Dock", "Панель со значками программ внизу экрана.", "Снова работает панель задач Windows."),
                 R("dockAll", "Dock на всех мониторах", "Закрепления, игры и обои общие. На виртуальных экранах Dock нет.", "Dock только на основном мониторе."),
@@ -69,6 +73,8 @@ namespace MacShell
                 R("batteries", "Заряд устройств", "Проценты рядом с наушниками, мышью и другими устройствами. Нажмите на них, чтобы увидеть весь список.", "Опрос устройств отключён."),
                 R("tray", "Значки программ", "Значки из правого угла панели Windows видны в полосе. Остальные за стрелкой.", "Значков нет, стрелка на время показывает панель Windows."),
                 R("spot", "Поиск", "Лупа в полосе: программы, файлы, параметры и калькулятор.", "Лупы нет. Поиск Windows по Win+S работает всегда."),
+                R("spotKey", "Поиск по Alt + Пробел", "Открывает поиск на активном экране. В полноэкранных приложениях и при захвате ввода сочетание остаётся у приложения.", "Alt + Пробел снова доступно для меню окна Windows."),
+                R("codexLimits", "Лимиты Codex", "Остаток в процентах рядом с поиском. Запрос через установленный Codex раз в 5 минут, без чтения переписок. Наведите для деталей.", "Индикатор скрыт. Запросы лимитов отключены."),
                 R("cc", "Пункт управления", "Сеть, звук, яркость, музыка и подключение дисплеев. Ещё больше команд в «Других действиях».", "Кнопка открывает панель Windows."),
                 R("notes", "Уведомления MacShell", "Баннеры появляются справа сверху. Часы открывают центр уведомлений.", "Всплывают справа снизу, часы открывают панель Windows.")); sections[1].Extra = BarRow;
             Add("Программы и окна", "\uECA5", 0xFF9F0A, R("start", "Launchpad", "Win и первая кнопка Dock открывают одно меню. Ctrl+Esc открывает «Пуск» Windows.", "Win и первая кнопка Dock открывают «Пуск» Windows."),

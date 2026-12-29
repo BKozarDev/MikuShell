@@ -37,7 +37,8 @@ namespace MikuEngine
 
         internal static Display[] Displays()
         {
-            return Win.Screens().Select(m => new Display { Device = m.Device, Width = m.Bounds.Width,
+            return Win.Screens().Select(m => new Display { Device = m.Device, Left = m.Bounds.Left,
+                Top = m.Bounds.Top, Width = m.Bounds.Width,
                 Height = m.Bounds.Height, Primary = m.Primary }).ToArray();
         }
 
@@ -69,7 +70,8 @@ namespace MikuEngine
 
         static Track Copy(Track track)
         {
-            return new Track { Device = track.Device, Scene = track.Scene, File = track.File,
+            return new Track { Device = track.Device, Scene = track.Scene, File = track.File, Ambience = track.Ambience,
+                Frame = track.Frame.Copy(),
                 Scale = track.Scale == "Fit" || track.Scale == "Stretch" ? track.Scale : "Fill",
                 Fps = Math.Min(60, Math.Max(1, track.Fps)), Volume = Math.Min(100, Math.Max(0, track.Volume)),
                 Paused = track.Paused, PauseCovered = track.PauseCovered, PauseBattery = track.PauseBattery };
@@ -129,7 +131,7 @@ namespace MikuEngine
 
         static void Errors()
         {
-            Notify(string.Join(Environment.NewLine, layers.Values.Select(s => s.Error)
+            Notify(string.Join(Environment.NewLine, layers.Values.Select(s => s.Error ?? s.AudioWarning)
                 .Where(e => !string.IsNullOrEmpty(e)).Distinct()));
         }
 
@@ -203,15 +205,18 @@ namespace MikuEngine
             bool locked = session.Paused, saving = Win.SavingPower;
             var covered = !locked && layers.Values.Any(s => s.Plan.Track.PauseCovered)
                 ? Win.Covered(screens) : new HashSet<string>();
-            bool hasAudio = false;
-            foreach (var layer in layers.Values.OrderByDescending(l => l.Plan.Targets[0].Primary))
+            var playingFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var layer in layers.Values.OrderByDescending(l => l.Plan.Track.Volume).ThenByDescending(l => l.Plan.Targets[0].Primary))
             {
+                layer.CheckPlacement();
                 var track = layer.Plan.Track;
                 bool pause = ShouldPause(layer.Plan, locked, saving, covered);
                 // Duplicated outputs must not play multiple copies of the audio.
-                bool quiet = track.Device == "*" && hasAudio;
+                string audio = track.AudioSource;
+                bool quiet = !string.IsNullOrEmpty(audio) && playingFiles.Contains(audio);
                 layer.Playback(pause, quiet ? 0 : track.Volume);
-                if (track.Device == "*" && !pause && layer.Error == null) hasAudio = true;
+                if (!pause && track.Volume>0 && layer.Error == null && layer.AudioWarning == null && !string.IsNullOrEmpty(audio))
+                    playingFiles.Add(audio);
             }
         }
 

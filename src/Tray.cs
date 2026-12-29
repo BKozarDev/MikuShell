@@ -162,16 +162,48 @@ namespace MacShell
         }
         void Drop(string k) { icons.Remove(k); order.Remove(k); places.Remove(k); }
 
-        // The icons that are there already: their programs are told what Explorer tells them after a restart, and hand them over again. Only the
-        // programs that have ever had an icon are asked. Not Explorer itself, and not Wallpaper Engine, which would start its wallpaper anew.
+        static int wallpaperPass;
+        static bool Wallpaper(string exe)
+        {
+            return string.Equals(exe, "wallpaper32.exe", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(exe, "wallpaper64.exe", StringComparison.OrdinalIgnoreCase);
+        }
+        static bool HidesTray(Dictionary<string, object> settings)
+        {
+            // Wallpaper Engine nests preferences under the Steam profile.
+            foreach (var pair in settings)
+            {
+                if (pair.Key.Equals("hideTrayIcon", StringComparison.OrdinalIgnoreCase) &&
+                    (string.Equals(pair.Value?.ToString(), "true", StringComparison.OrdinalIgnoreCase) || pair.Value?.ToString() == "1")) return true;
+                if (pair.Value is Dictionary<string, object> child && HidesTray(child)) return true;
+            }
+            return false;
+        }
+        static bool CanRequestWallpaper(string path)
+        {
+            if (!ShelfFiles.Local(path)) return false;
+            var settings = ShelfFiles.Json(System.IO.Path.Combine(System.IO.Path.GetDirectoryName(path), "config.json"), 8388608);
+            return settings != null && !HidesTray(settings);
+        }
+
+        // Ask existing programs to re-register their icons as after an Explorer restart.
+        // Wallpaper Engine may reload its desktop on TaskbarCreated. Give it only the
+        // initial enumeration, never the retry rounds or a later tray module restart.
         void Call()
         {
             var known = new HashSet<string>(StringComparer.OrdinalIgnoreCase); Settings(delegate (string exe, RegistryKey k) { known.Add(Name(exe)); return false; });
-            foreach (string s in new[] { "", "explorer.exe", "wallpaper32.exe", "wallpaper64.exe" }) known.Remove(s);
+            known.Remove(""); known.Remove("explorer.exe");
+            bool requestWallpaper = Interlocked.Exchange(ref wallpaperPass, 1) == 0;
+            lock (icons) requestWallpaper &= !icons.Values.Any(i => Wallpaper(i.Name));
             var yes = new Dictionary<uint, bool>(); uint mine = (uint)Process.GetCurrentProcess().Id;
             Native.EnumWindows(delegate (IntPtr h, IntPtr l)
             {
-                uint pid; Native.GetWindowThreadProcessId(h, out pid); if (pid == mine) return true; bool ok; if (!yes.TryGetValue(pid, out ok)) yes[pid] = ok = known.Contains(Name(Native.ProcessPath(pid)));
+                uint pid; Native.GetWindowThreadProcessId(h, out pid); if (pid == mine) return true; bool ok;
+                if (!yes.TryGetValue(pid, out ok))
+                {
+                    string path = Native.ProcessPath(pid), exe = Name(path);
+                    yes[pid] = ok = Wallpaper(exe) ? requestWallpaper && CanRequestWallpaper(path) : known.Contains(exe);
+                }
                 if (ok) { asked++; Native.PostMessage(h, created, IntPtr.Zero, IntPtr.Zero); } return true;
             }, IntPtr.Zero);
         }
@@ -189,6 +221,7 @@ namespace MacShell
         static bool Promoted(TrayIcon i)
         {
             bool own; if (Features.Config.Tray.TryGetValue(i.Name, out own)) return own;
+            if (Wallpaper(i.Name)) return true;
             bool yes = false; string exe = Name(i.Exe);
             Settings(delegate (string path, RegistryKey k)
             {

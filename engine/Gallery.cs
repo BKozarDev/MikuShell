@@ -23,9 +23,14 @@ namespace MikuEngine
         static readonly SemaphoreSlim workers = new SemaphoreSlim(3);
         readonly TextBlock feedback, status;
         readonly DispatcherTimer update = new DispatcherTimer(DispatcherPriority.Background) { Interval=TimeSpan.FromSeconds(1) };
+        readonly DispatcherTimer audioSave = new DispatcherTimer(DispatcherPriority.Background) { Interval=TimeSpan.FromMilliseconds(330) };
+        readonly Dictionary<string,int> audible = new Dictionary<string,int>(Library.Same);
+        Slider soundLevel;
+        string audioTarget;
+        int audioValue;
         Library data;
         Display[] displays;
-        string device, lastId;
+        string device, lastId, lastPreviews, pendingMode;
         bool preview, duringTrial, importing;
         int tab, page, ticks;
         DateTime stamp;
@@ -33,19 +38,23 @@ namespace MikuEngine
         Slot Slot { get { return data.Get(device); } }
         static long Now { get { return DateTime.UtcNow.Ticks; } }
         string Current { get { return data.Trying(device,Now) ? data.Trial : Slot.At(Now); } }
+        Display SelectedDisplay { get { return displays.FirstOrDefault(x=>x.Device==device); } }
 
         internal GalleryPage(Store store, bool light)
         {
             this.store = store; this.light = light;
             data=store.Load(); stamp=File.GetLastWriteTimeUtc(store.PathName);
+            if(data.Items.Any(i=>i.Miku)) tab=MikuTab;
             displays=Desktop.Displays();
-            Children.Add(Header());
+            var list=new StackPanel();
+            list.Children.Add(Header());
             feedback=TextLine("",12,Accent,false,true);
             status=TextLine("",12,light ? ColorOf(0xA9234D) : Pink,false,true);
             foreach (var t in new[]{feedback,status}) {
-                t.Margin=new Thickness(1,8,1,0); t.Visibility=Visibility.Collapsed; Children.Add(t);
+                t.Margin=new Thickness(1,8,1,0); t.Visibility=Visibility.Collapsed; list.Children.Add(t);
             }
-            Children.Add(body);
+            list.Children.Add(body);
+            BuildColumns(list);
             AllowDrop=true;
             PreviewDragOver += (o,e) => {
                 e.Effects=e.Data.GetDataPresent(DataFormats.FileDrop) ? DragDropEffects.Copy : DragDropEffects.None; e.Handled=true;
@@ -56,21 +65,22 @@ namespace MikuEngine
                 e.Handled=true;
             };
             update.Tick += Poll;
-            IsVisibleChanged += delegate { if(IsVisible) { update.Start(); Poll(null,null); } else update.Stop(); };
-            Unloaded += delegate { update.Stop(); };
+            audioSave.Tick += delegate { FlushVolume(); };
+            IsVisibleChanged += delegate { if(IsVisible) { update.Start(); Poll(null,null); } else { update.Stop(); FlushFrame(); FlushVolume(); } };
+            Unloaded += delegate { update.Stop(); FlushFrame(); FlushVolume(); };
             Paint();
         }
         FrameworkElement Header()
         {
-            var hero = new Border { Height=138, CornerRadius=new CornerRadius(16), Padding=new Thickness(22,0,0,0),
+            var hero = new Border { Height=102, CornerRadius=new CornerRadius(16), Padding=new Thickness(18,0,0,0),
                 Background=new ImageBrush(Desktop.Preview("Portrait",1400,514)){Stretch=Stretch.UniformToFill} };
             var copy = new StackPanel { VerticalAlignment=VerticalAlignment.Center, HorizontalAlignment=HorizontalAlignment.Left };
             var tag=Row();
             tag.Children.Add(new Border { Width=3,Height=11,Background=Pink,Margin=new Thickness(0,0,7,0) });
             tag.Children.Add(TextLine("MIKU   /   02",11,Mint,true));
             copy.Children.Add(tag);
-            var title=TextLine("Обои",29,Brushes.White,true);
-            title.Margin=new Thickness(-1,0,0,8); copy.Children.Add(title);
+            var title=TextLine("Обои",24,Brushes.White,true);
+            title.Margin=new Thickness(-1,0,0,5); copy.Children.Add(title);
             var actions=Row();
             actions.Children.Add(ButtonFor("Добавить",PickFiles,true,"\uE710"));
             var folder=ButtonFor("Папка",PickFolder,true,"\uE8B7"); folder.Margin=new Thickness(7,0,0,0);
@@ -82,9 +92,35 @@ namespace MikuEngine
             feedback.Text=text;
             feedback.Visibility=string.IsNullOrEmpty(text)?Visibility.Collapsed:Visibility.Visible;
         }
+        // The renderer observes library.json in a separate process. Throttle
+        // writes without rebuilding the slider or interrupting a preview.
+        void SetVolume(string target,int value)
+        {
+            audioTarget=target;
+            audioValue=value;
+            if(!audioSave.IsEnabled)audioSave.Start();
+        }
+        void FlushVolume()
+        {
+            audioSave.Stop();
+            if(audioTarget==null)return;
+            string target=audioTarget;
+            audioTarget=null;
+            if(data.Get(target).Volume==audioValue)return;
+            try {
+                bool changed=stamp!=File.GetLastWriteTimeUtc(store.PathName);
+                data=store.Change(v=>v.Edit(target).Volume=audioValue);
+                // Still repaint any unrelated changes made by another gallery
+                // once the user releases the thumb.
+                stamp=changed?DateTime.MinValue:File.GetLastWriteTimeUtc(store.PathName);
+            } catch(Exception) {
+                stamp=DateTime.MinValue;
+                Feedback("Не удалось сохранить громкость обоев.");
+            }
+        }
         void Poll(object sender,EventArgs args)
         {
-            if (!IsVisible) return;
+            if (!IsVisible || soundLevel?.IsMouseCaptured==true || inspector.IsMouseCaptureWithin) return;
             try {
                 DateTime time=File.GetLastWriteTimeUtc(store.PathName);
                 bool refresh=stamp!=time;
@@ -93,16 +129,60 @@ namespace MikuEngine
                     var next=Desktop.Displays();
                     if(!next.Select(Describe).SequenceEqual(displays.Select(Describe))) { displays=next; refresh=true; }
                 }
-                if(refresh || lastId!=Current || duringTrial!=data.Trying(device,Now)) Paint();
+                if(refresh)pendingMode=null;
+                if(refresh || lastId!=Current || duringTrial!=data.Trying(device,Now) || lastPreviews!=Previews()) Paint();
                 if(countdown!=null) countdown.Text="Примерка   ·   " + Remaining() + " с";
                 var issue=File.Exists(store.Status) ? Store.Read(store.Status) : "";
                 status.Text=issue; status.Visibility=string.IsNullOrEmpty(issue) ? Visibility.Collapsed : Visibility.Visible;
             } catch (IOException) {} catch (Exception) { Feedback("Не удалось прочитать настройки обоев."); }
         }
-        static string Describe(Display d) { return d.Device+" "+d.Width+"×"+d.Height; }
+        static string Describe(Display d) { return d.Device+" "+d.Left+" "+d.Top+" "+d.Width+"×"+d.Height+" "+d.Primary; }
+        int Number(Display screen)
+        {
+            const string prefix=@"\\.\DISPLAY";
+            int n;
+            if(screen?.Device!=null && screen.Device.StartsWith(prefix,StringComparison.OrdinalIgnoreCase) &&
+                int.TryParse(screen.Device.Substring(prefix.Length),out n) && n>0) return n;
+            return Array.IndexOf(displays,screen)+1;
+        }
+        string ShownOn(Display screen,long now)
+        {
+            if(!data.Enabled)return "Off";
+            string key=data.Mode=="Separate"?screen.Device:data.Mode=="Span"?"+":"*";
+            return data.Trying(key,now)?data.Trial:data.Get(key).At(now);
+        }
+        string Previews()
+        {
+            long now=Now;
+            return string.Join("|",displays.Select(x=>ShownOn(x,now)));
+        }
+        void ChooseScreen(Display screen)
+        {
+            FlushFrame();
+            FlushVolume();
+            preview=false;pendingMode=null;
+            if(data.Mode!="Separate") {
+                data=store.Change(v=>v.Separate(displays.Select(x=>x.Device)));
+                stamp=File.GetLastWriteTimeUtc(store.PathName);
+            }
+            device=screen.Device;
+            Feedback("");Paint();
+        }
+        void Share(string mode,bool confirmed)
+        {
+            preview=false;pendingMode=null;
+            if(mode==data.Mode) { Paint();return; }
+            if(!confirmed && data.Mode=="Separate" && data.DifferentWallpapers(displays.Select(x=>x.Device),Now)) {
+                pendingMode=mode;Paint();return;
+            }
+            Change(v=>v.Share(mode,device));
+        }
         int Remaining() { return (int)Math.Max(0,Math.Ceiling((data.Until-Now)/(double)TimeSpan.TicksPerSecond)); }
         void Change(Action<Library> mutate)
         {
+            FlushFrame();
+            FlushVolume();
+            pendingMode=null;
             data=store.Change(mutate); stamp=File.GetLastWriteTimeUtc(store.PathName);
             Feedback(""); Paint();
         }
@@ -112,29 +192,25 @@ namespace MikuEngine
         }
         void Paint()
         {
+            FlushFrame();FlushVolume();soundLevel=null;
             body.Children.Clear(); countdown=null;
             if(data.Mode=="Separate") {
                 if(!displays.Any(x=>x.Device==device))
                     device=(displays.FirstOrDefault(x=>x.Primary) ?? displays.FirstOrDefault())?.Device ?? "*";
             } else device=data.Mode=="Span"?"+":"*";
-            duringTrial=data.Trying(device,Now); lastId=Current;
-            var menu=new DockPanel { Margin=new Thickness(0,13,0,6) };
+            duringTrial=data.Trying(device,Now); lastId=Current;lastPreviews=Previews();
+            var menu=new DockPanel { Margin=new Thickness(0,10,0,6) };
             End(menu,ButtonFor(data.Enabled?"Выключить":"Включить",()=>Change(v=>{v.Enabled=!v.Enabled;preview=false;v.Cancel();}), !data.Enabled,"\uE7E8"));
-            var tabs=Options(new[]{"Коллекция","Плейлист","Экраны и звук"},tab,n=>{tab=n;page=0;preview=false;Paint();});
+            int[] order={0,MikuTab,1,2};
+            var tabs=Options(new[]{"Коллекция","Мику","Плейлист","Экраны и звук"},Array.IndexOf(order,tab),
+                n=>{tab=order[n];page=0;preview=false;pendingMode=null;Paint();});
             tabs.HorizontalAlignment=HorizontalAlignment.Left; menu.Children.Add(tabs); body.Children.Add(menu);
             if(!data.Enabled) {
-                var off=TextLine("Сейчас виден фон Windows. Выберите обои или включите модуль, чтобы продолжить.",12,Muted,false,true);
+                var off=TextLine("Сейчас виден фон Windows. Кнопка «Включить» вернёт прежние обои. Если выбрать новые обои для одного экрана, на остальных вернутся прежние.",12,Muted,false,true);
                 off.Margin=new Thickness(1,5,0,8); body.Children.Add(off);
             }
-            if(data.Mode=="Separate" && displays.Length>0) {
-                var monitors=new WrapPanel { Margin=new Thickness(0,5,0,5) };
-                for(int i=0;i<displays.Length;++i) {
-                    var d=displays[i];
-                    var button=ButtonFor((i+1)+"   ·   "+d.Width+" × "+d.Height+(d.Primary?"   ★":""),()=>{device=d.Device;Paint();},device==d.Device,"\uE7F4");
-                    button.Margin=new Thickness(0,0,6,4); button.ToolTip=Describe(d); monitors.Children.Add(button);
-                }
-                body.Children.Add(monitors);
-            }
+            MonitorStrip();
+            PaintInspector();
             if(duringTrial) {
                 var test=new DockPanel();
                 End(test,ButtonFor("Оставить",()=>Change(v=>{if(v.Trying(device,Now)) v.Edit(device).Select(v.Trial); v.Cancel();}),true));
@@ -143,39 +219,44 @@ namespace MikuEngine
                 test.Children.Add(countdown); body.Children.Add(Block(test,3));
             }
             if(tab==2) { Settings(); return; }
-            var now=new DockPanel { Margin=new Thickness(1,8,0,12) };
-            if(tab==0 && data.Enabled) End(now,ButtonFor(preview?"Отменить":"Примерить",()=>{preview=!preview;Paint();},preview,"\uE890"));
+            var now=new DockPanel { Margin=new Thickness(1,6,0,8) };
+            if((tab==0 || tab==MikuTab) && data.Enabled) End(now,ButtonFor(preview?"Отменить":"Примерить",()=>{pendingMode=null;preview=!preview;Paint();},preview,"\uE890"));
             if(Slot.Minutes>0 && !duringTrial) End(now,Symbol("Следующие обои","\uE893",()=>Alter(s=>s.Next(Now))));
             var active=data.Find(lastId);
-            bool still=lastId=="Portrait" || lastId=="Off" || (active!=null && active.Kind=="Image" && !active.File.EndsWith(".gif",StringComparison.OrdinalIgnoreCase) && !active.File.EndsWith(".webp",StringComparison.OrdinalIgnoreCase));
+            bool still=lastId=="Portrait" || lastId=="Off" || active?.Still==true;
             if(data.Enabled && !duringTrial && (!still || Slot.Minutes>0))
                 End(now,ButtonFor(Slot.Paused?"Продолжить":"Пауза",()=>Alter(s=>s.Pause(Now)),false,Slot.Paused?"\uE768":"\uE769"));
+            if(data.Enabled && !duringTrial && lastId!="Off" && !inspectorOpen)
+                End(now,ButtonFor("Настроить",AdjustWallpaper,false,"\uE7A8"));
             var label=new StackPanel { VerticalAlignment=VerticalAlignment.Center };
             label.Children.Add(TextLine(data.Title(lastId),16,TextInk,true));
-            string hint=data.Mode=="Mirror"?"Все экраны":data.Mode=="Span"?"Панорама":"Экран "+(Array.FindIndex(displays,x=>x.Device==device)+1);
+            string hint=data.Mode=="Mirror"?"Одинаковые обои на всех экранах":data.Mode=="Span"?"Одна картина на все экраны":"Экран "+Number(SelectedDisplay);
             if(Slot.Minutes>0) hint+="   ·   каждые "+Slot.Minutes+" мин";
             if(Slot.Paused && !duringTrial) hint+="   ·   на паузе";
             if(preview) hint="Выберите карточку для примерки на 60 с";
             label.Children.Add(TextLine(hint,12,Accent)); now.Children.Add(label); body.Children.Add(now);
+            if(active?.Kind=="Video" && active.Audible!=false && inspector.Visibility!=Visibility.Visible)
+                body.Children.Add(VolumeControl(false));
             if(tab==1) Playlist();
+            else if(tab==MikuTab) MikuCollection();
             else Collection();
         }
 
         void Settings()
         {
-            Setting("Мониторы",null,Options(new[]{"Повтор","Панорама","Отдельно"}, data.Mode=="Mirror"?0:data.Mode=="Span"?1:2,
-                i=>Change(v=>{v.Cancel();v.Mode=new[]{"Mirror","Span","Separate"}[i];})));
-            Setting("Размер","Для своих фото и видео",Options(new[]{"Заполнить","Вписать","Растянуть"},Slot.Scale=="Fill"?0:Slot.Scale=="Fit"?1:2,
-                i=>Alter(s=>s.Scale=new[]{"Fill","Fit","Stretch"}[i])));
+            if(lastId!="Off" && !duringTrial) {
+                string id=lastId, mode=Slot.FrameFor(id).Mode;
+                Setting("Размер","Для выбранных обоев",Options(new[]{"Заполнить","Вписать","Растянуть"},mode=="Fill"?0:mode=="Fit"?1:2,
+                    i=>Alter(s=>s.Frames[id]=new Framing { Mode=new[]{"Fill","Fit","Stretch"}[i] })));
+                Setting("Кадрирование","Ширина, высота и положение",ButtonFor("Подогнать",AdjustWallpaper,false,"\uE7A8"));
+            }
             int[] fps={12,20,30,60};
             Setting("Кадров в секунду","Для сцен и веб-обоев",Options(fps.Select(x=>x.ToString()).ToArray(),Array.IndexOf(fps,Slot.Fps),
                 i=>Alter(s=>s.Fps=fps[i])));
-            int[] volume={0,10,25,50,100};
-            Setting("Громкость","Для видео",Options(new[]{"Выкл.","10%","25%","50%","100%"},Array.IndexOf(volume,Slot.Volume),
-                i=>Alter(s=>s.Volume=volume[i])));
-            Setting("Пауза под окнами","Когда игра или развёрнутое окно закрывают фон",Options(new[]{"Нет","Да"},data.PauseCovered?1:0,
+            Setting("Громкость обоев","Для видео со звуковой дорожкой",VolumeControl(true));
+            Setting("Пауза под окнами","На любом экране, закрытом игрой или развёрнутым окном",Options(new[]{"Нет","Да"},data.PauseCovered?1:0,
                 i=>Change(v=>v.PauseCovered=i==1)));
-            Setting("Пауза при экономии заряда",null,Options(new[]{"Нет","Да"},data.PauseBattery?1:0,
+            Setting("Пауза при экономии заряда","На всех экранах",Options(new[]{"Нет","Да"},data.PauseBattery?1:0,
                 i=>Change(v=>v.PauseBattery=i==1)));
             if(data.Mode=="Separate") Setting("Этот экран",null,ButtonFor("Фон Windows",()=>Alter(s=>s.Select("Off"))));
         }
@@ -223,6 +304,9 @@ namespace MikuEngine
 
         void Collection()
         {
+            string action=preview?"Нажмите на картинку для примерки.":"Нажмите на картинку, чтобы поставить обои.";
+            var tip=TextLine(action+"  «+» добавляет обои в плейлист.",12,Muted,false,true);
+            tip.Margin=new Thickness(1,0,0,7);body.Children.Add(tip);
             var grid=new UniformGrid { Columns=4,Margin=new Thickness(-5,0,-5,0) };
             foreach(string id in Library.Presets) grid.Children.Add(Tile(id));
             body.Children.Add(grid);
@@ -278,18 +362,32 @@ namespace MikuEngine
         async void Import(string[] inputs,bool workshop)
         {
             if(importing)return;
+            bool miku=tab==MikuTab && !workshop;
             importing=true;
             Feedback(workshop?"Ищу установленные проекты Workshop…":"Читаю обои…");
             try {
                 var items=await Task.Run(()=>(workshop?Catalog.Workshop():Discover(inputs))
-                    .Take(500).GroupBy(x=>x.File,Library.Same).Select(group=>new Item(group.First())).ToList());
+                    .Take(500).GroupBy(x=>x.File,Library.Same).Select(group=>{
+                        var item=new Item(group.First()) { Miku=miku };
+                        if(item.Kind=="Video")item.Audio=MediaInfo.Audio(item.File);
+                        return item;
+                    }).ToList());
                 if(items.Count==0) { Feedback("Поддерживаемые локальные обои не найдены. Сцены .pkg и приложения не импортируются."); return; }
-                tab=page=0;
+                tab=miku?MikuTab:0; page=0;
+                if(miku)mikuFilter=0;
                 int added=0;
                 Change(v=>{
                     foreach(var item in items.AsEnumerable().Reverse()) {
                         var old=v.Find(item.File);
-                        if(old!=null) { item.Trusted=old.Trusted;v.Items.Remove(old); }
+                        if(old!=null) {
+                            item.Trusted=old.Trusted; item.Miku|=old.Miku;
+                            item.Ambience=old.Ambience;item.Resolution=old.Resolution;
+                            if(old.Miku) {
+                                item.Audio=old.Audio??item.Audio;
+                                item.Title=old.Title; item.Preview=old.Preview??item.Preview;
+                            }
+                            v.Items.Remove(old);
+                        }
                         else if(v.Items.Count>=240) continue;
                         else added++;
                         art.Remove(item.File);
@@ -315,6 +413,7 @@ namespace MikuEngine
         void Select(string id)
         {
             if(!Allow(id))return;
+            inspectorOpen=true;
             bool test=preview;preview=false;
             Change(v=>{
                 Trust(v,id);

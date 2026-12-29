@@ -19,19 +19,38 @@ namespace MacShell
     struct POINT { public int X, Y; }
     class MonitorInfo
     {
-        public bool Primary => true;
-        public double Scale => 1;
-        public IntPtr Handle => new IntPtr(20);
-        public RECT Work => new RECT { Left = 0, Top = 0, Right = 1920, Bottom = 1080 };
-        public static List<MonitorInfo> All() => new List<MonitorInfo> { new MonitorInfo() };
+        public bool Primary;
+        public double Scale;
+        public IntPtr Handle;
+        public string Device;
+        public RECT Bounds, Work;
+        public MonitorInfo(int id=1, int x=0, int y=0, int width=1920, int height=1080, double scale=1, int inset=0)
+        {
+            Primary=id==1; Device=@"\\.\DISPLAY"+id; Handle=new IntPtr(19+id); Scale=scale;
+            Bounds=new RECT { Left=x, Top=y, Right=x+width, Bottom=y+height };
+            Work=new RECT { Left=x+inset, Top=y+inset, Right=x+width-inset, Bottom=y+height-inset };
+        }
+        public static MonitorInfo[] Screens = { new MonitorInfo() };
+        public static List<MonitorInfo> All() => new List<MonitorInfo>(Screens);
     }
     static class Shell
     {
         public static bool Full;
+        static string fullDevice;
         public static event Action FullscreenChanged;
         public static event Action DisplaysChanged;
-        public static bool IsFullscreen(MonitorInfo m) => Full;
+        public static bool IsFullscreen(MonitorInfo m) => Full || (m!=null && m.Device==fullDevice);
         public static bool Cloaked(IntPtr h) => false;
+        public static void Displays(params MonitorInfo[] screens)
+        {
+            MonitorInfo.Screens=screens;
+            DisplaysChanged?.Invoke();
+        }
+        public static void FullscreenOn(MonitorInfo monitor)
+        {
+            fullDevice=monitor?.Device;
+            FullscreenChanged?.Invoke();
+        }
         public static void ChangeScreen(bool full)
         {
             Full = full;
@@ -87,7 +106,7 @@ namespace MacShell
     static class Native
     {
         public static uint Pid = 111;
-        public static bool Minimized, Refuse, ClickThrough, Hidden;
+        public static bool Minimized, Refuse, ClickThrough, Hidden, Crossing;
         public static readonly List<int> Commands = new List<int>();
         public const uint SWP_NOACTIVATE = 16, SWP_NOZORDER = 4;
         public const int GWL_EXSTYLE = -20, SW_SHOWNOACTIVATE = 4;
@@ -95,7 +114,16 @@ namespace MacShell
         public static void MakeOverlay(IntPtr h, bool transparent) { ClickThrough = transparent; }
         public static void SetWindowPos(IntPtr h, IntPtr after, int x, int y, int w, int height, uint flags)
         {
-            if (h != new IntPtr(22) || (flags & SWP_NOACTIVATE) == 0 || x < 0 || x + w > 1920 || y + height > 1080)
+            bool inside=Array.Exists(MonitorInfo.Screens,m=>x>=m.Work.Left && y>=m.Work.Top &&
+                x+w<=m.Work.Right && y+height<=m.Work.Bottom);
+            // While held or crossing, the sprite can cover a shared edge,
+            // including the inset between the two monitors' work areas.
+            if(!inside && (MikuPlay.Motion.Held || (Crossing && MikuPlay.Roam)))
+                inside=Array.Exists(MonitorInfo.Screens,a=>Array.Exists(MonitorInfo.Screens,b=>
+                    a.Bounds.Right==b.Bounds.Left && x<b.Work.Left && x+w>a.Work.Right &&
+                    x>=a.Bounds.Left && x+w<=b.Bounds.Right &&
+                    y>=Math.Min(a.Bounds.Top,b.Bounds.Top) && y+height<=Math.Max(a.Bounds.Bottom,b.Bounds.Bottom)));
+            if (h != new IntPtr(22) || (flags & SWP_NOACTIVATE) == 0 || !inside)
                 throw new Exception("Unexpected overlay position or activation");
         }
         public static bool IsWindowVisible(IntPtr h) => !Hidden;
@@ -170,6 +198,244 @@ namespace MacShell
             Check(m.State==MikuMotion.Mode.Falling,"lost ledge");
         }
 
+        static void TestPackMotion(bool full)
+        {
+            var m = new MikuMotion { Detailed=true, FullPack=full };
+            m.Bounds(50000,600);
+            var rests = new HashSet<int>();
+            bool resumed=false;
+            for(int i=0;i<210*25;i++) {
+                m.Step(.04);
+                if(m.State==MikuMotion.Mode.Rest && m.Pose!=0) rests.Add(m.Pose);
+                if(m.Moving && rests.Count>0) resumed=true;
+            }
+            Check(resumed,"walking resumes after rest");
+            if(full) {
+                foreach(int pose in new[]{11,15,16,17,20,21,22,26,27,28,29,30,31,32,33,34,35,36,37,38,
+                    39,40,41,42,43,44,45,46,48,49,50,51,54,55})
+                    Check(rests.Contains(pose),"full pack rest "+pose);
+
+                // Interrupt each distinct rest pose in its own run so grabbing one
+                // frame cannot hide the remaining frames in the same sequence.
+                foreach(int pose in rests) {
+                    var held = new MikuMotion { Detailed=true, FullPack=true };
+                    held.Bounds(50000,600);
+                    for(int i=0;i<210*25;i++) {
+                        held.Step(.04);
+                        if(held.State==MikuMotion.Mode.Rest && held.Pose==pose) break;
+                    }
+                    Check(held.State==MikuMotion.Mode.Rest && held.Pose==pose,"reached rest "+pose);
+                    held.Pick(held.X,held.Y); held.Drag(held.X,100); held.Step(.04);
+                    Check(held.Held && held.Y==100 && held.Pose>=5 && held.Pose<=10,"interrupt rest "+pose);
+                    held.Release();
+                    for(int i=0;i<250 && !held.Moving;i++) held.Step(.04);
+                    Check(held.Moving && held.Y==600,"resume after pickup "+pose);
+                }
+            }
+            else Check(rests.SetEquals(new[]{11,26}),"partial pack rests");
+
+            var climb = new HashSet<int>();
+            m.Pick(m.X,m.Y); m.Drag(0,500); m.Release();
+            Check(m.State==MikuMotion.Mode.Wall,"pack wall catch");
+            for(int i=0;i<750 && !m.Moving;i++) {
+                if(m.State==MikuMotion.Mode.Wall || m.State==MikuMotion.Mode.Ceiling) climb.Add(m.Pose);
+                m.Step(.04);
+            }
+            Check(climb.Contains(13) && climb.Contains(23) && m.Moving && m.Y==600,"wall to ceiling to floor");
+            Check(climb.Contains(52)==full && climb.Contains(53)==full,"pack climbing variations");
+
+            var fall = new HashSet<int>();
+            m.Bounds(50000,3600);
+            m.Pick(m.X,m.Y); m.Drag(25000,20); m.Release();
+            for(int i=0;i<500 && !m.Moving;i++) {
+                fall.Add(m.Pose);
+                m.Step(.04);
+            }
+            Check(fall.Contains(4) && fall.Contains(47)==full,"pack long fall");
+            Check(fall.Contains(18) && fall.Contains(19) && m.Moving && m.Y==3600,"long fall landing");
+        }
+
+        static void TestPopupMotion()
+        {
+            // Advance the actual overlay loop on the fake monitor with a fixed
+            // clock. The popup must follow the sprite even during a long reply.
+            var walk = typeof(MikuPlay).GetMethod("Walk", Hidden);
+            double now=0;
+            Action step=()=>walk.Invoke(null,new object[]{now+=.04,.04});
+            Bind();
+            MikuPlay.Motion.Detailed=MikuPlay.Motion.FullPack=true;
+            bool animated=false;
+            RECT anchor=default(RECT);
+            MikuPlay.Pose=(time,direction,moving)=>animated=moving;
+            MikuPlay.OnMove=box=>anchor=box;
+            MikuPlay.Apply(true,false,null);
+            MikuPlay.PopupVisible=true;
+            var start=MikuPlay.Bounds;
+            animated=false;
+            step();
+            Check(animated && MikuPlay.Bounds.Left>start.Left,"popup allows animated walking");
+            Check(anchor.Equals(MikuPlay.Bounds),"popup follows walking bounds");
+
+            MikuPlay.Pointer(anchor.Left,anchor.Top,true);
+            MikuPlay.Pointer(anchor.Left,100,false);
+            step();
+            Check(MikuPlay.Motion.Held && anchor.Top==100,"popup follows pickup");
+            MikuPlay.Motion.Release();
+            step();
+            Check(MikuPlay.Motion.State==MikuMotion.Mode.Falling && !animated && anchor.Top>100 &&
+                anchor.Equals(MikuPlay.Bounds),"popup follows falling bounds");
+            for(int i=0;i<250 && !MikuPlay.Motion.Moving;i++) step();
+            step();
+            Check(MikuPlay.PopupVisible && MikuPlay.Motion.Moving && animated && anchor.Top==start.Top &&
+                anchor.Equals(MikuPlay.Bounds),"popup survives landing and resumed walking");
+            MikuPlay.Stop();
+            Check(MikuPlay.OnMove==null && !MikuPlay.PopupVisible,"stop releases popup tracking");
+        }
+
+        static bool OnScreen(MonitorInfo monitor)
+        {
+            var box=MikuPlay.Bounds;
+            int size=(int)Math.Round(102*monitor.Scale);
+            return MikuPlay.CurrentScreen?.Device==monitor.Device && box.Width==size && box.Height==size &&
+                box.Left>=monitor.Work.Left && box.Top>=monitor.Work.Top &&
+                box.Right<=monitor.Work.Right && box.Bottom<=monitor.Work.Bottom;
+        }
+
+        static void TestWideDesktop()
+        {
+            // Enumeration order differs from both geometric and primary order.
+            var left=new MonitorInfo(3,-2560,0,2560,1440);
+            var center=new MonitorInfo(2,0,0,2560,1440) { Primary=true };
+            var right=new MonitorInfo(1,2560,0,2560,1440) { Primary=false };
+            foreach(var m in new[]{left,center,right})
+                m.Work=new RECT{Left=m.Bounds.Left+8,Right=m.Bounds.Right-8,Top=36,Bottom=1352};
+            Shell.Displays(right,center,left);
+            Bind();
+            MikuPlay.Motion.Detailed=MikuPlay.Motion.FullPack=true;
+            string home=null;
+            MikuPlay.Dropped=(monitor,box)=>home=monitor.Device;
+            MikuPlay.Apply(true,false,null);
+            Check(OnScreen(center),"initial primary by flag");
+            var walk=typeof(MikuPlay).GetMethod("Walk",Hidden);
+            double t=0;
+            foreach(var dest in new[]{left,right,center,right,left}){
+                MikuPlay.Pointer(MikuPlay.Bounds.Left+51,MikuPlay.Bounds.Top+51,true);
+                MikuPlay.Pointer(dest.Bounds.Left+1280,720,false);
+                MikuPlay.ReleasePointer();
+                Check(home==dest.Device && OnScreen(dest),"fast cross-monitor drop "+dest.Device);
+                for(int i=0;i<80;i++)walk.Invoke(null,new object[]{t+=.04,.04});
+                Check(OnScreen(dest) && MikuPlay.Motion.Moving,"walk on drop display "+dest.Device);
+            }
+            MikuPlay.Stop();
+            Bind();
+            MikuPlay.PreferredDevice=home;
+            MikuPlay.Apply(true,false,null);
+            Check(OnScreen(left),"reopen on last dropped display");
+            MikuPlay.Stop();
+            Shell.Displays(new MonitorInfo());
+        }
+
+        static void TestMonitors()
+        {
+            var left=new MonitorInfo(2,-1600,-160,1600,900,1.25,28);
+            var primary=new MonitorInfo(inset:16);
+            var right=new MonitorInfo(3,1920,-80,2560,1440,1.5,24);
+            var walk=typeof(MikuPlay).GetMethod("Walk",Hidden);
+            double now=0;
+            Action step=()=>walk.Invoke(null,new object[]{now+=.04,.04});
+            Shell.Displays(left,primary,right);
+            Bind();
+            int drops=0;
+            string device=null;
+            RECT saved=default(RECT);
+            MikuPlay.PreferredDevice=right.Device;
+            MikuPlay.Dropped=(monitor,box)=>{ drops++; device=monitor.Device; saved=box; };
+            MikuPlay.Apply(true,false,null);
+            Check(OnScreen(right),"startup on preferred display");
+            Check(!MikuPlay.Roam,"manual display changes by default");
+
+            // Grab 24 x 32 DIPs from the corner on the 150% display. The same
+            // point must stay under the pointer through 100% and 125% scaling.
+            MikuPlay.Pointer(MikuPlay.Bounds.Left+36,MikuPlay.Bounds.Top+48,true);
+            foreach(var screen in new[]{primary,left}) {
+                if(screen==left) {
+                    MikuPlay.Pointer(-2,240,false);
+                    step();
+                    Check(MikuPlay.Bounds.Left<0 && MikuPlay.Bounds.Right>0,"drag across shared edge");
+                }
+                int x=screen.Work.Left+620, y=screen.Work.Top+240;
+                MikuPlay.Pointer(x,y,false);
+                step();
+                Check(MikuPlay.Motion.Held && OnScreen(screen),"drag onto "+screen.Device);
+                Check(Math.Abs(MikuPlay.Bounds.Left-(x-24*screen.Scale))<=1 &&
+                    Math.Abs(MikuPlay.Bounds.Top-(y-32*screen.Scale))<=1,"scaled pickup "+screen.Device);
+            }
+            Check(drops==0,"crossing displays does not commit a drag");
+            var released=MikuPlay.Bounds;
+            MikuPlay.ReleasePointer();
+            MikuPlay.ReleasePointer();
+            Check(drops==1 && device==left.Device && saved.Equals(released),"single drop at physical bounds");
+            step();
+            Check(OnScreen(left) && MikuPlay.Motion.State==MikuMotion.Mode.Falling &&
+                MikuPlay.Bounds.Top>released.Top,"fall on negative display");
+            for(int i=0;i<250 && !MikuPlay.Motion.Moving;i++) step();
+            Check(OnScreen(left) && MikuPlay.Motion.Moving,"land and walk on destination");
+            Shell.Displays(right,left,primary);
+            Check(OnScreen(left),"reordered monitors preserve manual drag");
+            Shell.FullscreenOn(primary);
+            Check(OnScreen(left) && Window.Current.IsVisible,"fullscreen elsewhere");
+            Shell.FullscreenOn(left);
+            Check(!Window.Current.IsVisible,"fullscreen on selected display");
+            Shell.FullscreenOn(null);
+            Check(OnScreen(left) && Window.Current.IsVisible,"return after fullscreen");
+            Shell.Displays(right,primary);
+            Check(OnScreen(primary),"missing monitor falls back to primary");
+            left=new MonitorInfo(2,-1600,-160,1600,900,1.25,28) {Handle=new IntPtr(90)};
+            Shell.Displays(primary,right,left);
+            Check(OnScreen(left) && drops==1,"reattach restores chosen device without a new drop");
+            MikuPlay.PreferredDevice=primary.Device;
+            MikuPlay.Apply(true,false,null);
+            Check(OnScreen(primary),"explicit display choice on apply");
+
+            Action reachEdge=()=>{
+                MikuPlay.Motion.X=primary.Work.Width/primary.Scale-Window.Current.Width;
+                MikuPlay.Motion.Facing=1;
+                step();
+            };
+            reachEdge();
+            Check(OnScreen(primary),"ordinary walking stays on the chosen monitor");
+            MikuPlay.Roam=true;
+            Shell.FullscreenOn(right);
+            reachEdge();
+            Check(OnScreen(primary) && Window.Current.IsVisible,"do not roam onto fullscreen display");
+            Shell.FullscreenOn(null);
+            Native.Crossing=true;
+            reachEdge();
+            Check(MikuPlay.CurrentScreen?.Device==right.Device,"roam to physically adjacent display");
+            int entry=MikuPlay.Bounds.Left;
+            bool crossed=false, stayed=true;
+            for(int i=0;i<100;i++) {
+                step();
+                crossed|=MikuPlay.Bounds.Left<right.Bounds.Left && MikuPlay.Bounds.Right>right.Bounds.Left;
+                stayed&=MikuPlay.CurrentScreen?.Device==right.Device;
+            }
+            Native.Crossing=false;
+            Check(crossed && stayed,"cross seam smoothly without oscillating");
+            Check(OnScreen(right) && MikuPlay.Bounds.Left>entry,"continue inside new work area");
+
+            // Mouse-up may arrive before the first timer tick on the new device.
+            MikuPlay.Pointer(MikuPlay.Bounds.Left+36,MikuPlay.Bounds.Top+48,true);
+            MikuPlay.Pointer(primary.Bounds.Left+4,300,false);
+            MikuPlay.ReleasePointer();
+            Check(drops==2 && device==primary.Device && saved.Left==primary.Work.Left &&
+                saved.Top==268 && saved.Equals(MikuPlay.Bounds) && OnScreen(primary),"fast drop clamps to work area");
+            MikuPlay.Stop();
+            Check(MikuPlay.CurrentScreen==null && MikuPlay.Dropped==null && !MikuPlay.Roam &&
+                string.IsNullOrEmpty(MikuPlay.PreferredDevice),
+                "release display tracking");
+            Shell.Displays(new MonitorInfo());
+        }
+
         static void TestRestoration(Action stop, string label)
         {
             if (!MikuPlay.Custom) Bind();
@@ -196,7 +462,8 @@ namespace MacShell
             Check(Window.Current == null && !Begin(), "no walking");
             MikuPlay.Apply(true, false, null);
             Check(Window.Current==null && !Begin(), "no second character when frames missing");
-            TestMotion(); Bind();
+            TestMotion(); TestPackMotion(false); TestPackMotion(true); TestPopupMotion();
+            TestWideDesktop(); TestMonitors(); Bind();
             MikuPlay.Apply(true,false,null);
             Check(!Begin(), "no pranks");
             Check(!Native.ClickThrough && Window.Current.IsHitTestVisible && !Window.Current.Focusable &&

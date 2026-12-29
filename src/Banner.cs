@@ -142,6 +142,7 @@ namespace MacShell
         public BannerStack(NotesToasts toasts) { this.toasts = toasts; hold.Tick += delegate { Return(); }; }
         // The notification centre is open and lists them all: the cards go, and new ones do not come up. A call or an alarm waits for an answer and stays.
         bool Listed(Toast t) { return NotesModule.IsOpen && !t.Lasting; }
+        internal bool VisibleForCompanion(Toast t) { return !closed.Contains(t.Key) && cards.Any(c=>c.IsOpen && c.View==t.View); }
         public void Hush() { foreach (var t in now.Where(Listed)) { closed.Add(t.Key); toasts.Claim(t); } foreach (var c in cards) c.Listed(); }
         public void Show(List<Toast> l)
         {

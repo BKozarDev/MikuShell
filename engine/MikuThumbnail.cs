@@ -117,6 +117,7 @@ namespace MikuEngine
                 image.SourceRect = new Int32Rect((w - cropW) / 2, (h - cropH) / 2, cropW, cropH);
                 double sx = (double)targetW / cropW, sy = (double)targetH / cropH;
                 double ratio = scale == "Fit" ? Math.Min(sx, sy) : Math.Max(sx, sy);
+                if (scale == "Pan") ratio = Math.Min(ratio, 8192.0 / Math.Max(cropW,cropH));
                 if (ratio < 1) image.DecodePixelWidth = Math.Max(1, (int)Math.Ceiling(cropW * ratio));
                 if (orientation == 3 || orientation == 4) image.Rotation = Rotation.Rotate180;
                 if (orientation == 5 || orientation == 6) image.Rotation = Rotation.Rotate90;
@@ -141,7 +142,7 @@ namespace MikuEngine
             [MarshalAs(UnmanagedType.Interface)] out IShellItemImageFactory factory);
         [DllImport("gdi32.dll")] static extern bool DeleteObject(IntPtr bitmap);
 
-        static BitmapSource ShellFrame(string path, int size)
+        internal static BitmapSource ShellFrame(string path, int size)
         {
             const int ThumbnailOnly = 8; // SIIGBF_THUMBNAILONLY. No icon fallback.
             Guid iid = typeof(IShellItemImageFactory).GUID;

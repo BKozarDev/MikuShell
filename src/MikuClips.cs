@@ -48,7 +48,7 @@ namespace MacShell
             var old=singer; singer=null;
             if(old!=null)try{old.Close();}catch{}
         }
-        static bool PlayWave(string kind)
+        static bool PlayWave(string kind, DispatcherTimer popupTimer=null)
         {
             if(Log.Test)return false;
             try {
@@ -56,6 +56,11 @@ namespace MacShell
                 string path=ClipPath(kind);
                 if(!ClipAllowed(path))return false;
                 var player=singer=new MediaPlayer();
+                if(popupTimer!=null)player.MediaOpened+=delegate {
+                    if(!ReferenceEquals(player,singer) || !popupTimer.IsEnabled || !player.NaturalDuration.HasTimeSpan)return;
+                    var length=TimeSpan.FromSeconds(Math.Min(23,player.NaturalDuration.TimeSpan.TotalSeconds+.3));
+                    if(length>popupTimer.Interval)popupTimer.Interval=length;
+                };
                 Action end=delegate{if(ReferenceEquals(player,singer))StopWave();};
                 player.MediaEnded+=delegate {end();};
                 player.MediaFailed+=delegate {end();};

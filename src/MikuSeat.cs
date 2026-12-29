@@ -15,7 +15,17 @@ namespace MacShell
         {
             LoadSprite();
             bool walk = frames!=null && Enabled("walk") && !Enabled("chair") && !Enabled("hidden");
-            if(walk) ConfigureSprite();
+            if(walk) {
+                ConfigureSprite();
+                bool roam=Enabled("roam");
+                if(MikuPlay.Roam && !roam && MikuPlay.CurrentScreen!=null)
+                    RememberDisplay(MikuPlay.CurrentScreen,MikuPlay.Bounds);
+                MikuPlay.PreferredDevice=HomeDisplay();
+                MikuPlay.Dropped=RememberDisplay;
+                MikuPlay.Roam=roam;
+            } else if(MikuPlay.Custom && Enabled("chair")) {
+                RememberDisplay(MikuPlay.CurrentScreen,MikuPlay.Bounds);
+            }
             MikuPlay.Apply(walk,walk && Enabled("prank"),message=>{
                 if (running) Show("prank","Мини-Мику",message,false);
             });
@@ -25,9 +35,7 @@ namespace MacShell
             // Disable movement first. Even a failed preference write should
             // never leave a window minimized until the next session.
             if(running) {
-                if(MikuPlay.Custom && MikuPlay.Bounds.Width>0) {
-                    try { Exchange.Write(PlaceFile,MikuPlay.Bounds.Left+","+MikuPlay.Bounds.Top,false); } catch(IOException) {}
-                }
+                if(MikuPlay.Custom)RememberDisplay(MikuPlay.CurrentScreen,MikuPlay.Bounds);
                 MikuPlay.Stop();
             }
             Set("chair",true); Set("prank",false); Set("walk",false);
@@ -56,14 +64,40 @@ namespace MacShell
             return panel;
         }
 
-        static FrameworkElement PlayControls(TextBlock status)
+        static FrameworkElement PlayControls(TextBlock status, Image portrait)
         {
             var holder=new StackPanel();
             LoadSprite();
+            var preview=new DispatcherTimer(DispatcherPriority.Background);
+            var clips=new System.Collections.Generic.List<MikuMotion.ActionClip>(MikuMotion.Moves);
+            clips.AddRange(MikuMotion.Breaks);
+            int currentClip=0, step=0;
+            TextBlock caption=null;
+            Button begin=null, end=null;
+            Action finish=delegate {
+                preview.Stop();
+                if(caption!=null)caption.Visibility=Visibility.Collapsed;
+                if(begin!=null)begin.Visibility=Visibility.Visible;
+                if(end!=null)end.Visibility=Visibility.Collapsed;
+                portrait.Source=frames==null ? Picture() :
+                    (Enabled("chair") && frames.Sitting!=null ? frames.Sitting : frames.Frames[0]);
+            };
+            Action advance=delegate {
+                if(currentClip>=clips.Count || frames==null || frames.Poses.Count!=55) {
+                    finish();return;
+                }
+                var clip=clips[currentClip];
+                if(step==0)caption.Text=clip.Name+"   ·   "+(currentClip+1)+" / "+clips.Count;
+                portrait.Source=frames.Poses[clip.Frames[step]];
+                preview.Interval=TimeSpan.FromMilliseconds(clip.Milliseconds);
+                if(++step==clip.Frames.Length) { step=0;currentClip++; }
+            };
+            preview.Tick+=delegate {advance();};
             string snapshot="";
             Func<string> current=()=>Enabled("walk")+"|"+Enabled("prank")+"|"+Enabled("chair")+"|"+File.GetLastWriteTimeUtc(CurrentSprite).Ticks;
             Action paint=null;
             paint=delegate {
+                finish();
                 snapshot=current();
                 holder.Children.Clear();
                 var actions=new WrapPanel { Margin=new Thickness(0,4,0,2) };
@@ -101,12 +135,33 @@ namespace MacShell
                     catch(Exception error){status.Text="Не удалось убрать копию анимации.";Log.Error("remove sprite",error);}
                 }));
                 holder.Children.Add(actions);
+                if(loaded && frames.Poses.Count==55) {
+                    var show=new StackPanel { Orientation=Orientation.Horizontal, Margin=new Thickness(0,0,0,3) };
+                    begin=SettingsWindow.CompanionButton("Все анимации",delegate {
+                        currentClip=step=0;
+                        begin.Visibility=Visibility.Collapsed;
+                        end.Visibility=caption.Visibility=Visibility.Visible;
+                        advance(); preview.Start();
+                    });
+                    begin.ToolTip="Показать все 55 поз на портрете, не меняя режим Мику.";
+                    end=SettingsWindow.CompanionButton("Остановить показ",finish);
+                    caption=Text("",12,Theme.AccentText,true);
+                    caption.VerticalAlignment=VerticalAlignment.Center;
+                    caption.Margin=new Thickness(10,0,0,0);
+                    end.Visibility=caption.Visibility=Visibility.Collapsed;
+                    show.Children.Add(begin);show.Children.Add(end);show.Children.Add(caption);
+                    holder.Children.Add(show);
+                }
                 string hint=!loaded?"Загрузите ZIP Shimeji, GIF или лист PNG. Сейчас Мику сидит и показывает ответы." :
                     !walking?"Мику на стуле. Прогулка и шалости выключены." : frames.Poses.Count>0?
                     "Поз в наборе · "+frames.Poses.Count+". Потяните мышью, чтобы поднять. Щёлкните, чтобы посадить.":
                     "Перетащите персонажа или щёлкните, чтобы посадить. Для лазания нужен набор Shimeji.";
                 holder.Children.Add(Text(hint,12,Theme.SubText));
                 if(walking) {
+                    holder.Children.Add(Toggle("Гулять между мониторами","Мику сама переходит на соседний экран слева или справа. Если выключить, она остаётся на экране, куда вы её перетащили.",
+                        ()=>Enabled("roam"),on=>{
+                            Set("roam",on);Reload(status);
+                        },status,"Не удалось изменить режим перехода."));
                     holder.Children.Add(Toggle("Шалости","Изредка сворачивать на 3 секунды одно фоновое окно редактора, пока вы не печатаете. Нажатие на реплику вернёт окно сразу.",
                         ()=>Enabled("prank"),on=>{Set("prank",on);Reload(status);},status,"Не удалось изменить режим шалостей."));
                 }
@@ -114,8 +169,8 @@ namespace MacShell
             paint();
             var watch=new DispatcherTimer(DispatcherPriority.Background){Interval=TimeSpan.FromSeconds(1)};
             watch.Tick+=delegate{if(holder.IsVisible && current()!=snapshot)paint();};
-            holder.IsVisibleChanged+=delegate{if(holder.IsVisible)watch.Start();else watch.Stop();};
-            holder.Unloaded+=delegate{watch.Stop();};
+            holder.IsVisibleChanged+=delegate{if(holder.IsVisible)watch.Start();else {watch.Stop();finish();}};
+            holder.Unloaded+=delegate{watch.Stop();preview.Stop();};
             return holder;
         }
     }

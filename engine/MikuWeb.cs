@@ -24,6 +24,7 @@ namespace MikuEngine
         readonly string file;
         readonly Action<string> report;
         int width = 1, height = 1, fps, volume;
+        int widthPercent = 100, heightPercent = 100, offsetX, offsetY;
         string fit = "cover";
         bool paused, disposed;
         IPage page;
@@ -87,6 +88,15 @@ namespace MikuEngine
         {
             ui.VerifyAccess();
             fit = value == "Stretch" ? "fill" : value == "Fit" ? "contain" : "cover";
+            if (IsReady) page.Apply();
+        }
+        public void SetTransform(int widthPercent, int heightPercent, int offsetX, int offsetY)
+        {
+            ui.VerifyAccess();
+            this.widthPercent = Math.Max(10, Math.Min(300, widthPercent));
+            this.heightPercent = Math.Max(10, Math.Min(300, heightPercent));
+            this.offsetX = Math.Max(-100, Math.Min(100, offsetX));
+            this.offsetY = Math.Max(-100, Math.Min(100, offsetY));
             if (IsReady) page.Apply();
         }
         public void SetVolume(int percent)
@@ -236,7 +246,7 @@ namespace MikuEngine
                 if (!Html && relative == entry)
                 {
                     string element = Video ? "<video id=file muted autoplay playsinline loop preload=auto src=asset></video>" : "<img id=file src=asset>";
-                    var data = Encoding.UTF8.GetBytes("<!doctype html><meta charset=utf-8><style>body{margin:0;background:#07141b;overflow:hidden}" +
+                    var data = Encoding.UTF8.GetBytes("<!doctype html><meta charset=utf-8><style>body{margin:0;background:black;overflow:hidden}" +
                         "#file,#still{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}</style>" + element + "<canvas hidden id=still></canvas>");
                     return env.CreateWebResourceResponse(new MemoryStream(data), 200, "OK", Headers + "\r\nContent-Type: text/html; charset=utf-8");
                 }
@@ -343,6 +353,40 @@ namespace MikuEngine
 
         sealed class Page : IPage
         {
+            // A viewport-sized object-fit:cover element would discard pixels before
+            // panning. Size the box to the full fitted source instead. Viewport
+            // units keep both live media and paused frames correct on resize.
+            const string Placement = @"
+(() => {
+    const media = __MEDIA__;
+    let rule;
+    Object.defineProperty(window, '__mikuPlace', { value: (fit, w, h, x, y) => {
+        const dx = x + 'vw', dy = y + 'vh', sx = w / 100, sy = h / 100;
+        if (!media) {
+            // Keep the author's own transforms and remove our overrides on reset.
+            if (w === 100 && h === 100 && !x && !y) {
+                if (rule) rule.remove();
+                return;
+            }
+            if (!rule) rule = document.createElement('style');
+            rule.textContent = ':root{overflow:hidden!important;transform-origin:50vw 50vh!important;' +
+                'translate:' + dx + ' ' + dy + '!important;scale:' + sx + ' ' + sy + '!important}';
+            if (!rule.isConnected) (document.head || document.documentElement).append(rule);
+            return;
+        }
+        const file = document.getElementById('file');
+        const ratio = (file.videoWidth || file.naturalWidth) / (file.videoHeight || file.naturalHeight);
+        const op = fit === 'cover' ? 'max' : 'min';
+        const stretch = fit === 'fill' || !Number.isFinite(ratio) || ratio <= 0;
+        for (const element of [file, document.getElementById('still')]) {
+            const style = element.style;
+            style.width = stretch ? '100vw' : op + '(100vw,' + 100 * ratio + 'vh)';
+            style.height = stretch ? '100vh' : op + '(100vh,' + 100 / ratio + 'vw)';
+            style.left = style.top = '50%';
+            style.transform = 'translate(-50%,-50%) translate(' + dx + ',' + dy + ') scale(' + sx + ',' + sy + ')';
+        }
+    }});
+})();";
             static bool configured;
             static readonly string profile = Path.Combine(Path.GetTempPath(), "MikuEngine", "PrivateWeb");
             readonly MikuWeb host;
@@ -411,7 +455,7 @@ namespace MikuEngine
                         host.Fail("Процесс WebView2 остановился.");
                 };
                 web.NavigationCompleted += Complete;
-                string script = Encoding.UTF8.GetString(Loader.Resource("player.js"))
+                string script = (Encoding.UTF8.GetString(Loader.Resource("player.js")) + Placement)
                     .Replace("__FPS__", host.fps.ToString(CultureInfo.InvariantCulture)).Replace("__MEDIA__", source.Html ? "false" : "true");
                 await web.AddScriptToExecuteOnDocumentCreatedAsync(script);
                 if (closed) return;
@@ -500,8 +544,10 @@ namespace MikuEngine
                             controller.IsVisible = true;
                             frozen = false;
                         }
-                        string script = string.Format(CultureInfo.InvariantCulture, "window.__mikuApply({0},{1},'{2}',{3})",
-                            paused ? "true" : "false", host.fps, host.fit, volume);
+                        string script = string.Format(CultureInfo.InvariantCulture,
+                            "window.__mikuApply({0},{1},'{2}',{3});window.__mikuPlace('{2}',{4},{5},{6},{7})",
+                            paused ? "true" : "false", host.fps, host.fit, volume,
+                            host.widthPercent, host.heightPercent, host.offsetX, host.offsetY);
                         await web.ExecuteScriptAsync(script);
                         if (closed) return;
                         web.IsMuted = paused || volume == 0;

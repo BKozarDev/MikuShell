@@ -35,8 +35,8 @@ namespace MacShell
 
     public class Config
     {
-        public static readonly string[] Ids = { "bar", "dock", "tray", "batteries", "mini", "wins", "gaps", "notes", "icons", "cc", "spot", "start", "startFull", "winDock", "barOnWin", "shot", "record", "captureWindow", "mission", "switch", "spaces", "stage", "hide", "dockAll", "dockEach", "peek", "widgetsAll", "games", "gameIcons", "gameArt", "wallpapers", "hot", "spotify", "yandex", "discord", "telegram", "look", "cursors" }; // in the order of starting
-        static readonly HashSet<string> Quiet = new HashSet<string> { "winDock", "hide", "dockAll", "dockEach", "widgetsAll", "games", "gameIcons", "wallpapers", "stage", "spotify", "yandex", "discord", "telegram", "captureWindow" }; // off until the user chooses them, as on a Mac
+        public static readonly string[] Ids = { "bar", "dock", "tray", "batteries", "mini", "wins", "gaps", "notes", "icons", "cc", "spot", "spotKey", "codexLimits", "start", "startFull", "winDock", "barOnWin", "shot", "record", "captureWindow", "mission", "switch", "spaces", "stage", "hide", "dockAll", "dockEach", "peek", "widgetsAll", "games", "gameIcons", "gameArt", "wallpapers", "hot", "spotify", "yandex", "discord", "telegram", "look", "cursors" }; // in the order of starting
+        static readonly HashSet<string> Quiet = new HashSet<string> { "codexLimits", "winDock", "hide", "dockAll", "dockEach", "widgetsAll", "games", "gameIcons", "wallpapers", "stage", "spotify", "yandex", "discord", "telegram", "captureWindow" }; // off until the user chooses them, as on a Mac
         public static readonly string[] Acts = { "none", "mission", "app", "desktop", "notes", "pad", "spot", "lock" }; // what a hot corner can do
         public static string Only;                                  // --only: tests, settings.json is not used
         readonly Dictionary<string, bool> on = new Dictionary<string, bool>();
@@ -82,6 +82,8 @@ namespace MacShell
             if (Only != null) return new string[0]; // a test starts exactly what it names
             if (id == "barOnWin") return new[] { "bar", "start" };
             if (id == "winDock") return new[] { "dock", "start" };
+            if (id == "spotKey") return new[] { "spot" };
+            if (id == "codexLimits") return new[] { "bar" };
             if (id == "captureWindow") return new[] { "shot", "record" };
             if (id == "gameIcons" || id == "gameArt") return new[] { "games" };
             if (id == "widgetsAll") return new[] { "dockAll" };
@@ -158,8 +160,9 @@ namespace MacShell
                 if (legacyPad.Value) on["start"] = true;
             }
             // Upgrading a disabled shell must not claim any new shortcuts.
-            if (on.Count > 0 && !on.Keys.Any(i => i != "batteries" && i != "dockAll" && i != "dockEach" && i != "peek" && i != "widgetsAll" && i != "games" && i != "gameIcons" && i != "gameArt" && i != "wallpapers" && i != "startFull" && i != "winDock" && i != "barOnWin" && i != "captureWindow" && Wanted(i)))
+            if (on.Count > 0 && !on.Keys.Any(i => i != "batteries" && i != "dockAll" && i != "dockEach" && i != "peek" && i != "widgetsAll" && i != "games" && i != "gameIcons" && i != "gameArt" && i != "wallpapers" && i != "startFull" && i != "winDock" && i != "barOnWin" && i != "captureWindow" && i != "spotKey" && i != "codexLimits" && Wanted(i)))
             {
+                if (!on.ContainsKey("spotKey")) on["spotKey"] = false;
                 if (!on.ContainsKey("hot")) on["hot"] = on["spaces"] = false;
                 if (!on.ContainsKey("start")) on["start"] = false;
                 if (!on.ContainsKey("switch")) on["switch"] = false;
@@ -229,6 +232,8 @@ namespace MacShell
                 case "gaps": return new GapsModule();
                 case "notes": return new NotesModule();
                 case "spot": return new SpotlightModule();
+                case "spotKey": return new SearchShortcut();
+                case "codexLimits": return new CodexLimits();
                 case "start": return new StartModule();
                 case "shot": return new MonitorCapture(false);
                 case "record": return new MonitorCapture(true);

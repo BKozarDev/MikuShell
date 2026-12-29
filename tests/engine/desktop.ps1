@@ -141,11 +141,15 @@ try {
         $view = $ctor.Invoke(@($plans[1],$parent.Handle,$sibling,$null))
         try {
             $layer.GetMethod('Start',$instance).Invoke($view,@())
+            $surface = Read-MikuField $view 'surface'
+            if (($surface -eq [IntPtr]::Zero) -ne ($sibling -eq [IntPtr]::Zero)) {
+                throw 'Expected a separate composition layer only under the raised desktop'
+            }
             $play = $layer.GetMethod('Playback',$instance)
             $play.Invoke($view,@($false,0))
             if ($isWeb) {
                 $webView = Read-MikuField $view 'web'
-                $hostHandle = Read-MikuField $view 'browserHost'
+                $hostHandle = Read-MikuField $view 'surface'
                 for ($attempt = 0; $attempt -lt 160 -and !$webView.IsReady -and !$webView.LastError; ++$attempt) {
                     Wait-MikuDispatcher 80
                 }
@@ -179,6 +183,9 @@ try {
             if ($failure) { throw $failure }
             $source = Read-MikuField $view 'source'
             if (!$source.RootVisual -or $source.IsDisposed) { throw 'Invisible renderer' }
+            if ($source.UsesPerPixelTransparency -or !(Read-MikuField $view 'shown')) {
+                throw 'Opaque wallpaper surface was not shown'
+            }
             if ($isPhoto) {
                 $visual = $source.RootVisual.Children[0].Children[1]
                 if (!$visual.Drawing -or $visual.Drawing.Bounds.IsEmpty) { throw 'Photo did not load' }
@@ -186,6 +193,9 @@ try {
             $play.Invoke($view,@($true,0))
             if (Read-MikuField $view 'playing') { throw 'Pause failed' }
         } finally { $view.Dispose() }
+        if ($surface -ne [IntPtr]::Zero -and $app.GetType('MikuEngine.Win').GetMethod('IsWindow',$static).Invoke($null,@($surface))) {
+            throw 'Wallpaper composition layer leaked'
+        }
         if (!$source.IsDisposed) { throw 'Live HWND after Dispose' }
     }
 } finally {

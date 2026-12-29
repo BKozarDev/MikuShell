@@ -59,10 +59,11 @@ namespace MacShell
             var art=new Image { Source=pack.Frames[0], Stretch=Stretch.Uniform, RenderTransform=flip, RenderTransformOrigin=new Point(.5,.5) };
             RenderOptions.SetBitmapScalingMode(art,BitmapScalingMode.HighQuality);
             MikuPlay.Motion.Detailed=pack.Poses.ContainsKey(12) && pack.Poses.ContainsKey(13) && pack.Poses.ContainsKey(14);
+            MikuPlay.Motion.FullPack=pack.Poses.Count==55;
             int total=pack.Durations.Sum();
             MikuPlay.Setup=w=>{
                 w.Content=art; w.Width=w.Height=Side; w.IsHitTestVisible=true;
-                w.ToolTip="Перетащите, чтобы поднять. Щелчок посадит на стул. Правая кнопка откроет настройки.";
+                w.ToolTip="Перетащите на любой монитор. Щелчок посадит на стул. Правая кнопка откроет настройки.";
                 w.Cursor=Cursors.Hand;
                 POINT press=default(POINT);
                 bool dragged=false;
@@ -78,10 +79,15 @@ namespace MacShell
                     dragged |= Math.Abs(press.X-p.X)>4 || Math.Abs(press.Y-p.Y)>4;
                     if (dragged) MikuPlay.Pointer(p.X,p.Y,false);
                 };
-                w.LostMouseCapture+=delegate { MikuPlay.Motion.Release(); };
+                w.LostMouseCapture+=delegate { MikuPlay.ReleasePointer(); };
                 w.MouseLeftButtonUp+=(o,e)=>{
                     if(!w.IsMouseCaptured)return;
-                    e.Handled=true; w.ReleaseMouseCapture();
+                    POINT p;
+                    if(Native.GetCursorPos(out p)){
+                        dragged |= Math.Abs(press.X-p.X)>4 || Math.Abs(press.Y-p.Y)>4;
+                        if(dragged)MikuPlay.Pointer(p.X,p.Y,false);
+                    }
+                    e.Handled=true; w.ReleaseMouseCapture(); MikuPlay.ReleasePointer();
                     if(!dragged) try { Seat(); Position(); } catch(Exception error){Log.Error("seat",error);}
                 };
                 w.MouseRightButtonUp+=delegate { Program.Open("--companion"); };

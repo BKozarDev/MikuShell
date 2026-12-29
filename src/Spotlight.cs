@@ -33,6 +33,11 @@ namespace MacShell
         internal static bool OwnsInput(IntPtr h) { return Hosted && (current.window.Handle == h || current.window.Plate == h); }
         public static void Toggle() { Toggle(null); }
         internal static void Toggle(MonitorInfo bar) { var m = current; if (m != null) m.Guard(delegate { m.ToggleNow(bar); }); }
+        internal static void Shortcut(MonitorInfo screen)
+        {
+            var m = current;
+            if (m != null) m.Guard(delegate { MenuBarModule.Dismiss(); m.ToggleNow(screen, true); });
+        }
         public static void Dismiss() { var m = current; if (m != null && m.window != null) m.Guard(delegate { m.window.Close(m.window.Hosted); }); }
 
         public void Start()
@@ -51,9 +56,9 @@ namespace MacShell
         void Guard(Action a) { try { a(); } catch (Exception e) { Log.Error("search", e); try { if (window != null) window.Dispose(); } catch { } window = null; } }
         void Make() { if (window == null) window = new SpotWindow(); }
         void OnFeatures() { if (window == null || window.Light == Theme.Light) return; Guard(delegate { var w = window; window = null; w.Dispose(); }); if (!prewarm.IsEnabled) prewarm.Start(); }
-        void ToggleNow(MonitorInfo bar)
+        void ToggleNow(MonitorInfo bar, bool shortcut = false)
         {
-            Make(); if (window.IsOpen) { window.Close(true); return; } if (window.JustClosed) return; // this very click has closed it
+            Make(); if (window.IsOpen) { window.Close(true); return; } if (!shortcut && window.JustClosed) return; // this very click has closed it
             if (MissionModule.IsOpen) MissionModule.Toggle();
             if (!StartModule.BarOn(bar)) StartModule.Dismiss();
             NotesModule.Dismiss(); window.Open(bar); AppIndex.Refresh();

@@ -11,7 +11,31 @@ namespace MikuEngine
     internal sealed class Item
     {
         public string File, Title, Preview, Kind;
-        public bool Trusted;
+        public bool Trusted, Miku;
+        public bool? Audio;
+        public string Ambience, Resolution;
+        internal bool Still => Kind=="Image" && !File.EndsWith(".gif",StringComparison.OrdinalIgnoreCase)
+            && !File.EndsWith(".webp",StringComparison.OrdinalIgnoreCase);
+        internal string Atmosphere
+        {
+            get {
+                if (Kind!="Video") return null;
+                switch(Ambience) {
+                    case "rain": return "Дождь";
+                    case "lake": return "Плеск воды";
+                    case "wind": return "Ветер";
+                    case "river": return "Река";
+                    default: return null;
+                }
+            }
+        }
+        internal string SoundPath()
+        {
+            if (Atmosphere==null) return null;
+            string path=Path.Combine(Path.GetDirectoryName(File),"sounds",Ambience+".mp3");
+            return Catalog.Local(path) && System.IO.File.Exists(path) ? path : null;
+        }
+        internal bool? Audible => Kind=="Image" ? (bool?)false : SoundPath()!=null ? true : Audio;
         public Item() {}
         public Item(SceneProject project)
         {
@@ -29,11 +53,19 @@ namespace MikuEngine
         public bool Paused;
         public long Since, Frozen;
         public List<string> Queue = new List<string>();
+        public Dictionary<string,Framing> Frames = new Dictionary<string,Framing>(Library.Same);
+
+        public Framing FrameFor(string id)
+        {
+            Framing f;
+            return id!=null && Frames.TryGetValue(id,out f) ? f.Copy() : new Framing { Mode=Scale };
+        }
 
         public Slot Copy()
         {
             var other = (Slot)MemberwiseClone();
             other.Queue = Queue.ToList();
+            other.Frames = Frames.ToDictionary(p=>p.Key,p=>p.Value.Copy(),Library.Same);
             return other;
         }
         public string At(long now)
@@ -99,6 +131,35 @@ namespace MikuEngine
             if (!Screens.ContainsKey(device)) Screens.Add(device, Default.Copy());
             return Screens[device];
         }
+        // A monitor click starts from what is on screen now. Old assignments
+        // left behind by a previous shared mode must not pop back into view.
+        internal void Separate(IEnumerable<string> connected)
+        {
+            if (Mode == "Separate") return;
+            Cancel();
+            foreach (var id in connected) Screens[id] = Default.Copy();
+            Mode = "Separate";
+        }
+        internal bool DifferentWallpapers(IEnumerable<string> connected, long now)
+        {
+            Slot first = null;
+            foreach (var id in connected) {
+                var slot = Get(id);
+                if (first == null) { first = slot; continue; }
+                if (!Same.Equals(first.At(now),slot.At(now)) || first.Minutes != slot.Minutes ||
+                    !first.Queue.SequenceEqual(slot.Queue,Same) || first.Volume != slot.Volume ||
+                    first.Scale!=slot.Scale || first.Frames.Count!=slot.Frames.Count ||
+                    first.Frames.Any(p=>!slot.Frames.ContainsKey(p.Key) ||
+                        slot.Frames[p.Key].Mode!=p.Value.Mode || slot.Frames[p.Key].Matrix(1,1)!=p.Value.Matrix(1,1))) return true;
+            }
+            return false;
+        }
+        internal void Share(string mode, string source)
+        {
+            Cancel();
+            if (Mode == "Separate") Default = Get(source).Copy();
+            Mode = mode;
+        }
         public Item Find(string id) { return Items.FirstOrDefault(i => Same.Equals(i.File,id)); }
         public string Title(string id)
         {
@@ -110,6 +171,7 @@ namespace MikuEngine
             Items.RemoveAll(i => Same.Equals(i.File, id));
             foreach (var s in Screens.Values.Concat(new[] { Default })) {
                 s.Queue.RemoveAll(x => Same.Equals(x, id));
+                s.Frames.Remove(id);
                 if (s.Queue.Count < 2) s.Minutes = 0;
                 if (Same.Equals(s.Choice, id)) s.Choice = s.Queue.FirstOrDefault() ?? "Off";
             }
@@ -129,6 +191,12 @@ namespace MikuEngine
             {
                 if (!Presets.Contains(s.Choice) && !used.Contains(s.Choice)) s.Choice = "Off";
                 if (s.Scale != "Fit" && s.Scale != "Stretch") s.Scale = "Fill";
+                var frames=new Dictionary<string,Framing>(Same);
+                if(s.Frames!=null) foreach(var entry in s.Frames)
+                    if(entry.Value!=null && (Presets.Contains(entry.Key) || used.Contains(entry.Key))) {
+                        entry.Value.Normalize(); frames[entry.Key]=entry.Value;
+                    }
+                s.Frames=frames;
                 if (s.Fps != 12 && s.Fps != 30 && s.Fps != 60) s.Fps = 20;
                 s.Volume = Math.Max(0,Math.Min(100,s.Volume));
                 s.Queue = (s.Queue ?? new List<string>()).Where(x => Presets.Contains(x) || used.Contains(x)).Distinct(Same).ToList();
@@ -143,7 +211,8 @@ namespace MikuEngine
             Slot s = Get(device);
             bool preview = Trying(device, now);
             string id = preview ? Trial : s.At(now);
-            var t = new Track { Device = device, Scene = id, Scale = s.Scale, Volume = s.Volume, Fps = s.Fps,
+            var frame = s.FrameFor(id);
+            var t = new Track { Device = device, Scene = id, Scale = frame.Mode, Frame = frame, Volume = s.Volume, Fps = s.Fps,
                 Paused = s.Paused && !preview, PauseBattery = PauseBattery, PauseCovered = PauseCovered };
             if (!Enabled) { t.Scene = "Off"; return t; }
             if (Presets.Contains(id) || id == "Off") return t;
@@ -152,7 +221,10 @@ namespace MikuEngine
             if (project == null || (project.Kind == WallpaperKind.Web && !entry.Trusted)) {
                 problem = "Не удалось открыть «" + Title(id) + "». Проверьте файл и выберите его снова.";
                 t.Scene = "Off";
-            } else { t.Scene = "Custom"; t.File = project.File; }
+            } else {
+                t.Scene = "Custom"; t.File = project.File;
+                if (project.Kind==WallpaperKind.Video) t.Ambience = entry.SoundPath();
+            }
             return t;
         }
     }

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
@@ -19,12 +20,22 @@ namespace MacShell
         static Window overlay;
         internal static MikuMotion Motion = new MikuMotion();
         internal static RECT Bounds;
-        internal static bool Paused;
+        // A visible reply suppresses pranks, never physics or frame changes.
+        internal static bool PopupVisible;
+        internal static Action<RECT> OnMove;
+        internal static bool Hidden { get { return full; } }
         static double inspect;
         internal static Action<Window> Setup { get; set; }
         internal static Action<double,int,bool> Pose { get; set; }
         internal static bool Custom { get { return Setup != null; } }
         static MonitorInfo screen;
+        static List<MonitorInfo> displays;
+        internal static MonitorInfo CurrentScreen { get { return screen; } }
+        internal static string PreferredDevice;
+        internal static bool Roam;
+        internal static Action<MonitorInfo,RECT> Dropped;
+        static double crossing, crossingDuration;
+        static RECT crossingStart;
         static Action<string> notify;
         static bool walking, playful, full;
         static double previous, nextAttempt;
@@ -65,17 +76,26 @@ namespace MacShell
             }
             if (overlay != null) overlay.Close();
             overlay = null;
-            Motion = new MikuMotion(); Bounds=default(RECT); Paused=false;
-            screen = null;
+            Motion = new MikuMotion(); Bounds=default(RECT); PopupVisible=false;
+            OnMove=null;
+            screen = null; displays=null; PreferredDevice=null; Dropped=null; Roam=false; crossing=0;
             Setup = null; Pose = null;
         }
 
         static void Refresh()
         {
             if (pulse == null) return;
-            var monitors = MonitorInfo.All();
-            screen = monitors.FirstOrDefault(m => m.Primary) ?? monitors.FirstOrDefault();
-            full = screen == null || monitors.Any(Shell.IsFullscreen);
+            displays=MonitorInfo.All();
+            string wanted=Motion.Held && screen!=null?screen.Device:PreferredDevice;
+            var selected=displays.FirstOrDefault(m=>m.Device==wanted) ??
+                displays.FirstOrDefault(m=>m.Primary) ?? displays.FirstOrDefault();
+            if(screen!=null && (selected==null || selected.Device!=screen.Device)) {
+                crossing=0;
+                Motion=new MikuMotion {Detailed=Motion.Detailed,FullPack=Motion.FullPack};
+                inspect=0;
+            }
+            screen=selected;
+            full = screen == null || (!Motion.Held && Shell.IsFullscreen(screen));
             if (full) { Undo(); Motion.Release(); }
             if (!walking || full)
             {
@@ -106,14 +126,17 @@ namespace MacShell
             double now = Now, dt = Math.Min(.1, now - previous);
             previous = now;
             if (full) return;
-            if (walking) Walk(now, dt);
+            if (walking) {
+                try { Walk(now, dt); }
+                catch(Exception e) { Log.Error("companion motion",e); }
+            }
             if (!playful || Log.Test || Motion.Held) return;
             if (CanUndo)
             {
                 if (!Idle()) Undo(); // Return the window as soon as input resumes.
                 return;
             }
-            if (Paused || now < nextAttempt) return;
+            if (PopupVisible || now < nextAttempt) return;
             nextAttempt = now + 25;
             try
             {
@@ -129,18 +152,84 @@ namespace MacShell
         internal static void Pointer(int x, int y, bool begin)
         {
             if (screen==null || full) return;
-            double a=(x-screen.Work.Left)/screen.Scale, b=(y-screen.Work.Top)/screen.Scale;
-            if(begin) { Undo(); Motion.Pick(a,b); }
-            else Motion.Drag(a,b);
+            if(begin) {
+                Undo();
+                crossing=0;
+                // Use the actually displayed rectangle, even mid-crossing.
+                Motion.X=(Bounds.Left-screen.Work.Left)/screen.Scale;
+                Motion.Y=(Bounds.Top-screen.Work.Top)/screen.Scale;
+                Motion.Pick((x-screen.Work.Left)/screen.Scale,(y-screen.Work.Top)/screen.Scale);
+                return;
+            }
+            if(!Motion.Held)return;
+            // Cursor coordinates are physical desktop pixels. Work is inset by
+            // the dock and top bar, so hit-test against the full display.
+            var target=displays.FirstOrDefault(m=>x>=m.Bounds.Left && x<m.Bounds.Right &&
+                y>=m.Bounds.Top && y<m.Bounds.Bottom);
+            bool changed=target!=null && target.Device!=screen.Device;
+            if(changed) {
+                screen=target;
+                Fit();
+            }
+            Motion.Drag((x-screen.Work.Left)/screen.Scale,(y-screen.Work.Top)/screen.Scale,changed);
+        }
+
+        internal static void ReleasePointer()
+        {
+            if(!Motion.Held || screen==null || overlay==null)return;
+            PreferredDevice=screen.Device;
+            Motion.Release();
+            // A fast drag can cross a monitor and end between two timer ticks.
+            // Persist the clamped drop rectangle, not the last painted frame.
+            var released=ToPixels();
+            Dropped?.Invoke(screen,released);
+            Refresh();
+        }
+
+        static void Fit()
+        {
+            Motion.Bounds(screen.Work.Width/screen.Scale-overlay.Width,
+                screen.Work.Height/screen.Scale-overlay.Height-3);
+        }
+
+        static RECT ToPixels()
+        {
+            int x=screen.Work.Left+(int)Math.Round(Motion.X*screen.Scale);
+            int y=screen.Work.Top+(int)Math.Round(Motion.Y*screen.Scale);
+            int width=(int)Math.Round(overlay.Width*screen.Scale),height=(int)Math.Round(overlay.Height*screen.Scale);
+            if(!Motion.Held) {
+                x=Math.Max(screen.Work.Left,Math.Min(x,screen.Work.Right-width));
+                y=Math.Max(screen.Work.Top,Math.Min(y,screen.Work.Bottom-height));
+            }
+            return new RECT {Left=x,Top=y,Right=x+width,Bottom=y+height};
+        }
+
+        static void StartCrossing()
+        {
+            bool right=Motion.Facing>0;
+            int y=Bounds.Top+Bounds.Height/2;
+            var target=displays.FirstOrDefault(m=>m.Device!=screen.Device &&
+                (right ? m.Bounds.Left==screen.Bounds.Right : m.Bounds.Right==screen.Bounds.Left) &&
+                y>=m.Bounds.Top && y<m.Bounds.Bottom && !Shell.IsFullscreen(m));
+            if(target==null)return;
+            crossingStart=Bounds;
+            screen=target;
+            PreferredDevice=target.Device;
+            Motion.X=right?0:Math.Max(0,screen.Work.Width/screen.Scale-overlay.Width);
+            Fit();
+            var end=ToPixels();
+            crossingDuration=crossing=Math.Max(.25,Math.Abs(end.Left-crossingStart.Left)/(screen.Scale*MikuMotion.WalkSpeed));
+            inspect=0;
         }
 
         static void Walk(double now, double dt)
         {
+            Fit();
+            if(Roam && crossing<=0 && Motion.AtExit(dt))StartCrossing();
             double scale=screen.Scale;
             var area=screen.Work;
             double width=overlay.Width, height=overlay.Height;
-            Motion.Bounds(area.Width/scale-width,area.Height/scale-height-3);
-            if (Motion.Detailed && now>=inspect && !Paused) {
+            if (crossing<=0 && Motion.Detailed && now>=inspect) {
                 inspect=now+.085;
                 IntPtr active=Native.GetForegroundWindow();
                 RECT box=new RECT();
@@ -150,13 +239,22 @@ namespace MacShell
                 Motion.Ledge(valid,(box.Left-area.Left)/scale-width*.82,(box.Right-area.Left)/scale-width*.18,
                     (box.Top-area.Top)/scale-height*.88,(box.Bottom-area.Top)/scale);
             }
-            if(!Paused || Motion.Held) Motion.Step(dt);
-            Pose(now,Motion.Facing,Motion.Moving && !Paused);
-            int x=area.Left+(int)Math.Round(Motion.X*scale), y=area.Top+(int)Math.Round(Motion.Y*scale);
-            int w=(int)Math.Round(width*scale), h=(int)Math.Round(height*scale);
+            if(crossing<=0)Motion.Step(dt);
+            Pose(now,Motion.Facing,Motion.Moving);
+            var rect=ToPixels();
+            int x=rect.Left,y=rect.Top,w=rect.Width,h=rect.Height;
+            if(crossing>0) {
+                crossing=Math.Max(0,crossing-dt);
+                double f=crossing/crossingDuration;
+                x+=(int)Math.Round((crossingStart.Left-x)*f);
+                y+=(int)Math.Round((crossingStart.Top-y)*f);
+            }
+            bool moved=Bounds.Left!=x || Bounds.Top!=y || Bounds.Width!=w || Bounds.Height!=h;
             Bounds=new RECT {Left=x,Top=y,Right=x+w,Bottom=y+h};
+            if (!moved && overlay.IsVisible) return;
             Native.SetWindowPos(new WindowInteropHelper(overlay).EnsureHandle(),IntPtr.Zero,x,y,w,h,
                 Native.SWP_NOACTIVATE | Native.SWP_NOZORDER);
+            OnMove?.Invoke(Bounds);
         }
 
         [StructLayout(LayoutKind.Sequential)]

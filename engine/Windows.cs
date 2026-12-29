@@ -70,6 +70,7 @@ namespace MikuEngine
         [DllImport("user32.dll", EntryPoint = "SendMessageTimeoutW")] static extern IntPtr SendMessageTimeout(IntPtr hwnd, uint message, IntPtr w, IntPtr l, uint flags, uint wait, out IntPtr result);
         [DllImport("user32.dll")] static extern bool ScreenToClient(IntPtr hwnd, ref Point p);
         [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int w, int h, uint flags);
+        [DllImport("user32.dll")] static extern bool SetLayeredWindowAttributes(IntPtr hwnd, uint color, byte alpha, uint flags);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr CreateWindowEx(int ex, string cls, string name, int style, int x, int y, int width, int height, IntPtr parent, IntPtr menu, IntPtr instance, IntPtr param);
         [DllImport("user32.dll")] internal static extern bool DestroyWindow(IntPtr hwnd);
         [DllImport("kernel32.dll")] static extern bool GetSystemPowerStatus(out PowerStatus status);
@@ -166,23 +167,53 @@ namespace MikuEngine
         const int ChildStyle = 0x40000000 | 0x08000000 | 0x04000000 | 0x02000000; // disabled child, clip children and siblings
         const int ExStyle = 0x08000000 | 0x20 | 0x80; // no activation, transparent to input, tool window
 
-        internal static HwndSource Wpf(IntPtr parent, bool layered, Box rect)
+        internal static HwndSource Wpf(IntPtr parent, Box rect)
         {
             if (!IsWindow(parent)) throw new InvalidOperationException("Lost wallpaper parent");
             return new HwndSource(new HwndSourceParameters("MikuEngine", rect.Width, rect.Height)
             {
-                ParentWindow = parent, WindowStyle = ChildStyle, ExtendedWindowStyle = ExStyle,
-                UsesPerPixelTransparency = layered
+                ParentWindow = parent, WindowStyle = ChildStyle, ExtendedWindowStyle = ExStyle
             });
         }
 
-        // WebView2 needs a real child host, never a per-pixel WPF surface.
-        internal static IntPtr Browser(IntPtr parent, bool raised, Box rect)
+        // A raised Win11 desktop has no redirected bitmap on Progman. Give
+        // DWM an opaque redirected layer of our own. WPF and WebView2 draw
+        // as ordinary children, without relying on per-pixel child updates.
+        internal static IntPtr Surface(IntPtr parent, bool raised, Box rect)
         {
-            var host = CreateWindowEx(ExStyle | (raised ? 0x00200000 : 0), "STATIC", "",
+            const int layered = 0x00080000;
+            var host = CreateWindowEx(ExStyle | (raised ? layered : 0), "STATIC", "",
                 ChildStyle, 0, 0, rect.Width, rect.Height, parent, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
-            if (host == IntPtr.Zero) throw new InvalidOperationException("Missing web host");
+            if (host == IntPtr.Zero) throw new InvalidOperationException("Missing wallpaper host");
+            if (raised && !SetLayeredWindowAttributes(host, 0, 255, 2)) {
+                DestroyWindow(host);
+                throw new InvalidOperationException("Missing desktop composition layer");
+            }
             return host;
+        }
+
+        internal static void Fill(IntPtr child, Box rect)
+        {
+            if (!SetWindowPos(child, IntPtr.Zero, 0, 0, rect.Width, rect.Height, 0x10 | 0x40))
+                throw new InvalidOperationException("Wallpaper surface unavailable");
+        }
+
+        internal static bool NeedsPlacement(IntPtr host, IntPtr parent, IntPtr icons, Box rect)
+        {
+            Box actual;
+            if (!IsWindowVisible(host) || !GetWindowRect(host,out actual) || !actual.Equals(rect)) return true;
+            if (icons == IntPtr.Zero) return false;
+            // After a theme or monitor change Explorer may move its background
+            // above an otherwise valid layer. Only repair our own position.
+            IntPtr wall = FindWindowEx(parent,IntPtr.Zero,"WorkerW",null);
+            if (wall == IntPtr.Zero) return false;
+            IntPtr at = icons;
+            for (int i=0; i<128; ++i) {
+                at=FindWindowEx(parent,at,null,null);
+                if (at==host) return false;
+                if (at==wall || at==IntPtr.Zero) return true;
+            }
+            return false;
         }
 
         internal static void Place(IntPtr host, IntPtr parent, IntPtr icons, Box rect)

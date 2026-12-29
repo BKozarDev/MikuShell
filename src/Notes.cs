@@ -34,7 +34,7 @@ namespace MacShell
         static NotesModule current; internal static NotesSystem Source = new NotesSystem(); // tests replace it
         NotesWindow window; NotesToasts toasts; BannerStack banner; DispatcherTimer prewarm; bool stopped, mac; readonly Dispatcher ui = Dispatcher.CurrentDispatcher;
         // All toasts that are up, on the UI thread. Whatever goes wrong here, the toasts of Windows are shown.
-        void Banner(List<Toast> l) { if (stopped) return; try { if (banner == null) banner = new BannerStack(toasts); banner.Show(l); MikuCompanion.Observe(l); if (IsOpen) window.Refresh(); } catch (Exception e) { NotesSystem.Fail("banner window", e); NoBanner(); foreach (var t in l) toasts.Native(t); } }
+        void Banner(List<Toast> l) { if (stopped) return; try { if (banner == null) banner = new BannerStack(toasts); banner.Show(l); MikuCompanion.Observe(l.Where(banner.VisibleForCompanion)); if (IsOpen) window.Refresh(); } catch (Exception e) { NotesSystem.Fail("banner window", e); NoBanner(); foreach (var t in l) toasts.Native(t); } }
         void Near() { if (banner == null) return; try { banner.Place(); } catch (Exception e) { NotesSystem.Fail("banner place", e); NoBanner(); } }
         void NoBanner() { var b = banner; banner = null; if (b != null) try { b.Dispose(); } catch (Exception e) { NotesSystem.Fail("banner stop", e); } }
 
@@ -51,7 +51,7 @@ namespace MacShell
 
         public void Start()
         {
-            current = this; mac = Features.Active("icons"); toasts = new NotesToasts(l => ui.BeginInvoke(new Action(delegate { Banner(l); })), () => ui.BeginInvoke(new Action(delegate { BannerRow.Gone(); if (banner != null) banner.Gone(); })), () => ui.BeginInvoke(new Action(delegate { if (banner != null) banner.Out(); })));
+            current = this; mac = Features.Active("icons"); toasts = new NotesToasts(l => ui.BeginInvoke(new Action(delegate { Banner(l); })), () => ui.BeginInvoke(new Action(delegate { MikuCompanion.BannersGone(); BannerRow.Gone(); if (banner != null) banner.Gone(); })), () => ui.BeginInvoke(new Action(delegate { if (banner != null) banner.Out(); })));
             Shell.DisplaysChanged += OnDisplays; Shell.FullscreenChanged += OnFullscreen; Shell.ForegroundChanged += OnForeground; Shell.WindowsChanged += toasts.Check; Features.Changed += OnFeatures;
             CalendarService.Start();
             // Making the window and the first question to Windows take longer than the panel may need to appear.

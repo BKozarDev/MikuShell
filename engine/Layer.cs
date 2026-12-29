@@ -15,6 +15,7 @@ namespace MikuEngine
     {
         internal Plan Plan { get; private set; }
         internal string Error { get; private set; }
+        internal string AudioWarning { get; private set; }
         readonly IntPtr parent, icons;
         readonly Action changed;
         readonly Dispatcher ui = Dispatcher.CurrentDispatcher;
@@ -22,16 +23,18 @@ namespace MikuEngine
         readonly Stopwatch opening = new Stopwatch();
         DispatcherTimer frames;
         HwndSource source;
-        IntPtr browserHost;
+        IntPtr surface;
         Scene picture;
         MediaPlayer video;
+        MediaPlayer ambience;
+        bool audioChanged;
         MikuWeb web;
         string file;
         int volume;
-        bool ready, playing, closed;
+        bool ready, playing, closed, shown;
         internal bool Lost { get { return Error == null && !closed &&
             ((source != null && (source.IsDisposed || !Win.IsWindow(source.Handle))) ||
-            (browserHost != IntPtr.Zero && !Win.IsWindow(browserHost))); } }
+            (surface != IntPtr.Zero && !Win.IsWindow(surface))); } }
 
         internal Layer(Plan plan, IntPtr parent, IntPtr icons, Action changed)
         {
@@ -54,6 +57,13 @@ namespace MikuEngine
         {
             var old = Plan.Track;
             Plan = next;
+            if (!string.Equals(old.Ambience, next.Track.Ambience, StringComparison.OrdinalIgnoreCase))
+            {
+                CloseAmbience();
+                AudioWarning = null;
+                audioChanged = true;
+            }
+            ApplyFrame();
             if (old.Fps != next.Track.Fps)
             {
                 if (frames != null) frames.Interval = Interval;
@@ -100,13 +110,36 @@ namespace MikuEngine
         void CreateSurface()
         {
             Box rect = Plan.Bounds;
-            source = Win.Wpf(parent, icons != IntPtr.Zero, rect);
+            if (icons != IntPtr.Zero) surface = Win.Surface(parent, true, rect);
+            source = Win.Wpf(surface == IntPtr.Zero ? parent : surface, rect);
             var size = source.CompositionTarget.TransformFromDevice.Transform(new Vector(rect.Width, rect.Height));
             picture = new Scene(Plan.Track.Scene, size.X, size.Y, 0, Plan.Track.Scale);
+            source.CompositionTarget.BackgroundColor=Colors.Black;
+            ApplyFrame();
             source.RootVisual = picture.Root;
         }
 
-        void Show() { Win.Place(source.Handle, parent, icons, Plan.Bounds); }
+        void ApplyFrame()
+        {
+            var f=Plan.Track.Frame;
+            if (web!=null) web.SetTransform(f.Width,f.Height,f.X,f.Y);
+            if (source==null || picture==null || source.IsDisposed) return;
+            var size=source.CompositionTarget.TransformFromDevice.Transform(new Vector(Plan.Bounds.Width,Plan.Bounds.Height));
+            picture.Root.Transform=new MatrixTransform(f.Matrix(size.X,size.Y));
+        }
+
+        IntPtr Output { get { return surface != IntPtr.Zero ? surface : source.Handle; } }
+        void Show()
+        {
+            if (source != null && surface != IntPtr.Zero) Win.Fill(source.Handle, Plan.Bounds);
+            Win.Place(Output, parent, icons, Plan.Bounds);
+            shown = true;
+        }
+
+        internal void CheckPlacement()
+        {
+            if (!closed && shown && Win.NeedsPlacement(Output,parent,icons,Plan.Bounds)) Show();
+        }
         void Frame(object sender, EventArgs e)
         {
             if (playing && !closed && !source.IsDisposed) picture.Draw(clock.Elapsed.TotalSeconds);
@@ -117,7 +150,8 @@ namespace MikuEngine
             string path = file, scale = Plan.Track.Scale;
             var rect = Plan.Bounds;
             bool mirror = false;
-            Task.Run(() => MikuThumbnail.Still(path, rect.Width, rect.Height, out mirror, scale))
+            // Keep the entire image available for panning after a Fill crop.
+            Task.Run(() => MikuThumbnail.Still(path, rect.Width, rect.Height, out mirror, scale=="Fill" ? "Pan" : scale))
                 .ContinueWith(t =>
                 {
                     bool failed = t.Exception != null;
@@ -163,8 +197,11 @@ namespace MikuEngine
                 ready = true;
                 DrawVideo();
                 Show();
-                video.Position = TimeSpan.Zero;
+                // Seek to a decodable frame even if the desktop is currently
+                // covered. ScrubbingEnabled keeps this frame visible on pause.
+                video.Position = playing ? TimeSpan.Zero : TimeSpan.FromMilliseconds(50);
                 SyncVideo();
+                SyncAmbience();
             }
             catch (Exception) { Fallback(); }
         }
@@ -190,11 +227,66 @@ namespace MikuEngine
             catch (Exception) { Fallback(); }
         }
 
+        int SourceVolume { get { return playing && string.IsNullOrEmpty(Plan.Track.Ambience) ? volume : 0; } }
+
         void SyncVideo()
         {
-            video.IsMuted = volume == 0 || !playing;
-            video.Volume = volume / 100.0;
+            video.IsMuted = SourceVolume == 0;
+            video.Volume = SourceVolume / 100.0;
             if (playing) video.Play(); else video.Pause();
+        }
+
+        // Optional sound loops independently of either video backend. Open only
+        // on the audible output and keep the playhead when muted or paused.
+        void SyncAmbience()
+        {
+            string path = Plan.Track.Ambience;
+            if (closed || AudioWarning != null || string.IsNullOrEmpty(path)) return;
+            try
+            {
+                bool audible = playing && volume > 0 && (ready || web != null);
+                if (ambience == null)
+                {
+                    if (!audible) return;
+                    if (!Catalog.Local(path) || !string.Equals(Path.GetExtension(path), ".mp3", StringComparison.OrdinalIgnoreCase))
+                    { RejectAmbience(); return; }
+                    ambience = new MediaPlayer { IsMuted = true, Volume = 0 };
+                    ambience.MediaFailed += AmbienceFailed;
+                    ambience.MediaEnded += AmbienceEnded;
+                    ambience.Open(new Uri(path, UriKind.Absolute));
+                }
+                ambience.Volume = volume / 100.0;
+                ambience.IsMuted = !audible;
+                if (audible) ambience.Play(); else ambience.Pause();
+            }
+            catch (Exception) { RejectAmbience(); }
+        }
+
+        void AmbienceEnded(object sender, EventArgs e)
+        {
+            if (closed || ambience == null || sender != ambience) return;
+            try { ambience.Position = TimeSpan.Zero; SyncAmbience(); }
+            catch (Exception) { RejectAmbience(); }
+        }
+
+        void AmbienceFailed(object sender, ExceptionEventArgs e)
+        {
+            if (!closed && ambience != null && sender == ambience) RejectAmbience();
+        }
+
+        void RejectAmbience()
+        {
+            CloseAmbience();
+            AudioWarning = "Не удалось открыть фоновую дорожку. Видео продолжит играть без звука.";
+        }
+
+        void CloseAmbience()
+        {
+            if (ambience == null) return;
+            ambience.MediaEnded -= AmbienceEnded;
+            ambience.MediaFailed -= AmbienceFailed;
+            try { ambience.Close(); } catch (Exception) { }
+            ambience = null;
         }
 
         void Fallback()
@@ -203,6 +295,7 @@ namespace MikuEngine
             CloseVideo();
             if (Path.GetExtension(file).Equals(".wmv", StringComparison.OrdinalIgnoreCase))
             { Fail("Windows не смогла открыть WMV. Попробуйте MP4 с кодеком H.264."); return; }
+            shown = false;
             if (source != null) { source.Dispose(); source = null; picture = null; }
             OpenWeb();
         }
@@ -212,9 +305,9 @@ namespace MikuEngine
             try
             {
                 Box rect = Plan.Bounds;
-                browserHost = Win.Browser(parent, icons != IntPtr.Zero, rect);
-                Win.Place(browserHost, parent, icons, rect);
-                web = new MikuWeb(browserHost, file, Plan.Track.Fps, message =>
+                if (surface == IntPtr.Zero) surface = Win.Surface(parent, icons != IntPtr.Zero, rect);
+                Show();
+                web = new MikuWeb(surface, file, Plan.Track.Fps, message =>
                 {
                     // Do not release WebView2 from inside its own callback.
                     ui.BeginInvoke(new Action(() =>
@@ -223,9 +316,11 @@ namespace MikuEngine
                     }));
                 });
                 web.Resize(rect.Width, rect.Height);
+                ApplyFrame();
                 web.SetFit(Plan.Track.Scale);
-                web.SetVolume(playing ? volume : 0);
+                web.SetVolume(SourceVolume);
                 web.Pause(!playing);
+                SyncAmbience();
             }
             catch (Exception) { Fail("Не удалось открыть обои в WebView2. Проверьте установку Microsoft Edge WebView2 Runtime."); }
         }
@@ -236,9 +331,10 @@ namespace MikuEngine
             if (video != null && !ready && opening.Elapsed.TotalSeconds > 12) Fallback();
             if (closed) return;
             bool play = !pause && (frames == null || SystemParameters.ClientAreaAnimation);
-            if (play == playing && volume == audio) return;
+            if (play == playing && volume == audio && !audioChanged) return;
             playing = play;
             volume = audio;
+            audioChanged = false;
             try
             {
                 if (frames != null)
@@ -249,9 +345,10 @@ namespace MikuEngine
                 if (video != null && ready) SyncVideo();
                 if (web != null)
                 {
-                    web.SetVolume(play ? volume : 0);
+                    web.SetVolume(SourceVolume);
                     web.Pause(!play);
                 }
+                SyncAmbience();
             }
             catch (Exception) { Fail("Не удалось управлять воспроизведением обоев."); }
         }
@@ -282,21 +379,22 @@ namespace MikuEngine
             closed = true;
             clock.Stop();
             if (frames != null) { frames.Stop(); frames.Tick -= Frame; frames = null; }
+            CloseAmbience();
             CloseVideo();
             if (web != null)
             {
                 try { web.Dispose(); } catch (Exception) { }
                 web = null;
             }
-            if (browserHost != IntPtr.Zero)
-            {
-                if (Win.IsWindow(browserHost)) Win.DestroyWindow(browserHost);
-                browserHost = IntPtr.Zero;
-            }
             if (source != null)
             {
                 try { source.Dispose(); } catch (Exception) { }
                 source = null;
+            }
+            if (surface != IntPtr.Zero)
+            {
+                if (Win.IsWindow(surface)) Win.DestroyWindow(surface);
+                surface = IntPtr.Zero;
             }
             picture = null;
         }

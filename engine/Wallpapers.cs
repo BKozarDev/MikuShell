@@ -29,7 +29,7 @@ namespace MikuEngine
     internal sealed class Playback : IDisposable
     {
         readonly Store store;
-        readonly DispatcherTimer timer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(700) };
+        readonly DispatcherTimer timer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(300) };
         FileStream lease;
         Library state;
         DateTime saved, nextPoll;
