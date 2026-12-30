@@ -20,6 +20,18 @@ namespace MacShell
             float f = (float)Math.Max(0, Math.Min(1, level)); var by = Guid.Empty; Each(program, delegate (IAppSessionVolume v) { v.SetMasterVolume(f, ref by); v.SetMute(muted ? 1 : 0, ref by); });
         }
 
+        // Read only the Windows stream state. Never capture audio or change volume.
+        internal static bool Active(string program)
+        {
+            bool active=false;
+            Each(program,delegate(IAppSessionVolume v) {
+                var session=v as IAppSession;
+                int state;
+                if(session!=null && session.GetState(out state)>=0 && state==1)active=true;
+            });
+            return active;
+        }
+
         // Windows has one device enumerator per process and hands it out again and again. The menu bar holds it on its own thread, where a
         // wrapper of .NET would stay bound; so each time a wrapper of our own is made here, and only that one is let go.
         static T Own<T>(IntPtr p, List<object> held) where T : class

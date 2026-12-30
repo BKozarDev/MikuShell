@@ -56,15 +56,32 @@ namespace MacShell
             if (MikuPlay.Custom || frames==null) return;
             var pack=frames;
             var flip=new ScaleTransform(1,1);
-            var art=new Image { Source=pack.Frames[0], Stretch=Stretch.Uniform, RenderTransform=flip, RenderTransformOrigin=new Point(.5,.5) };
+            var lean=new RotateTransform();
+            var transform=new TransformGroup();
+            transform.Children.Add(flip);
+            transform.Children.Add(lean);
+            var art=new Image { Source=pack.Frames[0], Stretch=Stretch.Uniform, RenderTransform=transform, RenderTransformOrigin=new Point(.5,.94) };
+            var mark=new TextBlock {Text="?",FontSize=18,FontWeight=FontWeights.Bold,
+                Foreground=Theme.Frozen(255,119,255,227),IsHitTestVisible=false,
+                Margin=new Thickness(9,2,9,0),Visibility=Visibility.Hidden,
+                Effect=new System.Windows.Media.Effects.DropShadowEffect {ShadowDepth=1,BlurRadius=3}};
+            var panel=new Grid();
+            panel.Children.Add(art); panel.Children.Add(mark);
+            const string normalTip="Перетащите на любой монитор. Щелчок посадит на стул. Правая кнопка откроет настройки.";
             RenderOptions.SetBitmapScalingMode(art,BitmapScalingMode.HighQuality);
             MikuPlay.Motion.Detailed=pack.Poses.ContainsKey(12) && pack.Poses.ContainsKey(13) && pack.Poses.ContainsKey(14);
             MikuPlay.Motion.FullPack=pack.Poses.Count==55;
             int total=pack.Durations.Sum();
             MikuPlay.Setup=w=>{
-                w.Content=art; w.Width=w.Height=Side; w.IsHitTestVisible=true;
-                w.ToolTip="Перетащите на любой монитор. Щелчок посадит на стул. Правая кнопка откроет настройки.";
+                w.Content=panel; w.Width=w.Height=Side; w.IsHitTestVisible=true;
+                w.ToolTip=normalTip;
                 w.Cursor=Cursors.Hand;
+                w.MouseEnter+=delegate { MikuPlay.Motion.Greet(); };
+                w.MouseDown+=(o,e)=>{
+                    if(e.ChangedButton==MouseButton.Middle && MikuPlay.Motion.Interested) {
+                        MikuPlay.Motion.LeaveVideo(); e.Handled=true;
+                    }
+                };
                 POINT press=default(POINT);
                 bool dragged=false;
                 w.MouseLeftButtonDown+=(o,e)=>{
@@ -94,6 +111,11 @@ namespace MacShell
             };
             MikuPlay.Pose=(time,direction,moving)=>{
                 flip.ScaleX=pack.FacesLeft ? -direction : direction;
+                var motion=MikuPlay.Motion;
+                lean.Angle=motion.Lean;
+                mark.Visibility=motion.Waiting ? Visibility.Visible : Visibility.Hidden;
+                if(motion.Waiting) mark.HorizontalAlignment=direction>0 ? HorizontalAlignment.Right : HorizontalAlignment.Left;
+                panel.ToolTip=motion.Interested ? "Смотрю YouTube. Нажми колёсико, и я пойду дальше." : null;
                 int index=0, phase=(int)(time*1000%total);
                 if(moving) while(index+1<pack.Frames.Length && phase>=pack.Durations[index])phase-=pack.Durations[index++];
                 BitmapSource pose;

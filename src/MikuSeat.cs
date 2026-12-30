@@ -23,6 +23,7 @@ namespace MacShell
                 MikuPlay.PreferredDevice=HomeDisplay();
                 MikuPlay.Dropped=RememberDisplay;
                 MikuPlay.Roam=roam;
+                MikuPlay.WatchYouTube=Enabled("youtube") && frames.Sitting!=null;
             } else if(MikuPlay.Custom && Enabled("chair")) {
                 RememberDisplay(MikuPlay.CurrentScreen,MikuPlay.Bounds);
             }
@@ -71,13 +72,15 @@ namespace MacShell
             var preview=new DispatcherTimer(DispatcherPriority.Background);
             var clips=new System.Collections.Generic.List<MikuMotion.ActionClip>(MikuMotion.Moves);
             clips.AddRange(MikuMotion.Breaks);
+            clips.Add(MikuMotion.VideoPreview);
             int currentClip=0, step=0;
             TextBlock caption=null;
-            Button begin=null, end=null;
+            Button begin=null, videoDemo=null, end=null;
             Action finish=delegate {
                 preview.Stop();
                 if(caption!=null)caption.Visibility=Visibility.Collapsed;
                 if(begin!=null)begin.Visibility=Visibility.Visible;
+                if(videoDemo!=null)videoDemo.Visibility=Visibility.Visible;
                 if(end!=null)end.Visibility=Visibility.Collapsed;
                 portrait.Source=frames==null ? Picture() :
                     (Enabled("chair") && frames.Sitting!=null ? frames.Sitting : frames.Frames[0]);
@@ -94,7 +97,7 @@ namespace MacShell
             };
             preview.Tick+=delegate {advance();};
             string snapshot="";
-            Func<string> current=()=>Enabled("walk")+"|"+Enabled("prank")+"|"+Enabled("chair")+"|"+File.GetLastWriteTimeUtc(CurrentSprite).Ticks;
+            Func<string> current=()=>Enabled("walk")+"|"+Enabled("prank")+"|"+Enabled("chair")+"|"+Enabled("youtube")+"|"+File.GetLastWriteTimeUtc(CurrentSprite).Ticks;
             Action paint=null;
             paint=delegate {
                 finish();
@@ -137,19 +140,23 @@ namespace MacShell
                 holder.Children.Add(actions);
                 if(loaded && frames.Poses.Count==55) {
                     var show=new StackPanel { Orientation=Orientation.Horizontal, Margin=new Thickness(0,0,0,3) };
-                    begin=SettingsWindow.CompanionButton("Все анимации",delegate {
-                        currentClip=step=0;
-                        begin.Visibility=Visibility.Collapsed;
+                    Action<int> playFrom=index=>{
+                        currentClip=index;step=0;
+                        begin.Visibility=videoDemo.Visibility=Visibility.Collapsed;
                         end.Visibility=caption.Visibility=Visibility.Visible;
                         advance(); preview.Start();
-                    });
+                    };
+                    begin=SettingsWindow.CompanionButton("Все анимации",()=>playFrom(0));
                     begin.ToolTip="Показать все 55 поз на портрете, не меняя режим Мику.";
+                    videoDemo=SettingsWindow.CompanionButton("Реакция на видео",()=>playFrom(clips.Count-1));
+                    videoDemo.Margin=new Thickness(7,0,0,0);
+                    videoDemo.ToolTip="Показать реакцию на портрете без подключения к браузеру.";
                     end=SettingsWindow.CompanionButton("Остановить показ",finish);
                     caption=Text("",12,Theme.AccentText,true);
                     caption.VerticalAlignment=VerticalAlignment.Center;
                     caption.Margin=new Thickness(10,0,0,0);
                     end.Visibility=caption.Visibility=Visibility.Collapsed;
-                    show.Children.Add(begin);show.Children.Add(end);show.Children.Add(caption);
+                    show.Children.Add(begin);show.Children.Add(videoDemo);show.Children.Add(end);show.Children.Add(caption);
                     holder.Children.Add(show);
                 }
                 string hint=!loaded?"Загрузите ZIP Shimeji, GIF или лист PNG. Сейчас Мику сидит и показывает ответы." :
@@ -162,6 +169,8 @@ namespace MacShell
                         ()=>Enabled("roam"),on=>{
                             Set("roam",on);Reload(status);
                         },status,"Не удалось изменить режим перехода."));
+                    if(frames.Sitting!=null) holder.Children.Add(Toggle("Смотреть YouTube","Мику присядет у окна с роликом. Наведите мышь для приветствия, нажмите колёсико для прогулки. Заголовок окна и статус воспроизведения проверяются локально. Для Яндекс Браузера учитывается и активность звукового потока.",
+                        ()=>Enabled("youtube"),on=>{Set("youtube",on);Reload(status);},status,"Не удалось изменить реакцию на видео."));
                     holder.Children.Add(Toggle("Шалости","Изредка сворачивать на 3 секунды одно фоновое окно редактора, пока вы не печатаете. Нажатие на реплику вернёт окно сразу.",
                         ()=>Enabled("prank"),on=>{Set("prank",on);Reload(status);},status,"Не удалось изменить режим шалостей."));
                 }

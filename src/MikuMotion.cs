@@ -3,9 +3,9 @@ using System;
 namespace MacShell
 {
     // The simulation knows only a rectangle and numeric pose IDs from a user's sprite pack.
-    sealed class MikuMotion
+    sealed partial class MikuMotion
     {
-        internal enum Mode { Walk, Rest, Held, Falling, Land, Wall, Ceiling, Ledge }
+        internal enum Mode { Walk, Rest, Held, Falling, Land, Wall, Ceiling, Ledge, Approach, Watch }
         internal Mode State { get; private set; }
         internal double X, Y;
         internal int Facing = 1;
@@ -46,12 +46,12 @@ namespace MacShell
         };
         internal bool Held { get { return State == Mode.Held; } }
         internal int Pose { get; private set; }
-        internal bool Moving { get { return State == Mode.Walk; } }
+        internal bool Moving { get { return State == Mode.Walk || State == Mode.Approach; } }
         internal const double WalkSpeed=62;
         internal bool AtExit(double dt)
         {
             double distance=Facing>0?right-X:X;
-            return Moving && dt>0 && distance<=WalkSpeed*Math.Min(.08,dt);
+            return State==Mode.Walk && dt>0 && distance<=WalkSpeed*Math.Min(.08,dt);
         }
         bool started, window;
         double time, vx, vy, right, bottom, carryX, carryY, edge, top, floor, cool;
@@ -66,10 +66,11 @@ namespace MacShell
             if (!started) { X=right*.64; started=true; }
             if(Held)return;
             X=Clip(X,right); Y=Clip(Y,bottom);
-            if (State==Mode.Walk || State==Mode.Rest || State==Mode.Land) Y=bottom;
+            if (State==Mode.Walk || State==Mode.Rest || State==Mode.Land || Interested) Y=bottom;
         }
         internal void Pick(double x, double y)
         {
+            LeaveVideo();
             carryX=x-X; carryY=y-Y;
             window=false; vx=vy=0; Enter(Mode.Held); Pose=7;
         }
@@ -114,9 +115,13 @@ namespace MacShell
         internal void Step(double seconds)
         {
             double dt=Math.Max(0,Math.Min(.08,seconds));
-            time+=dt; cool-=dt;
+            time+=dt; cool-=dt; videoCooldown-=dt;
             switch(State)
             {
+                case Mode.Approach:
+                case Mode.Watch:
+                    WatchStep(dt);
+                    break;
                 case Mode.Walk:
                     Pose=0; X+=Facing*WalkSpeed*dt;
                     if(X<=0 || X>=right) {

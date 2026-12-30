@@ -33,6 +33,8 @@ namespace MacShell
         internal static MonitorInfo CurrentScreen { get { return screen; } }
         internal static string PreferredDevice;
         internal static bool Roam;
+        internal static bool WatchYouTube;
+        static MikuVideo video;
         internal static Action<MonitorInfo,RECT> Dropped;
         static double crossing, crossingDuration;
         static RECT crossingStart;
@@ -46,6 +48,8 @@ namespace MacShell
             if (!walk || Setup==null || Pose==null) { Stop(); return; }
             notify = announce;
             walking = walk;
+            if (!WatchYouTube) { video=null; Motion.LeaveVideo(); }
+            else if (video==null) video=new MikuVideo();
             if (!prank) Undo();
             if (prank && !playful) nextAttempt = Now + Random.Next(300, 481);
             playful = prank;
@@ -65,6 +69,7 @@ namespace MacShell
         {
             Undo();
             walking = playful = false;
+            WatchYouTube=false; video=null;
             notify = null;
             if (pulse != null)
             {
@@ -96,7 +101,7 @@ namespace MacShell
             }
             screen=selected;
             full = screen == null || (!Motion.Held && Shell.IsFullscreen(screen));
-            if (full) { Undo(); Motion.Release(); }
+            if (full) { Undo(); Motion.LeaveVideo(); Motion.Release(); }
             if (!walking || full)
             {
                 if (overlay != null && overlay.IsVisible) overlay.Hide();
@@ -136,7 +141,7 @@ namespace MacShell
                 if (!Idle()) Undo(); // Return the window as soon as input resumes.
                 return;
             }
-            if (PopupVisible || now < nextAttempt) return;
+            if (PopupVisible || Motion.Interested || now < nextAttempt) return;
             nextAttempt = now + 25;
             try
             {
@@ -225,11 +230,15 @@ namespace MacShell
         static void Walk(double now, double dt)
         {
             Fit();
+            if (video!=null && dt>0 && crossing<=0 && (Motion.Moving || Motion.Interested)) {
+                if (!WatchYouTube || PopupVisible || CanUndo) Motion.LeaveVideo();
+                else Motion.Notice(video.Read(screen,now),screen.Work,screen.Scale,overlay.Width);
+            }
             if(Roam && crossing<=0 && Motion.AtExit(dt))StartCrossing();
             double scale=screen.Scale;
             var area=screen.Work;
             double width=overlay.Width, height=overlay.Height;
-            if (crossing<=0 && Motion.Detailed && now>=inspect) {
+            if (crossing<=0 && !Motion.Interested && Motion.Detailed && now>=inspect) {
                 inspect=now+.085;
                 IntPtr active=Native.GetForegroundWindow();
                 RECT box=new RECT();

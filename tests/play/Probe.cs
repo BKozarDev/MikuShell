@@ -1,4 +1,4 @@
-// Compile only MikuPlay.cs against this fake desktop. No shell bootstrap,
+// Compile the real walking and watching logic against this fake desktop. No shell bootstrap,
 // operating-system window handles, input sampling or on-disk preferences.
 using System;
 using System.Collections.Generic;
@@ -17,6 +17,18 @@ namespace MacShell
         public int Height => Bottom - Top;
     }
     struct POINT { public int X, Y; }
+    sealed class MikuVideo
+    {
+        internal static VideoTarget Sample;
+        internal static int Calls;
+        internal static MonitorInfo LastMonitor;
+        internal VideoTarget Read(MonitorInfo monitor, double now)
+        {
+            ++Calls;
+            LastMonitor=monitor;
+            return Sample;
+        }
+    }
     class MonitorInfo
     {
         public bool Primary;
@@ -106,6 +118,7 @@ namespace MacShell
     static class Native
     {
         public static uint Pid = 111;
+        public static RECT ForegroundRect;
         public static bool Minimized, Refuse, ClickThrough, Hidden, Crossing;
         public static readonly List<int> Commands = new List<int>();
         public const uint SWP_NOACTIVATE = 16, SWP_NOZORDER = 4;
@@ -132,7 +145,7 @@ namespace MacShell
         public static IntPtr GetWindow(IntPtr h, int i) => IntPtr.Zero;
         public static IntPtr GetLastActivePopup(IntPtr h) => h;
         public static IntPtr GetForegroundWindow() => new IntPtr(23);
-        public static bool GetWindowRect(IntPtr h, out RECT r) { r = new RECT(); return true; }
+        public static bool GetWindowRect(IntPtr h, out RECT r) { r = h==GetForegroundWindow() ? ForegroundRect : new RECT(); return true; }
         public static IntPtr GetAncestor(IntPtr h, int i) => h;
         public static IntPtr MonitorFromWindow(IntPtr h, int i) => h;
         public static IntPtr GetWindowLongPtr(IntPtr h, int i) => h;
@@ -301,6 +314,226 @@ namespace MacShell
                 box.Right<=monitor.Work.Right && box.Bottom<=monitor.Work.Bottom;
         }
 
+        // The same time base, display transforms and window-ledge checks as a
+        // real walk. Only the video source and native desktop are simulated.
+        sealed class VideoWalk : IDisposable
+        {
+            static readonly MethodInfo Walk=typeof(MikuPlay).GetMethod("Walk",Hidden);
+            static double now=100;
+            readonly MonitorInfo home;
+            internal VideoWalk(MonitorInfo screen, params MonitorInfo[] others)
+            {
+                home=screen;
+                var screens=new List<MonitorInfo>(others){screen};
+                Shell.Displays(screens.ToArray());
+                MikuVideo.Calls=0;
+                MikuVideo.LastMonitor=null;
+                Bind();
+                MikuPlay.PreferredDevice=screen.Device;
+                MikuPlay.Motion.Detailed=MikuPlay.Motion.FullPack=true;
+                MikuPlay.Apply(true,false,null);
+                MikuPlay.Motion.X=300;
+                MikuPlay.Motion.Facing=1;
+            }
+            internal void Video(MonitorInfo monitor, bool playing=true, int left=500, int right=1200)
+            {
+                var work=monitor.Work;
+                MikuVideo.Sample=new VideoTarget {
+                    Window=Native.GetForegroundWindow(), Playing=playing, Clip=42,
+                    Box=new RECT {
+                        Left=work.Left+(int)Math.Round(left*monitor.Scale),
+                        Right=work.Left+(int)Math.Round(right*monitor.Scale),
+                        Top=work.Top+(int)Math.Round(180*monitor.Scale), Bottom=work.Bottom
+                    }
+                };
+            }
+            internal void Step(int count=1)
+            {
+                for (int i=0;i<count;++i) Walk.Invoke(null,new object[]{now+=.04,.04});
+            }
+            internal void Enable(bool enabled=true)
+            {
+                MikuPlay.WatchYouTube=enabled;
+                MikuPlay.Apply(true,false,null);
+            }
+            internal void Sit(int direction=1)
+            {
+                Video(home);
+                // An ordinary foreground window this close would trigger a climb.
+                Native.ForegroundRect=MikuVideo.Sample.Box;
+                Enable();
+                var motion=MikuPlay.Motion;
+                bool approached=false;
+                for(int i=0;i<150 && motion.State!=MikuMotion.Mode.Watch;i++) {
+                    Step();
+                    approached|=motion.State==MikuMotion.Mode.Approach;
+                }
+                Check(approached && motion.Interested && motion.State==MikuMotion.Mode.Watch,
+                    "video: approach and sit before climbing the window");
+                Step(30);
+                Check(motion.State==MikuMotion.Mode.Watch && motion.Pose==54 && motion.Facing==direction,
+                    "video: sit facing the picture");
+                Check(OnScreen(home) && MikuVideo.LastMonitor==home,"video: matching screen and physical bounds");
+                int gap=direction>0 ? MikuVideo.Sample.Box.Left-MikuPlay.Bounds.Right :
+                    MikuPlay.Bounds.Left-MikuVideo.Sample.Box.Right;
+                Check(Math.Abs(gap-5*home.Scale)<=1,"video: five DIP gap to the near edge");
+            }
+            public void Dispose()
+            {
+                MikuPlay.Stop();
+                Native.Crossing=false;
+                Native.ForegroundRect=default(RECT);
+                MikuVideo.Sample=default(VideoTarget);
+                MikuVideo.LastMonitor=null;
+                Shell.Displays(new MonitorInfo());
+            }
+        }
+
+        static void TestWatchSwitch()
+        {
+            var screen=new MonitorInfo(inset:16);
+            using(var run=new VideoWalk(screen)) {
+                run.Video(screen);
+                run.Enable(false);
+                run.Step(90);
+                Check(MikuVideo.Calls==0 && !MikuPlay.Motion.Interested,"video: no reads while disabled");
+                MikuPlay.Motion.X=300;
+                run.Video(screen,false);
+                run.Enable();
+                run.Step(70);
+                Check(MikuVideo.Calls>0 && !MikuPlay.Motion.Interested,"video: skip an already paused player");
+            }
+            Check(!MikuPlay.WatchYouTube,"video: stop clears permission");
+            using(var run=new VideoWalk(screen)) {
+                run.Sit();
+                run.Enable(false);
+                int reads=MikuVideo.Calls;
+                run.Step(30);
+                Check(!MikuPlay.Motion.Interested && MikuVideo.Calls==reads,"video: switching off ends a visit");
+            }
+        }
+
+        static void TestWatchPause()
+        {
+            var center=new MonitorInfo(inset:16);
+            var left=new MonitorInfo(2,-2560,-125,2560,1440,1.25,25);
+            using(var run=new VideoWalk(left,center)) {
+                run.Sit();
+                int x=MikuPlay.Bounds.Left;
+                Check(x<0,"video: left edge on a negative 125% desktop");
+                run.Video(left,false);
+                run.Step(60); // 2.4 s
+                Check(MikuPlay.Motion.Waiting && MikuPlay.Bounds.Left==x,"video: wait through a short pause");
+                run.Video(left);
+                run.Step(150);
+                Check(MikuPlay.Motion.State==MikuMotion.Mode.Watch && !MikuPlay.Motion.Waiting && MikuPlay.Bounds.Left==x,
+                    "video: resuming cancels the departure timer");
+                run.Video(left,false);
+                run.Step(200); // 8 s
+                Check(!MikuPlay.Motion.Interested && MikuPlay.Bounds.Left!=x,"video: leave after a long pause");
+            }
+            using(var run=new VideoWalk(center,left)) {
+                MikuPlay.Motion.X=1300;
+                MikuPlay.Motion.Facing=-1;
+                run.Sit(-1);
+                MikuVideo.Sample=default(VideoTarget);
+                Native.ForegroundRect=default(RECT);
+                run.Step(200);
+                Check(!MikuPlay.Motion.Interested && OnScreen(center),"video: missing window releases the visitor");
+            }
+            using(var run=new VideoWalk(left,center)) {
+                run.Video(center);
+                run.Enable();
+                run.Step(100);
+                Check(MikuVideo.LastMonitor==left && !MikuPlay.Motion.Interested && OnScreen(left),
+                    "video: ignore a player on another screen");
+            }
+        }
+
+        static void TestWatchInterruptions()
+        {
+            var center=new MonitorInfo(inset:16);
+            using(var run=new VideoWalk(center)) {
+                run.Sit();
+                MikuPlay.PopupVisible=true;
+                run.Step(30);
+                Check(MikuPlay.Motion.Moving && !MikuPlay.Motion.Interested,"video: messages take priority");
+            }
+            using(var run=new VideoWalk(center)) {
+                run.Sit();
+                var pos=MikuPlay.Bounds;
+                MikuPlay.Pointer(pos.Left+30,pos.Top+30,true);
+                MikuPlay.Pointer(pos.Left+30,pos.Top-90,false);
+                run.Step(45);
+                Check(MikuPlay.Motion.Held && !MikuPlay.Motion.Interested && MikuPlay.Bounds.Top==pos.Top-120,
+                    "video: pointer always wins");
+                MikuPlay.ReleasePointer();
+                run.Step();
+                Check(MikuPlay.Motion.State==MikuMotion.Mode.Falling,"video: drop still obeys gravity");
+                run.Step(45);
+                Check(!MikuPlay.Motion.Interested,"video: no immediate return after dragging away");
+            }
+            var right=new MonitorInfo(2,1920,0,1920,1080,1,32);
+            using(var run=new VideoWalk(center,right)) {
+                Native.Crossing=MikuPlay.Roam=true;
+                MikuPlay.Motion.X=center.Work.Width-Window.Current.Width-4;
+                run.Step();
+                run.Video(right,true,0,780);
+                run.Enable();
+                run.Step();
+                bool uninterrupted=MikuPlay.CurrentScreen==right && MikuPlay.Bounds.Left<right.Work.Left;
+                // Includes the sprite width and both monitors' insets.
+                for(int i=0;i<85 && MikuPlay.Bounds.Left<right.Work.Left;i++) {
+                    uninterrupted&=!MikuPlay.Motion.Interested;
+                    run.Step();
+                }
+                Check(uninterrupted && OnScreen(right),"video: do not intercept a monitor crossing");
+            }
+        }
+
+        static void TestWatchReactions()
+        {
+            var main=new MonitorInfo(width:2560,height:1440);
+            using(var run=new VideoWalk(main)) {
+                run.Video(main,true,-8,2568);
+                MikuPlay.Motion.X=2300;
+                run.Enable();
+                run.Step(110);
+                Check(MikuPlay.Motion.State==MikuMotion.Mode.Watch && MikuPlay.Motion.Facing==-1 &&
+                    MikuPlay.Bounds.Right==main.Work.Right-6,"video: maximized Yandex, turn inward at the right corner");
+                MikuPlay.Motion.LeaveVideo();
+                run.Step();
+                Check(!MikuPlay.Motion.Interested && MikuPlay.Motion.Moving,"video: dismiss and keep walking");
+            }
+            using(var run=new VideoWalk(main)) {
+                run.Video(main,true,-8,2568);
+                MikuPlay.Motion.X=120;
+                MikuPlay.Motion.Facing=-1;
+                MikuPlay.Motion.FullPack=false;
+                run.Enable();
+                run.Step(90);
+                Check(MikuPlay.Motion.State==MikuMotion.Mode.Watch && MikuPlay.Motion.Facing==1 &&
+                    MikuPlay.Motion.Pose==11 && MikuPlay.Bounds.Left==6,"video: short pack, left corner");
+                Shell.ChangeScreen(true);
+                Check(!MikuPlay.Motion.Interested && !Window.Current.IsVisible,"video: fullscreen ends visit");
+                Shell.ChangeScreen(false);
+            }
+            using(var run=new VideoWalk(new MonitorInfo())) {
+                run.Sit();
+                var motion=MikuPlay.Motion;
+                motion.Greet();
+                run.Step(7);
+                Check(motion.Interested && motion.Pose==28,"video: friendly reaction");
+                run.Step(35);
+                Check(motion.Pose==54,"video: settle again");
+                ++MikuVideo.Sample.Clip;
+                run.Step(7);
+                Check(motion.Interested && motion.Pose==55,"video: new clip reaction");
+                run.Step(65*25);
+                Check(!motion.Interested && motion.Moving,"video: bounded visit even during continuous playback");
+            }
+        }
+
         static void TestWideDesktop()
         {
             // Enumeration order differs from both geometric and primary order.
@@ -463,7 +696,9 @@ namespace MacShell
             MikuPlay.Apply(true, false, null);
             Check(Window.Current==null && !Begin(), "no second character when frames missing");
             TestMotion(); TestPackMotion(false); TestPackMotion(true); TestPopupMotion();
-            TestWideDesktop(); TestMonitors(); Bind();
+            TestWideDesktop(); TestMonitors();
+            TestWatchSwitch(); TestWatchPause(); TestWatchInterruptions(); TestWatchReactions();
+            Bind();
             MikuPlay.Apply(true,false,null);
             Check(!Begin(), "no pranks");
             Check(!Native.ClickThrough && Window.Current.IsHitTestVisible && !Window.Current.Focusable &&
