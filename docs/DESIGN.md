@@ -55,6 +55,7 @@
 | Corners.cs | Corners | круглые углы развёрнутых окон: живые кусочки рабочего стола поверх углов |
 | Gaps.cs | GapsModule | отступы у развёрнутых окон: рабочая область чуть меньше экрана |
 | Genie.cs | Genie | эффект джинна при сворачивании и возврате из Dock |
+| GenieStill.cs | GenieStill | снимок окна, который закрывает его место, пока программа рисует окно заново |
 | Features.cs | Config, Features, Startup, MacCursors | настройки, включение функций, автозапуск, курсоры |
 | SettingsFeedback.cs | FeedbackDraft | Локальная форма и предпросмотр. Переход в GitHub Issues с заполненными полями, без ключа доступа. Для длинного текста доступно явное копирование. |
 | Settings.cs, SettingsUpdates.cs | SettingsWindow, OffWindow | обычные настройки `--settings` и вкладка «Обновления» `--updates` |

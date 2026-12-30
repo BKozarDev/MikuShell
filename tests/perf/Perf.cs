@@ -67,6 +67,7 @@ namespace MacShell
                 if (args.Contains("widget-options")) { WidgetOptions(); Console.WriteLine("PASS"); return 0; }
                 if (args.Contains("players")) { YandexChecks(); Console.WriteLine("PASS"); return 0; }
                 if (args.Contains("shelves")) { ShelfChecks(); Console.WriteLine("PASS"); return 0; }
+                if (args.Contains("genie")) { GenieChecks(); Console.WriteLine("PASS"); return 0; }
                 if (args.Contains("shelves-live")) { ShelfLive(); Console.WriteLine("PASS"); return 0; }
                 UpdateChecks();
                 if (args.Contains("bar-above")) { BarChecks(); Console.WriteLine("PASS"); return 0; }
