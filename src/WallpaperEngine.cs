@@ -44,11 +44,11 @@ namespace MacShell
             var local = Directory.GetParent(root)?.Parent;
             if (local != null && local.Name.Equals("steamapps", StringComparison.OrdinalIgnoreCase) && !libraries.Contains(local.FullName, StringComparer.OrdinalIgnoreCase))
                 libraries.Add(local.FullName);
-            uint account = SteamFiles.Account(steam);
             foreach (var folder in libraries)
-                Projects(catalog, Path.Combine(folder, @"workshop\content\431960"), "Workshop", SteamFiles.Others(steam, folder, "431960", account));
+                Projects(catalog, Path.Combine(folder, @"workshop\content\431960"), "Workshop", SteamFiles.Owners(steam, folder, "431960"));
             Projects(catalog, Path.Combine(root, @"projects\myprojects"), "Мои обои");
             Projects(catalog, Path.Combine(root, @"projects\defaultprojects"), "Встроенные");
+            catalog.People(SteamFiles.Account(steam).ToString(), id => SteamFiles.Person(steam, id));
             if (!catalog.Engine.Running) catalog.Message = "Wallpaper Engine закрыт. Запустите его, чтобы менять обои.";
         }
         static bool IsImage(string file)
@@ -59,15 +59,15 @@ namespace MacShell
                 default: return false;
             }
         }
-        public static void Projects(ShelfCatalog catalog, string root, string source, HashSet<string> skip = null)
+        public static void Projects(ShelfCatalog catalog, string root, string source, Dictionary<string, string> owners = null)
         {
             if (!catalog.Observe(root, true)) return;
             foreach (var dir in ShelfFiles.Dirs(root))
             {
                 if (catalog.Stop()) return;
-                if (skip != null && skip.Contains(Path.GetFileName(dir))) continue;
                 try
                 {
+                    string owner = null; owners?.TryGetValue(Path.GetFileName(dir), out owner);
                     string path = Path.Combine(dir, "project.json");
                     var data = ShelfFiles.Json(path, 8388608);
                     if (data == null) continue;
@@ -91,7 +91,7 @@ namespace MacShell
                     var id = "wall:" + source + ":" + Path.GetFileName(dir);
                     catalog.Items.Add(new ShelfEntry { Title = ShelfFiles.Title(ShelfFiles.Get(data, "title"), Path.GetFileName(dir)),
                         Id = id, Source = source, Genre = kind, Tags = string.Join(" ", tags.OfType<string>().Take(30)),
-                        Target = path, Art = art, Directory = dir, Type = type, Wide = true });
+                        Target = path, Art = art, Directory = dir, Type = type, Wide = true, Owner = owner });
                 }
                 catch { } // a Workshop download can be replaced during enumeration
             }

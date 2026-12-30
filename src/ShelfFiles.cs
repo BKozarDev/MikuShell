@@ -81,6 +81,7 @@ namespace MacShell
     {
         public string Id, Title, Source, Genre, Art, Icon, Target, Directory;
         public string Type, Tags; // wallpaper project type and searchable tags
+        public string Owner; // the Steam accounts it was downloaded for: " 1 2 "; null: not from Steam or not known yet
         public bool Wide;
         public string Label(ShelfPrefs p) { return p.Get(Id).Title ?? Title; }
         public string Category(ShelfPrefs p) { return p.Get(Id).Genre ?? Genre ?? "Без жанра"; }
@@ -95,6 +96,25 @@ namespace MacShell
         public readonly Func<bool> Stop;
         public string Message;
         public WallpaperEngine Engine;
+        // The Steam accounts whose wallpapers are on this PC, with their names, the current one first. Empty if there is only one.
+        public readonly List<KeyValuePair<string, string>> Accounts = new List<KeyValuePair<string, string>>();
+        public string Current = "0";
+        public void People(string current, Func<string, string> name)
+        {
+            Current = current; Accounts.Clear();
+            var ids = Items.Where(x => x.Owner != null).SelectMany(x => x.Owner.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries)).Distinct().ToList();
+            if (ids.All(x => x == current)) return;
+            if (ids.Count == 1 && current == "0") return;
+            if (current != "0" && !ids.Contains(current)) ids.Add(current);
+            Accounts.AddRange(ids.Select(x => new KeyValuePair<string, string>(x, name(x))).OrderByDescending(x => x.Key == current)
+                .ThenBy(x => x.Value, StringComparer.CurrentCultureIgnoreCase).ThenBy(x => x.Key));
+        }
+        // The built-in and own wallpapers, and those Steam says nothing about yet, go with the current account.
+        public bool Of(ShelfEntry item, string account)
+        {
+            return string.IsNullOrEmpty(account) || Accounts.All(x => x.Key != account) ||
+                (item.Owner == null ? account == Current : item.Owner.Contains(" " + account + " "));
+        }
         public ShelfCatalog(Func<bool> stop) { Stop = stop; }
         // The registry fallback should not interrupt keyboard focus or rebuild
         // the viewport every minute if nothing was installed or removed.
@@ -102,12 +122,13 @@ namespace MacShell
         {
             if (old == null || Message != old.Message || Items.Count != old.Items.Count || Engine?.Running != old.Engine?.Running) return false;
             if (Engine != null && !Engine.SameScreens(old.Engine.Displays)) return false;
+            if (Current != old.Current || !Accounts.SequenceEqual(old.Accounts)) return false;
             for (int i = 0; i < Items.Count; i++)
             {
                 var a = Items[i]; var b = old.Items[i];
                 if (a.Id != b.Id || a.Title != b.Title || a.Source != b.Source || a.Genre != b.Genre ||
                     a.Art != b.Art || a.Icon != b.Icon || a.Target != b.Target || a.Directory != b.Directory ||
-                    a.Type != b.Type || a.Tags != b.Tags || a.Wide != b.Wide) return false;
+                    a.Type != b.Type || a.Tags != b.Tags || a.Wide != b.Wide || a.Owner != b.Owner) return false;
             }
             return true;
         }
@@ -135,6 +156,7 @@ namespace MacShell
         public Dictionary<string, Edit> Entries { get; set; } = new Dictionary<string, Edit>(StringComparer.OrdinalIgnoreCase);
         public int Order { get; set; }
         public bool StarsOnly { get; set; }
+        public string Account { get; set; } // of Steam, for wallpapers; empty: all
         static readonly Edit plain = new Edit();
         public Edit Get(string id) { Edit e; return Entries.TryGetValue(id, out e) ? e : plain; }
         public Edit Change(string id)

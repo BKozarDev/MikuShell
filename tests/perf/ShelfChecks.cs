@@ -322,14 +322,18 @@ namespace MacShell
             Directory.CreateDirectory(Path.Combine(shared, "userdata", "11", "ugc"));
             File.WriteAllText(Path.Combine(shared, "userdata", "11", "ugc", "431960_subscriptions.vdf"),
                 "\"subscribedfiles\"\n{\n\t\"0\"\n\t{\n\t\t\"publishedfileid\"\t\t\"1000003\"\n\t}\n}\n");
-            Func<uint, string> seen = who =>
-            {
-                var c = new ShelfCatalog(() => false);
-                WallpaperEngine.Projects(c, pool, "Workshop", SteamFiles.Others(shared, shared, "431960", who));
-                return string.Join(",", c.Items.Select(x => x.Title.Substring(6)).OrderBy(x => x));
-            };
-            Check(seen(11) == "1,3,4", "wallpapers of another Steam account are left out: " + seen(11));
-            Check(seen(22) == "2,3,4" && seen(0) == "1,2,3,4", "the other account sees its own, an unknown one sees all");
+            Directory.CreateDirectory(Path.Combine(shared, "userdata", "22", "config"));
+            File.WriteAllText(Path.Combine(shared, "userdata", "22", "config", "localconfig.vdf"), "\"UserLocalConfigStore\"\n{\n\t\"friends\"\n\t{\n\t\t\"PersonaName\"\t\t\"Second\"\n\t}\n}\n");
+            var both = new ShelfCatalog(() => false);
+            WallpaperEngine.Projects(both, pool, "Workshop", SteamFiles.Owners(shared, shared, "431960"));
+            both.People("11", x => SteamFiles.Person(shared, x));
+            Func<string, string> seen = who => string.Join(",", both.Items.Where(x => both.Of(x, who)).Select(x => x.Title.Substring(6)).OrderBy(x => x));
+            Check(seen(null) == "1,2,3,4" && seen("33") == "1,2,3,4", "all wallpapers without a filter, or if the chosen account is gone");
+            Check(seen("11") == "1,3,4" && seen("22") == "2,3", "wallpapers of one Steam account: " + seen("11") + " / " + seen("22"));
+            Check(both.Accounts.Count == 2 && both.Accounts[0].Value == "Аккаунт 11" && both.Accounts[1].Value == "Second", "account names, the current one first");
+            both.People("22", x => x); both.Items.RemoveAll(x => x.Title != "1000002"); both.People("22", x => x);
+            Check(both.Accounts.Count == 0, "no filter for a single account");
+            Check(new JavaScriptSerializer().Deserialize<ShelfPrefs>(new ShelfPrefs { Account = "22" }.Serialize()).Account == "22", "the choice is kept");
             Check(SteamFiles.Recent("\"users\"\n{\n\t\"76561197960265739\"\n\t{\n\t\t\"MostRecent\"\t\t\"0\"\n\t}\n\t\"76561197960265750\"\n\t{\n\t\t\"MostRecent\"\t\t\"1\"\n\t}\n}") == 22, "last Steam account");
             var displays = TestScreens();
             var engine = new WallpaperEngine("", displays, true);
@@ -397,6 +401,11 @@ namespace MacShell
                     Source = walls ? "Workshop" : new[] { "Steam", "Xbox", "GOG", "Epic Games", "Без лаунчера" }[i % 5],
                     Genre = walls ? (i % 2 == 0 ? "Сцена" : "Видео") : kinds[i % 5], Art = art[k], Icon = walls ? null : icons[k], Wide = walls });
             }
+            if (walls)
+            {
+                for (int i = 0; i < catalog.Items.Count; i++) catalog.Items[i].Owner = i % 5 == 0 ? " 22 " : i % 5 == 1 ? null : " 11 ";
+                catalog.People("11", x => x == "11" ? "Первый" : "Второй");
+            }
             foreach (var theme in new[] { "dark", "light" })
             {
                 Theme.Set(theme); int calls = 0, target = -2;
@@ -436,6 +445,18 @@ namespace MacShell
                     Check(browser.Pictures.Count >= 5, "decode visible art");
                     Layout(browser, w, 658); string prefix = (walls ? "wallpapers-" : "games-") + theme;
                     Snapshot(browser, prefix);
+                    if (walls)
+                    {
+                        Func<int> listed = () => ((List<ShelfEntry>)Get(browser, "filtered")).Count;
+                        Check(listed() == 500, "all accounts at first");
+                        Press(browser, "Обои всех аккаунтов Steam"); draw(w, 658); Snapshot(browser, "wallpapers-accounts-" + theme);
+                        Press(browser, "Второй  ·  100"); draw(w, 658);
+                        Check(listed() == 100 && prefs.Account == "22" && !browser.Editing, "one account");
+                        Press(browser, "Обои аккаунта Второй"); draw(w, 658); Press(browser, "Первый (текущий)  ·  400"); draw(w, 658);
+                        Check(listed() == 400, "the current account with the built-in ones"); Snapshot(browser, "wallpapers-account-" + theme);
+                        Press(browser, "Обои аккаунта Первый"); draw(w, 658); Press(browser, "Все аккаунты  ·  500"); draw(w, 658);
+                        Check(listed() == 500 && prefs.Account == null, "back to all");
+                    }
                     if (walls)
                     {
                         Press(browser, places[0] + " — " + WallpaperEngine.Description(catalog.Engine.Displays[1], 1));
