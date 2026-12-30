@@ -44,7 +44,9 @@ namespace MacShell
             var local = Directory.GetParent(root)?.Parent;
             if (local != null && local.Name.Equals("steamapps", StringComparison.OrdinalIgnoreCase) && !libraries.Contains(local.FullName, StringComparer.OrdinalIgnoreCase))
                 libraries.Add(local.FullName);
-            foreach (var folder in libraries) Projects(catalog, Path.Combine(folder, @"workshop\content\431960"), "Workshop");
+            uint account = SteamFiles.Account(steam);
+            foreach (var folder in libraries)
+                Projects(catalog, Path.Combine(folder, @"workshop\content\431960"), "Workshop", SteamFiles.Others(steam, folder, "431960", account));
             Projects(catalog, Path.Combine(root, @"projects\myprojects"), "Мои обои");
             Projects(catalog, Path.Combine(root, @"projects\defaultprojects"), "Встроенные");
             if (!catalog.Engine.Running) catalog.Message = "Wallpaper Engine закрыт. Запустите его, чтобы менять обои.";
@@ -57,12 +59,13 @@ namespace MacShell
                 default: return false;
             }
         }
-        public static void Projects(ShelfCatalog catalog, string root, string source)
+        public static void Projects(ShelfCatalog catalog, string root, string source, HashSet<string> skip = null)
         {
             if (!catalog.Observe(root, true)) return;
             foreach (var dir in ShelfFiles.Dirs(root))
             {
                 if (catalog.Stop()) return;
+                if (skip != null && skip.Contains(Path.GetFileName(dir))) continue;
                 try
                 {
                     string path = Path.Combine(dir, "project.json");
@@ -136,6 +139,13 @@ namespace MacShell
                 if (p == null || !p.WaitForExit(5000) || p.ExitCode != 0) return "Wallpaper Engine не подтвердил получение команды.";
             }
             return null;
+        }
+        // The engine may take the foreground for a moment while it changes the picture. Its own library window is another program.
+        public static bool Owns(IntPtr window)
+        {
+            uint pid; Native.GetWindowThreadProcessId(window, out pid);
+            try { using (var p = Process.GetProcessById((int)pid)) return p.ProcessName.Equals("wallpaper32", StringComparison.OrdinalIgnoreCase) || p.ProcessName.Equals("wallpaper64", StringComparison.OrdinalIgnoreCase); }
+            catch { return false; }
         }
         public void Start() { Native.Open(Executable, null, Path.GetDirectoryName(Executable)); }
     }

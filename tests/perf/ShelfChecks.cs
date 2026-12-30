@@ -307,6 +307,30 @@ namespace MacShell
             WallpaperEngine.Projects(ws, Path.GetDirectoryName(scene), "Workshop");
             var project = ws.Items.Single();
             Check(project.Art != null && project.Title == "City", "scene and packed file with custom name");
+            // Two Steam accounts on one PC share the Workshop folder.
+            string shared = Path.Combine(dir, "steam-shared"), pool = Path.Combine(shared, "workshop", "content", "431960");
+            string[] ids = { "1000001", "1000002", "1000003", "1000004" };
+            foreach (var one in ids)
+            {
+                string at = Path.Combine(pool, one); Directory.CreateDirectory(at);
+                File.WriteAllText(Path.Combine(at, "project.json"), "{\"type\":\"video\",\"title\":\"" + one + "\",\"file\":\"a.mp4\"}");
+                File.WriteAllText(Path.Combine(at, "a.mp4"), "");
+            }
+            Func<string, string, string> entry = (one, by) => "\t\t\"" + one + "\"\n\t\t{\n\t\t\t\"manifest\"\t\t\"5\"\n\t\t\t\"subscribedby\"\t\t\"" + by + "\"\n\t\t}\n";
+            File.WriteAllText(Path.Combine(shared, "workshop", "appworkshop_431960.acf"), "\"AppWorkshop\"\n{\n\t\"WorkshopItemsInstalled\"\n\t{\n\t\t\"1000001\"\n\t\t{\n\t\t\t\"size\"\t\t\"1\"\n\t\t}\n\t}\n\t\"WorkshopItemDetails\"\n\t{\n" +
+                entry(ids[0], "11") + entry(ids[1], "22") + entry(ids[2], "22") + "\t}\n}\n");
+            Directory.CreateDirectory(Path.Combine(shared, "userdata", "11", "ugc"));
+            File.WriteAllText(Path.Combine(shared, "userdata", "11", "ugc", "431960_subscriptions.vdf"),
+                "\"subscribedfiles\"\n{\n\t\"0\"\n\t{\n\t\t\"publishedfileid\"\t\t\"1000003\"\n\t}\n}\n");
+            Func<uint, string> seen = who =>
+            {
+                var c = new ShelfCatalog(() => false);
+                WallpaperEngine.Projects(c, pool, "Workshop", SteamFiles.Others(shared, shared, "431960", who));
+                return string.Join(",", c.Items.Select(x => x.Title.Substring(6)).OrderBy(x => x));
+            };
+            Check(seen(11) == "1,3,4", "wallpapers of another Steam account are left out: " + seen(11));
+            Check(seen(22) == "2,3,4" && seen(0) == "1,2,3,4", "the other account sees its own, an unknown one sees all");
+            Check(SteamFiles.Recent("\"users\"\n{\n\t\"76561197960265739\"\n\t{\n\t\t\"MostRecent\"\t\t\"0\"\n\t}\n\t\"76561197960265750\"\n\t{\n\t\t\"MostRecent\"\t\t\"1\"\n\t}\n}") == 22, "last Steam account");
             var displays = TestScreens();
             var engine = new WallpaperEngine("", displays, true);
             string command = engine.Arguments(project, 1, displays);
@@ -404,6 +428,9 @@ namespace MacShell
                     Check(shown.Count >= 4 && shown.Count < 40, "virtualized shelf count " + shown.Count);
                     var scroll = (ScrollViewer)Get(browser, "scroll");
                     Check(scroll.ScrollableHeight > 0, "scroll collection");
+                    var rail = Children<ScrollBar>(scroll).First(b => b.Orientation == Orientation.Vertical);
+                    var knob = Children<Thumb>(rail).First(); var ink = Children<Border>(knob).First();
+                    Check(rail.ActualWidth == 18 && ink.ActualWidth == 11 && ink.ActualHeight >= 50, "wide scroll thumb " + ink.ActualWidth + "x" + ink.ActualHeight);
                     var clock = Stopwatch.StartNew();
                     while (browser.Pictures.Count < Math.Min(6, shown.Count) && clock.ElapsedMilliseconds < 2000) Pump(30);
                     Check(browser.Pictures.Count >= 5, "decode visible art");

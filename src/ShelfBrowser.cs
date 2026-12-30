@@ -85,7 +85,7 @@ namespace MacShell
             subtitle.TipWhenTrimmed = true; subtitle.TextAlignment = TextAlignment.Right; info.Children.Add(subtitle);
             scroll = new ScrollViewer { Content = canvas, Focusable = false, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
                 HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Padding = new Thickness(0), CanContentScroll = false };
-            scroll.Resources[typeof(ScrollBar)] = SettingsWindow.ScrollStyle();
+            scroll.Resources[typeof(ScrollBar)] = SettingsWindow.ScrollStyle(true);
             scroll.ScrollChanged += delegate { ArrangeCards(); };
             scroll.SizeChanged += delegate { ArrangeCards(); };
             page.Children.Add(new Grid { Children = { scroll, empty } });

@@ -51,6 +51,47 @@ namespace MacShell
             }
         }
 
+        // Several people may sign in to Steam on one PC, and the Workshop folder is shared between their accounts.
+        // Wallpaper Engine shows what the current account is subscribed to. Returns the items Steam keeps for
+        // the others. An item that Steam says nothing about yet is not among them. Never log account numbers.
+        static readonly Regex item = new Regex(@"""(?<id>\d{5,20})""\s*\{(?<body>[^{}]*)\}", RegexOptions.CultureInvariant);
+        public static uint Account(string steam)
+        {
+            try
+            {
+                var now = Registry.GetValue(@"HKEY_CURRENT_USER\Software\Valve\Steam\ActiveProcess", "ActiveUser", null);
+                if (now is int && (int)now != 0) return unchecked((uint)(int)now);
+            }
+            catch { }
+            return Recent(ShelfFiles.Text(Path.Combine(steam ?? "", "config", "loginusers.vdf")));
+        }
+        internal static uint Recent(string text)
+        {
+            ulong id;
+            foreach (Match m in item.Matches(text ?? ""))
+                if (Field(m.Groups["body"].Value, "MostRecent") == "1" && ulong.TryParse(m.Groups["id"].Value, out id)) return unchecked((uint)id);
+            return 0;
+        }
+        public static HashSet<string> Others(string steam, string apps, string app, uint account)
+        {
+            var result = new HashSet<string>();
+            if (account == 0) return result;
+            string me = account.ToString(), text = ShelfFiles.Text(Path.Combine(apps, "workshop", "appworkshop_" + app + ".acf"), 16777216);
+            int from = (text ?? "").IndexOf("\"WorkshopItemDetails\"", StringComparison.OrdinalIgnoreCase);
+            if (from < 0) return result;
+            foreach (Match m in item.Matches(text, from))
+            {
+                string by = Field(m.Groups["body"].Value, "subscribedby");
+                if (by.Length > 0 && by != "0" && by != me) result.Add(m.Groups["id"].Value);
+            }
+            if (result.Count == 0) return result;
+            // Both may be subscribed to the same item. The details name only one of them.
+            string mine = ShelfFiles.Text(Path.Combine(steam ?? "", "userdata", me, "ugc", app + "_subscriptions.vdf"), 16777216);
+            foreach (Match m in field.Matches(mine ?? ""))
+                if (string.Equals(m.Groups["key"].Value, "publishedfileid", StringComparison.OrdinalIgnoreCase)) result.Remove(m.Groups["value"].Value);
+            return result;
+        }
+
         public sealed class Info
         {
             public string Kind, Genre, Exe;

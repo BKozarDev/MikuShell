@@ -20,7 +20,7 @@ using System.Windows.Threading;
 [assembly: AssemblyTitle("Настройки MacShell")] // the name that the Dock and the top bar show for the settings window
 [assembly: AssemblyProduct("MacShell")]
 [assembly: AssemblyCopyright("Copyright (c) 2026 fallenqwe (https://github.com/fallenqwe/MacShell)")]
-[assembly: AssemblyVersion("1.17.1.0")] // also in CHANGELOG.md
+[assembly: AssemblyVersion("1.17.2.0")] // also in CHANGELOG.md
 
 namespace MacShell
 {
@@ -220,23 +220,37 @@ namespace MacShell
             if (changed && IsVisible) (forward ? Motion.Next : Motion.Previous).Play(target.Host);
         }
         // Keep the native ScrollViewer's thumb, page clicks and keyboard behaviour, without a white rail in dark mode.
-        internal static Style ScrollStyle()
+        // A long collection gets a wide thumb that is easy to catch.
+        internal static Style ScrollStyle(bool wide = false)
         {
-            var track = new FrameworkElementFactory(typeof(ScrollTrack), "PART_Track");
+            var track = new FrameworkElementFactory(wide ? typeof(WideTrack) : typeof(ScrollTrack), "PART_Track");
             var template = new ControlTemplate(typeof(ScrollBar)) { VisualTree = track };
-            return new Style(typeof(ScrollBar)) { Setters = { new Setter(WidthProperty, 12.0), new Setter(Control.TemplateProperty, template) } };
+            return new Style(typeof(ScrollBar)) { Setters = { new Setter(WidthProperty, wide ? 18.0 : 12.0), new Setter(Control.TemplateProperty, template) } };
+        }
+        public class WideTrack : ScrollTrack
+        {
+            public WideTrack() : base(11)
+            {
+                // The track takes half of this height as the shortest thumb.
+                Resources[SystemParameters.VerticalScrollBarButtonHeightKey] = 112.0;
+            }
         }
         public class ScrollTrack : Track
         {
-            public ScrollTrack()
+            public ScrollTrack() : this(6) { }
+            protected ScrollTrack(double thick)
             {
                 Orientation = Orientation.Vertical; IsDirectionReversed = true;
-                var knob = new FrameworkElementFactory(typeof(Border));
-                knob.SetValue(Border.CornerRadiusProperty, new CornerRadius(3));
+                var knob = new FrameworkElementFactory(typeof(Border), "knob");
+                knob.SetValue(Border.CornerRadiusProperty, new CornerRadius(thick / 2));
                 knob.SetValue(Border.BackgroundProperty, Theme.Frozen(0xAC, 0x90, 0x90, 0x99));
-                knob.SetValue(WidthProperty, 6.0);
+                knob.SetValue(WidthProperty, thick);
                 knob.SetValue(MarginProperty, new Thickness(0, 3, 0, 3));
-                Thumb = new Thumb { Template = new ControlTemplate(typeof(Thumb)) { VisualTree = knob } };
+                var hit = new FrameworkElementFactory(typeof(Grid)); hit.SetValue(Panel.BackgroundProperty, Brushes.Transparent); hit.AppendChild(knob);
+                var face = new ControlTemplate(typeof(Thumb)) { VisualTree = hit };
+                foreach (var state in new[] { IsMouseOverProperty, Thumb.IsDraggingProperty })
+                    face.Triggers.Add(new Trigger { Property = state, Value = true, Setters = { new Setter(Border.BackgroundProperty, Theme.Frozen(0xF0, 0x90, 0x90, 0x99), "knob") } });
+                Thumb = new Thumb { Template = face };
                 DecreaseRepeatButton = PageButton(ScrollBar.PageUpCommand);
                 IncreaseRepeatButton = PageButton(ScrollBar.PageDownCommand);
             }
