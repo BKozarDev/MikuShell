@@ -40,10 +40,11 @@ namespace MacShell
         static void BandProgram()
         {
             var win = new Window { Title = "Плеер", Width = 300, Height = 200, ShowActivated = false }; win.Show(); IntPtr h = new WindowInteropHelper(win).Handle; HwndSource.FromHwnd(h).AddHook(delegate (IntPtr w, int msg, IntPtr wp, IntPtr lp, ref bool handled) { if (msg == 0x111 && (wp.ToInt64() >> 16) == 0x1800) Console.WriteLine("pressed " + (wp.ToInt64() & 0xFFFF)); return IntPtr.Zero; });
-            var t = (TestBand)Activator.CreateInstance(Type.GetTypeFromCLSID(new Guid("56FDF344-FD6D-11d0-958A-006097C9A090"))); t.HrInit(); var white = System.Drawing.Color.White; IntPtr busy = Sign(System.Drawing.Color.Crimson, false, 2).Handle, pause = Sign(white, false, 0).Handle, next = Sign(white, false, 1).Handle, flag = Sign(white, true, 0).Handle, small = new System.Drawing.Icon(System.Drawing.SystemIcons.Warning, 16, 16).Handle;
+            var t = (TestBand)Activator.CreateInstance(Type.GetTypeFromCLSID(new Guid("56FDF344-FD6D-11d0-958A-006097C9A090"))); t.HrInit(); var white = System.Drawing.Color.White; IntPtr dim = Sign(System.Drawing.Color.FromArgb(0x88, 0x88, 0x88), false, 2).Handle, busy = Sign(System.Drawing.Color.Crimson, false, 2).Handle, pause = Sign(white, false, 0).Handle, next = Sign(white, false, 1).Handle, flag = Sign(white, true, 0).Handle, small = new System.Drawing.Icon(System.Drawing.SystemIcons.Warning, 16, 16).Handle;
             Func<uint, IntPtr, string, uint, THUMBBUTTON> b = (id, icon, tip, flags) => new THUMBBUTTON { Mask = 14, Id = id, Icon = icon, Tip = tip, Flags = flags };
             var list = new System.Windows.Forms.ImageList { ColorDepth = System.Windows.Forms.ColorDepth.Depth32Bit, ImageSize = new System.Drawing.Size(16, 16) }; foreach (var i in new[] { System.Drawing.SystemIcons.Error, System.Drawing.SystemIcons.Warning }) list.Images.Add(i);
             var acts = new Dictionary<string, Func<int>> {
+                { "pale", () => t.SetOverlayIcon(h, dim, "168 непрочитанных сообщений") }, { "loud", () => t.SetOverlayIcon(h, busy, "169 непрочитанных сообщений") },
                 { "count", () => t.SetOverlayIcon(h, small, "10 unread notifications") }, { "silent", () => t.SetOverlayIcon(h, small, null) }, { "mark", () => t.SetOverlayIcon(h, busy, "Не беспокоить") }, { "bare", () => t.SetOverlayIcon(h, IntPtr.Zero, null) },
                 { "add", () => t.ThumbBarAddButtons(h, 4, new[] { b(101, next, "Назад", 1), b(102, pause, "Пауза", 0), b(103, next, "Вперёд", 2), b(104, flag, "Нравится", 8) }) },
                 { "play", () => t.ThumbBarUpdateButtons(h, 1, new[] { new THUMBBUTTON { Mask = 6, Id = 102, Icon = next, Tip = "Играть" } }) }, { "show", () => t.ThumbBarUpdateButtons(h, 1, new[] { new THUMBBUTTON { Mask = 8, Id = 104, Flags = 0 } }) },
@@ -69,6 +70,13 @@ namespace MacShell
                 Check(TaskBand.Number(s) == null, "a duration became an unread count: " + s);
             Check(TaskBand.Number("5 сообщений") == "5" && TaskBand.Number("3 chats") == "3", "a count was mistaken for a duration");
             foreach (var s in new[] { "10 unread notifications|10", "1 Unread Notification|1", "Непрочитанных: 5|5", "Mail (12)|12", "99+|99+", "7|7", "3 messages|3", "1 новое письмо|1", "12345 новых сообщений|999+", "0 unread|", "Не беспокоить|", "10 minutes left|", "10 минут|", "2 из 5|", "Until 18:00|", "50%|", "Room 5|", "|" }) { var a = s.Split('|'); Check((TaskBand.Number(a[0]) ?? "") == a[1], "a number in words: " + a[0] + " gave " + TaskBand.Number(a[0])); }
+            // Telegram: a grey number is about muted chats alone, and after one the red number has them in it too.
+            string told; var one = new[] { h }; const string tg = @"C:\Telegram Desktop\Telegram.exe";
+            say("loud"); Check(TaskBand.Mark(tg, one, out told) != null && told == "169" && TaskBand.Heard(h), "red number of Telegram: " + told);
+            say("pale"); Check(TaskBand.Mark(tg, one, out told) == null && told == null, "muted chats of Telegram are counted"); MarkPicture(h, "telegram-muted", tg, "168");
+            Check(TaskBand.Mark(@"C:\Mail\mail.exe", one, out told) != null && told == "168", "a grey number of another program is lost");
+            say("loud"); Check(TaskBand.Mark(tg, one, out told) != null && told == "", "a number with muted chats in it: " + told); MarkPicture(h, "telegram-dot", tg, "169");
+            say("bare"); Check(TaskBand.Mark(tg, one, out told) == null && told == null, "all are read");
             say("count"); Check(TaskBand.CountOf(h) == "10", "the number of a program: " + TaskBand.CountOf(h)); MarkPicture(h, "count"); say("silent"); Check(TaskBand.CountOf(h) == null && TaskBand.MarkOf(h) != null, "a number without words"); MarkPicture(h, "small"); say("count"); say("bare"); Check(TaskBand.CountOf(h) == null && TaskBand.MarkOf(h) == null, "the number stays");
             say("mark"); Check(TaskBand.CountOf(h) == null, "a state became a number"); var mark = TaskBand.MarkOf(h); Check(mark != null && mark.PixelWidth >= 16, "no picture on the icon"); say("add");
             var l = TaskBand.ButtonsOf(h); Check(l != null && l.Count == 4 && l[1].Tip == "Пауза" && l[1].Icon != null && l[1].Plain && l[0].Off && l[2].Closes && l[3].Hidden && !l[3].Plain, "buttons of a player");
@@ -94,12 +102,12 @@ namespace MacShell
         }
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, EntryPoint = "GlobalGetAtomNameW")] static extern uint AtomName(ushort a, System.Text.StringBuilder s, int n);
         static int Atoms() { int c = 0; var s = new System.Text.StringBuilder(64); for (int a = 0xC000; a <= 0xFFFF; a++) if (AtomName((ushort)a, s, 64) == 32) c++; return c; }
-        static void MarkPicture(IntPtr h, string name)
+        static void MarkPicture(IntPtr h, string name, string exe = null, string title = null)
         {
             var d = new DockModule(); Set(d, "unitPx", 1.0); var row = new DrawingVisual(); var item = typeof(DockModule).GetNestedType("Item", BindingFlags.NonPublic); var icon = Icons.Get(System.IO.Path.Combine(Environment.SystemDirectory, "notepad.exe"), 144);
             using (var dc = row.RenderOpen()) for (int n = 0; n < 3; n++)
             {
-                object i = Activator.CreateInstance(item, true); Action<string, object> set = (f, v) => item.GetField(f).SetValue(i, v); set("Kind", Enum.Parse(item.GetField("Kind").FieldType, "App")); set("Rest", icon); set("Big", icon); set("Wins", new List<DockWin> { new DockWin { Handle = h } }); if (n == 2) set("Aumid", "Chrome.UserData.Profile2");
+                object i = Activator.CreateInstance(item, true); Action<string, object> set = (f, v) => item.GetField(f).SetValue(i, v); set("Kind", Enum.Parse(item.GetField("Kind").FieldType, "App")); set("Rest", icon); set("Big", icon); set("Wins", new List<DockWin> { new DockWin { Handle = h } }); if (n == 2) set("Aumid", "Chrome.UserData.Profile2"); if (exe != null) { set("Exe", exe); set("Count", title); }
                 typeof(DockModule).GetMethod("DrawIcon", Fields).Invoke(d, new object[] { dc, i, n == 2 ? 210.0 : 10.0 + 70 * n, 10.0, n == 1 ? 112.0 : 56.0, 1.0 });
             }
             var b = new RenderTargetBitmap(280, 130, 96, 96, PixelFormats.Pbgra32); b.Render(row); var png = new PngBitmapEncoder(); png.Frames.Add(BitmapFrame.Create(b)); using (var f = System.IO.File.Create(System.IO.Path.Combine(System.IO.Path.GetDirectoryName(typeof(Perf).Assembly.Location), name + ".png"))) png.Save(f);

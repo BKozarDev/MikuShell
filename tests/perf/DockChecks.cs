@@ -39,7 +39,7 @@ namespace MacShell
                     win.Sync("dock on\nspotify on\ndiscord on\ntelegram on\ngames on\n"); Layout(root, 784, 561);
                     Snapshot(root, "placement", 1.5); draw();
                     click("Сдвинуть Discord вправо");
-                    click("Развёрнутый Telegram"); click("Сокращённый Discord");
+                    click("Развёрнутый Telegram"); click("Сокращённый Discord"); click("Включить повтор и перемешивание на виджетах"); Check(Config.Load().PlayerModes, "player buttons were not persisted");
                     var c = Config.Load();
                     Check(c.CenterPanel && c.Position("discord") == 1 && c.TelegramExpanded && c.DiscordCompact, "widget options were not persisted");
                     Check(c.Wanted("games") && c.On("discord") && c.On("spotify") && c.On("telegram"), "unrelated settings lost");
@@ -49,7 +49,7 @@ namespace MacShell
                     click("Вернуть порядок по умолчанию");
                     Check(string.Join(",", Config.Load().WidgetOrder) == Config.DefaultWidgets && Config.Load().CenterPanel, "order reset changed centering");
                     Layout(root, 784, 561); Snapshot(root, "widget-options");
-                    click("Полный Discord"); click("Сжатый Telegram"); click("Центрировать Dock");
+                    click("Выключить повтор и перемешивание на виджетах"); Check(!Config.Load().PlayerModes, "player buttons stay on"); click("Полный Discord"); click("Сжатый Telegram"); click("Центрировать Dock");
                     c = Config.Load(); Check(!c.CenterPanel && !c.DiscordCompact && !c.TelegramExpanded, "failed to restore defaults");
                 }
                 finally { win.Close(); }

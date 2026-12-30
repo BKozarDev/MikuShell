@@ -22,13 +22,13 @@ namespace MacShell
         CancellationTokenSource reading;
         protected override string Folder { get { return Place("Spotify"); } }
 
-        internal SpotifyWindow(Action<int> step) : this(step, Button("\uE72C", "Обновить медиатеку", delegate { }), WidgetArt.Spotify(23)) { }
-        SpotifyWindow(Action<int> step, ButtonFace refresh, FrameworkElement logo)
+        internal SpotifyWindow(Action<int> step, Action<bool> mode) : this(step, mode, Button("\uE72C", "Обновить медиатеку", delegate { }), WidgetArt.Spotify(23)) { }
+        SpotifyWindow(Action<int> step, Action<bool> mode, ButtonFace refresh, FrameworkElement logo)
             : base("Медиатека Spotify", "Spotify", "spotify", 394, 552, 326, 380, false, logo, refresh)
         {
             logo.Margin = new Thickness(14, 0, 0, 0);
             reload = refresh; reload.Click += delegate { Request(SpotifyAction.Read, null); };
-            browser = new SpotifyBrowser(step, Request); room.Child = browser;
+            browser = new SpotifyBrowser(step, mode, Request); room.Child = browser;
             win.PreviewKeyDown += delegate (object sender, KeyEventArgs e)
             {
                 if (e.Key == Key.Escape)
@@ -102,6 +102,7 @@ namespace MacShell
         internal readonly TextBox Search;
         readonly Action<SpotifyAction, SpotifyItem> request;
         readonly Action<int> transport;
+        readonly Action<bool> mode;
         readonly Border now = new Border { Background = Theme.Card, CornerRadius = new CornerRadius(13), Margin = new Thickness(12, 11, 12, 10) };
         readonly Grid tabs = new Grid { Height = 32, Margin = new Thickness(3) };
         readonly StackPanel rows = new StackPanel { Margin = new Thickness(8, 0, 8, 10) };
@@ -121,9 +122,9 @@ namespace MacShell
         string lastQuery, sourceQuery;
         int visible;
 
-        internal SpotifyBrowser(Action<int> step, Action<SpotifyAction, SpotifyItem> run)
+        internal SpotifyBrowser(Action<int> step, Action<bool> modes, Action<SpotifyAction, SpotifyItem> run)
         {
-            request = run; transport = step;
+            request = run; transport = step; mode = modes;
             Background = Theme.Solid;
             Top(now); Music(null);
             for (int i = 0; i < 3; i++) tabs.ColumnDefinitions.Add(new ColumnDefinition());
@@ -215,7 +216,9 @@ namespace MacShell
                 toggle.Width = toggle.Height = 32; toggle.NormalBrush = greenTint;
                 var next = Small("\uE893", "Следующий трек", 14, () => transport(1));
                 prev.IsEnabled = song.CanPrevious; next.IsEnabled = song.CanNext; toggle.IsEnabled = song.CanPlay;
-                controls.Children.Add(prev); controls.Children.Add(toggle); controls.Children.Add(next);
+                // Always here, also when the island does without them.
+                var shuffle = new ModeButton(true, 26, mode); var repeat = new ModeButton(false, 26, mode); shuffle.Show(song); repeat.Show(song);
+                foreach (var b in new[] { shuffle.View, prev, toggle, next, repeat.View }) controls.Children.Add(b);
                 DockPanel.SetDock(controls, Dock.Right); row.Children.Add(controls);
             }
             row.Children.Add(Caption(song == null ? "Ничего не играет" : song.Title,

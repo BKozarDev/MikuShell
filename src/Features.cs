@@ -56,6 +56,7 @@ namespace MacShell
         string TrayText { get { return string.Join(";", Tray.OrderBy(p => p.Key, StringComparer.OrdinalIgnoreCase).Select(p => Uri.EscapeDataString(p.Key).Replace("'", "%27") + "=" + (p.Value ? "1" : "0"))); } }
         public bool DiscordIcon = true;                             // the picture of the server on the island
         public bool DiscordCompact, TelegramExpanded, CenterPanel;
+        public bool PlayerModes;                                    // shuffle and repeat on the islands of the players
         public const string DefaultWidgets = "discord,dock,spotify,yandex,telegram";
         public string[] WidgetOrder = DefaultWidgets.Split(',');
         internal string WidgetKey { get { return string.Join(",", WidgetOrder) + " " + CenterPanel + " " + DiscordCompact + " " + TelegramExpanded; } }
@@ -147,6 +148,7 @@ namespace MacShell
                 else if (k == "discordCompact" && p.Value is bool) DiscordCompact = (bool)p.Value;
                 else if (k == "telegramExpanded" && p.Value is bool) TelegramExpanded = (bool)p.Value;
                 else if (k == "centerPanel" && p.Value is bool) CenterPanel = (bool)p.Value;
+                else if (k == "playerModes" && p.Value is bool) PlayerModes = (bool)p.Value;
                 else if (k == "widgetOrder" && v != null)
                 {
                     var order = v.Split(',');
@@ -198,6 +200,7 @@ namespace MacShell
             if (ClockSeconds) s.Append("  \"clockSeconds\": true,\r\n"); if (LayoutList) s.Append("  \"layoutList\": true,\r\n");
             if (ClockZone != "") s.Append("  \"clockCity\": \"" + Uri.EscapeDataString(ClockCity).Replace("'", "%27") + "\",\r\n  \"clockZone\": \"" + ClockZone + "\",\r\n");
             if (CenterPanel) s.Append("  \"centerPanel\": true,\r\n");
+            if (PlayerModes) s.Append("  \"playerModes\": true,\r\n");
             if (CalendarRemind != 10) s.Append("  \"calendarRemind\": " + CalendarRemind + ",\r\n");
             if (string.Join(",", WidgetOrder) != DefaultWidgets) s.Append("  \"widgetOrder\": \"" + string.Join(",", WidgetOrder) + "\",\r\n");
             if (Menu) s.Append("  \"menu\": true,\r\n"); if (!TelegramNotes) s.Append("  \"telegramNotes\": false,\r\n"); if (!TelegramCount.SequenceEqual(new[] { "private", "groups" })) s.Append("  \"telegramCount\": \"" + string.Join(",", TelegramCount) + "\",\r\n"); if (!DiscordIcon) s.Append("  \"discordIcon\": false,\r\n"); if (Tray.Count > 0) s.Append("  \"trayIcons\": \"" + TrayText + "\",\r\n"); if (DiscordId != "") s.Append("  \"discordId\": \"" + DiscordId + "\",\r\n"); s.Append("  \"dockSize\": " + DockSize + ",\r\n  \"theme\": \"" + Colours + "\",\r\n  \"corners\": \"" + string.Join(",", Corners) + "\",\r\n"); s.Append("  \"engine\": \"" + Engine + "\"\r\n}\r\n");

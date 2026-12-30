@@ -71,6 +71,8 @@ namespace MacShell
                     new[] { "icon", "Сжатый", "Сжатый Telegram" }, new[] { "full", "Развёрнутый", "Развёрнутый Telegram" }, (c, v) => c.TelegramExpanded = v));
                 p.Children.Add(Mode("Discord", config.DiscordCompact ? "Обложка канала и три кнопки." : "Название канала, участники и кнопки.", config.DiscordCompact,
                     new[] { "full", "Полный", "Полный Discord" }, new[] { "compact", "Сокращённый", "Сокращённый Discord" }, (c, v) => c.DiscordCompact = v));
+                p.Children.Add(Mode("Повтор и перемешивание", config.PlayerModes ? "Кнопки видны на виджетах плееров." : "В медиатеке Spotify эти кнопки есть всегда.", config.PlayerModes,
+                    new[] { "off", "Выкл.", "Выключить повтор и перемешивание на виджетах" }, new[] { "on", "Вкл.", "Включить повтор и перемешивание на виджетах" }, (c, v) => c.PlayerModes = v));
                 host.Child = p;
             }
             Paint();

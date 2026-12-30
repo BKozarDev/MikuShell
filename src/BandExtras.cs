@@ -40,10 +40,37 @@ namespace MacShell
             var m = Regex.Match(s, @"^\(?(\d{1,6}\+?)\)?(?:$|\s+(?!(?:" + units + @")\b)\p{L})", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant); if (!m.Success) m = Regex.Match(s, @"^[^\d]*(?::\s*|\()(\d{1,6}\+?)\)?$");
             if (!m.Success) return null; string n = m.Groups[1].Value.TrimStart('0'); return n.Length == 0 || n == "+" ? null : n.TrimEnd('+').Length > 3 ? "999+" : n;
         }
+        // Telegram counts muted chats too, unless told otherwise, and says so by colour alone: its number is grey while every unread message is in a muted chat.
+        // grey: now. silent: it has been, so muted chats are in the red number as well.
+        static readonly HashSet<IntPtr> grey = new HashSet<IntPtr>(), silent = new HashSet<IntPtr>(); static readonly HashSet<string> mutes = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "telegram", "ayugram", "64gram", "kotatogram" };
+        internal static bool Mutes(string exe) { return exe != null && mutes.Contains(System.IO.Path.GetFileNameWithoutExtension(exe)); }
+        internal static bool Heard(IntPtr h) { lock (all) return heard.Contains(h); }
+        // The picture on the icon of a program. count: a number to draw instead, or "" for a dot without one.
+        internal static BitmapSource Mark(string exe, IEnumerable<IntPtr> windows, out string count)
+        {
+            count = null; bool mutes = Mutes(exe);
+            foreach (var h in windows)
+            {
+                var b = MarkOf(h); if (b == null) continue; bool now, ever; lock (all) { now = grey.Contains(h); ever = silent.Contains(h); }
+                if (mutes && now) continue; count = mutes && ever ? "" : CountOf(h); return b;
+            }
+            return null;
+        }
+        // Without any colour. The white digits do not count.
+        internal static bool Grey(BitmapSource b)
+        {
+            int w = b.PixelWidth, h = b.PixelHeight, seen = 0; if (w > 128 || h > 128) return false; var p = new byte[w * h * 4]; b.CopyPixels(p, w * 4, 0);
+            for (int i = 0; i < p.Length; i += 4)
+            {
+                if (p[i + 3] < 160) continue; seen++;
+                if (Math.Max(p[i], Math.Max(p[i + 1], p[i + 2])) - Math.Min(p[i], Math.Min(p[i + 1], p[i + 2])) > 40) return false;
+            }
+            return seen > 0;
+        }
         public static BitmapSource MarkOf(IntPtr h) { lock (all) { BitmapSource b; return marks.TryGetValue(h, out b) ? b : null; } }
         // The list is replaced and never changed, so it can be compared.
         public static List<BandButton> ButtonsOf(IntPtr h) { lock (all) { List<BandButton> b; return bars.TryGetValue(h, out b) ? b : null; } }
-        static void Tidy() { foreach (var h in marks.Keys.Concat(bars.Keys).Concat(lists.Keys).Distinct().Where(k => !Native.IsWindow(k)).ToList()) { marks.Remove(h); bars.Remove(h); lists.Remove(h); counts.Remove(h); heard.Remove(h); } }
+        static void Tidy() { foreach (var h in marks.Keys.Concat(bars.Keys).Concat(lists.Keys).Distinct().Where(k => !Native.IsWindow(k)).ToList()) { marks.Remove(h); bars.Remove(h); lists.Remove(h); counts.Remove(h); heard.Remove(h); grey.Remove(h); silent.Remove(h); } }
 
         // From the thread of the tray.
         public static void TakeExtra(uint m, IntPtr window, IntPtr l, Dispatcher ui)
@@ -51,13 +78,14 @@ namespace MacShell
             if (m == Overlay)
             {
                 BitmapSource b = null; if (l != IntPtr.Zero) try { b = Picture(l); } finally { DestroyIcon(l); } // the copy was made for us
-                lock (all) { if (marks.Count + bars.Count > 60) Tidy(); if (b == null) { counts.Remove(window); if (!marks.Remove(window)) return; } else marks[window] = b; }
+                bool pale = b != null && Grey(b);
+                lock (all) { if (marks.Count + bars.Count > 60) Tidy(); if (pale) { grey.Add(window); silent.Add(window); } else grey.Remove(window); if (b == null) { counts.Remove(window); if (!marks.Remove(window)) return; } else marks[window] = b; }
                 Tell(ui); return;
             }
             if (m == OverlayText) // always right after the picture, nothing if there are no words; from 16, up to a zero
             {
                 var w = l == IntPtr.Zero ? null : Shared(l); string s = null; if (w != null && w.Length > 18) { s = Encoding.Unicode.GetString(w, 16, Math.Min(w.Length - 16, 1024) & ~1); int end = s.IndexOf('\0'); if (end >= 0) s = s.Substring(0, end); }
-                s = Number(s); lock (all) { BitmapSource p; if (marks.TryGetValue(window, out p) && heard.Add(window)) Log.Write("dock: a mark of " + p.PixelWidth + " px, " + (w == null ? "no words" : s == null ? "words without a number" : "a number in words")); string was; counts.TryGetValue(window, out was); if (was == s) return; if (s == null) counts.Remove(window); else counts[window] = s; } Tell(ui); return;
+                s = Number(s); lock (all) { BitmapSource p; if (marks.TryGetValue(window, out p) && heard.Add(window)) Log.Write("dock: a mark of " + p.PixelWidth + " px, " + (w == null ? "no words" : s == null ? "words without a number" : "a number in words") + (grey.Contains(window) ? ", grey" : "")); string was; counts.TryGetValue(window, out was); if (was == s) return; if (s == null) counts.Remove(window); else counts[window] = s; } Tell(ui); return;
             }
             if (l == IntPtr.Zero) return; var d = Shared(l); if (d == null || m == Tip) return;
             if (m == Images) { var p = Strip(d); if (p != null) lock (all) lists[window] = p; return; }

@@ -157,9 +157,9 @@ namespace MacShell
             {
                 Theme.Set(theme);
                 var commands = new List<SpotifyAction>();
-                int switches = 0; SpotifyItem chosen = null;
-                var browser = new SpotifyBrowser(i => switches++, (command, item) => { commands.Add(command); chosen = item; });
-                var now = new CcMusic { Title = "На орбите", Artist = "Синтез", Playing = true, CanPlay = true, CanNext = true, CanPrevious = true };
+                int switches = 0; SpotifyItem chosen = null; var modes = new List<bool>();
+                var browser = new SpotifyBrowser(i => switches++, s => modes.Add(s), (command, item) => { commands.Add(command); chosen = item; });
+                var now = new CcMusic { Title = "На орбите", Artist = "Синтез", Playing = true, CanPlay = true, CanNext = true, CanPrevious = true, CanShuffle = true, CanRepeat = true, Shuffle = true };
                 browser.Music(now);
                 var header = new Grid { Background = Theme.WindowHeader, Height = 42 };
                 var logo = WidgetArt.Spotify(23); logo.HorizontalAlignment = HorizontalAlignment.Left; logo.Margin = new Thickness(14, 0, 0, 0);
@@ -196,6 +196,7 @@ namespace MacShell
                 choose("Слушать целиком"); Check(commands.Last() == SpotifyAction.PlayList && chosen == null, "play collection");
                 choose("Слушать Город не спит"); Check(chosen == songs.Tracks.First() && commands.Last() == SpotifyAction.PlayTrack, "play wrong track");
                 choose("Пауза, На орбите"); Check(switches == 1, "wrong transport");
+                Check(!Features.Config.PlayerModes, "the island shows shuffle and repeat"); choose("Случайный порядок · вкл."); choose("Повтор · выкл."); Check(modes.SequenceEqual(new[] { true, false }), "shuffle and repeat in the library");
                 browser.Search.Text = "волны"; Pump(90); Layout(root, 394, 552);
                 Check(Children<Button>(root).Count(b => AutomationProperties.GetName(b).StartsWith("Слушать Долгий")) == 1, "artist filter");
                 Check(!Children<Button>(root).Any(b => AutomationProperties.GetName(b).StartsWith("Слушать Город")), "nonmatching track");
