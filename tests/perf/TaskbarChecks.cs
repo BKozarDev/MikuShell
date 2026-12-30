@@ -42,6 +42,11 @@ namespace MacShell
             Check(WindowsModule.Wanted(false, false).Length == 0 && WindowsModule.Wanted(true, true).Single() == "DisallowShaking" && WindowsModule.Wanted(true, false).Length == 4, "which hints");
             var old = new Dictionary<string, int?>(); var set = new HashSet<string>(); WindowsModule.Read("{\r\n  \"EnableSnapBar\": null,\r\n  \"EnableSnapAssistFlyout\": 1,\r\n  \"SnapAssist\": 0,\r\n  \"DisallowShaking\": null,\r\n  \"set\": true\r\n}\r\n", old, set);
             Check(set.Count == 4 && old["EnableSnapBar"] == null && old["EnableSnapAssistFlyout"] == 1, "file of an earlier version"); set.Remove("SnapAssist"); var o2 = new Dictionary<string, int?>(); var s2 = new HashSet<string>(); WindowsModule.Read(WindowsModule.Text(old, set), o2, s2); Check(s2.SetEquals(set) && o2["SnapAssist"] == 0 && o2["DisallowShaking"] == null, "file of this version");
+            var torn = "{\"EnableSnapBar\": 1, \"set\": \"EnableSnapBar";
+            old.Clear(); set.Clear();
+            Check(WindowsModule.Read(torn, old, set) == null && old["EnableSnapBar"] == 1 && set.SetEquals(old.Keys), "lost the saved value after a cut inside set");
+            old.Clear(); set.Clear();
+            Check(WindowsModule.Read("{\"set\": \"\"}", old, set) == false && set.Count == 0, "valid empty list");
             HintSteps();
 
             // progress
@@ -72,6 +77,10 @@ namespace MacShell
                 File.WriteAllText(file, "{\r\n  \"EnableSnapBar\": 1,\r\n  \"EnableSnapAssistFlyout\": null,\r\n  \"SnapAssist\": null,\r\n  \"DisallowShaking\": null,\r\n  \"doing\": 1,\r\n  \"set\": \"EnableSnapBar,EnableSnapAssistFlyout,SnapAssist,DisallowShaking\"\r\n}\r\n"); using (var k = Registry.CurrentUser.CreateSubKey(at)) { k.SetValue("EnableSnapBar", 0); k.DeleteValue("EnableSnapAssistFlyout"); }
                 sync(true, false); Check(now() == "0 0 0 1" && !File.ReadAllText(file).Contains("doing"), "interrupted: " + now()); sync(false, false); Check(now() == "1 - - -", "and off after that: " + now());
                 sync(true, false); File.WriteAllText(file, ""); sync(true, false); Check(now() == "0 0 0 1", "damaged: " + now()); sync(false, false); Check(now() == "- - - -", "own values taken for the user's: " + now());
+                // Only EnableSnapBar belonged to the backup. SnapAssist is the user's own choice.
+                using (var k = Registry.CurrentUser.CreateSubKey(at)) { k.SetValue("EnableSnapBar", 0); k.SetValue("SnapAssist", 0); }
+                File.WriteAllText(file, "{\"EnableSnapBar\": 1, \"set\": \"EnableSnapBar");
+                sync(false, false); Check(now() == "1 - 0 -" && !File.Exists(file), "restore after a cut inside set: " + now());
             }
             finally { key.SetValue(null, real); File.Delete(file); Registry.CurrentUser.DeleteSubKeyTree(@"Software\MacShellTest", false); }
         }

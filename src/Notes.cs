@@ -34,7 +34,7 @@ namespace MacShell
         static NotesModule current; internal static NotesSystem Source = new NotesSystem(); // tests replace it
         NotesWindow window; NotesToasts toasts; BannerStack banner; DispatcherTimer prewarm; bool stopped, mac; readonly Dispatcher ui = Dispatcher.CurrentDispatcher;
         // All toasts that are up, on the UI thread. Whatever goes wrong here, the toasts of Windows are shown.
-        void Banner(List<Toast> l) { if (stopped) return; NotesMark.Look(); try { if (banner == null) banner = new BannerStack(toasts); banner.Show(l); if (IsOpen) window.Refresh(); } catch (Exception e) { NotesSystem.Fail("banner window", e); NoBanner(); foreach (var t in l) toasts.Native(t); } }
+        void Banner(List<Toast> l) { if (stopped) return; NotesMark.Look(); try { if (banner == null) banner = new BannerStack(toasts, t => window != null && window.Listed(t)); banner.Show(l); if (IsOpen) window.Refresh(); } catch (Exception e) { NotesSystem.Fail("banner window", e); NoBanner(); foreach (var t in l) toasts.Native(t); } }
         void Near() { if (banner == null) return; try { banner.Place(); } catch (Exception e) { NotesSystem.Fail("banner place", e); NoBanner(); } }
         void NoBanner() { var b = banner; banner = null; if (b != null) try { b.Dispose(); } catch (Exception e) { NotesSystem.Fail("banner stop", e); } }
 
@@ -67,8 +67,9 @@ namespace MacShell
         }
         void Guard(Action a) { try { a(); } catch (Exception e) { NotesSystem.Fail("panel", e); Drop(); } }
         void Drop() { var w = window; window = null; if (w != null) try { w.Dispose(); } catch (Exception e) { NotesSystem.Fail("stop", e); } }
-        void Make() { if (window == null) window = new NotesWindow(delegate (int px) { toasts.Avoid(px); Near(); }) { Shown = Hush }; }
-        void Hush(bool on) { NotesMark.Centre(on); try { if (on && banner != null) banner.Hush(); BannerWindow.Hush(on); } catch (Exception e) { NotesSystem.Fail("banner hush", e); } }
+        void Make() { if (window == null) window = new NotesWindow(delegate (int px) { toasts.Avoid(px); Near(); }) { Shown = Hush, Presented = Presented }; }
+        void Hush(bool on) { NotesMark.Centre(on); try { BannerWindow.Hush(on); } catch (Exception e) { NotesSystem.Fail("banner hush", e); } }
+        void Presented(List<Note> notes) { NotesMark.Presented(notes); try { if (banner != null) banner.Hush(); } catch (Exception e) { NotesSystem.Fail("banner list", e); } }
         void ToggleNow(MonitorInfo m)
         {
             Make(); if (window.IsOpen) { window.Close(); return; } if (window.JustClosed) return; // this very click has closed it
@@ -302,6 +303,10 @@ namespace MacShell
         internal static double LastOpen, LastIn; internal static MonitorInfo Test; readonly Stopwatch opening = new Stopwatch(); // for the tests
 
         public Action<bool> Shown; // it opens or closes
+        public Action<List<Note>> Presented;
+        bool ShowingList { get { return IsOpen && !hidden && !busy && writing == null && answer != null && answer.Allowed; } }
+        internal bool Listed(Toast t) { return ShowingList && BannerWindow.Find(t, answer.List) != null; }
+        void PresentedList() { if (Presented != null && ShowingList) Presented(answer.List); }
         public void Refresh() { if (IsOpen) Read(); }
         public NotesWindow(Action<int> avoid)
         {
@@ -335,6 +340,7 @@ namespace MacShell
             HwndSource.FromHwnd(hwnd).CompositionTarget.RenderMode = RenderMode.SoftwareOnly; // the graphics card would take 100 MB for this window and be no faster
             HwndSource.FromHwnd(hwnd).AddHook(Proc);
             watch = new DispatcherTimer(DispatcherPriority.Input) { Interval = TimeSpan.FromMilliseconds(40) }; watch.Tick += delegate { Watch(); };
+            ReplyBox.DeliveryChanged += DeliveryChanged;
         }
         IntPtr Proc(IntPtr h, int msg, IntPtr w, IntPtr l, ref bool handled)
         {
@@ -377,7 +383,7 @@ namespace MacShell
             double t = Math.Min(1, run.Elapsed.TotalMilliseconds / (to == 0 ? InMs : OutMs)), q = to == 0 ? Theme.EaseOut(t) : t * t; Shift(from + (to - from) * q); if (t < 1) return;
             CompositionTarget.Rendering -= Frame; run.Reset(); if (to != 0) Vanish(); else LastIn = opening.Elapsed.TotalMilliseconds;
         }
-        void Reveal() { if (!hidden || !IsOpen) return; hidden = false; MissionStage.Cloak(plate.Handle, false); MissionStage.Cloak(hwnd, false); LastOpen = opening.Elapsed.TotalMilliseconds; Go(0); }
+        void Reveal() { if (!hidden || !IsOpen) return; hidden = false; MissionStage.Cloak(plate.Handle, false); MissionStage.Cloak(hwnd, false); LastOpen = opening.Elapsed.TotalMilliseconds; Go(0); PresentedList(); }
         void Go(double target) { from = shift; to = target; run.Restart(); CompositionTarget.Rendering -= Frame; CompositionTarget.Rendering += Frame; }
         void Shift(double x) { shift = x; slide.X = x; double k = Monitor.Scale; if (glass != null) glass.Shape(x * k, (x + Wide) * k, Math.Round(panel.Height * k), Radius * k); }
         public void Close()
@@ -405,7 +411,7 @@ namespace MacShell
         }
         public void Dispose()
         {
-            if (disposed) return; if (IsOpen) Close(); disposed = true; CalendarService.Changed -= Events; agenda.Children.Clear(); watch.Stop(); CompositionTarget.Rendering -= Frame; iconRun++; worker.Stop(); answer = null; list.Children.Clear();
+            if (disposed) return; if (IsOpen) Close(); disposed = true; ReplyBox.DeliveryChanged -= DeliveryChanged; CalendarService.Changed -= Events; agenda.Children.Clear(); watch.Stop(); CompositionTarget.Rendering -= Frame; iconRun++; worker.Stop(); answer = null; list.Children.Clear();
             avoid(0); if (glass != null) glass.Dispose(); plate.DestroyHandle(); win.Close();
         }
 
@@ -537,7 +543,7 @@ namespace MacShell
             open.RemoveWhere(k => stacks.All(s => s[0].Key != k));
             clear.Visibility = l.Count > 0 ? Visibility.Visible : Visibility.Collapsed; notice.Visibility = l.Count == 0 && (answer != null || failed) ? Visibility.Visible : Visibility.Collapsed; settings.Visibility = answer != null && !ok && !answer.Ask ? Visibility.Visible : Visibility.Collapsed;
             message.Text = answer == null ? "Windows не отвечает" : ok ? "Нет уведомлений" : answer.Ask ? "Подтвердите доступ к уведомлениям в окне Windows." : "Разрешите MacShell доступ к уведомлениям в параметрах конфиденциальности Windows.";
-            Muted(); content.UpdateLayout(); scroll.ScrollToVerticalOffset(at);
+            Muted(); content.UpdateLayout(); scroll.ScrollToVerticalOffset(at); PresentedList();
         }
         // The programs that were silenced here, below everything else, with the way back.
         void Muted()
@@ -553,6 +559,7 @@ namespace MacShell
         void Mute(string app, string name) { NotesMuted.Set(app, name, true); mutedOpen = true; if (answer != null) answer.List.RemoveAll(n => NotesMuted.Has(n.App)); NotesMark.Look(); Show(); scroll.ScrollToEnd(); }
 
         // ---- a reply in the list
+        void DeliveryChanged(uint id) { if (IsOpen && answer != null && answer.List.Any(n => n.Id == id)) Show(); }
         uint writingId; void Keep() { if (writing.Text.Trim().Length > 0 && !writing.Sending) ReplyBox.Drafts[writingId] = writing.Text; }
         void Unwrite() { if (writing == null) return; writing = null; NotesFocus.Give(hwnd); Show(); }
         void Write(Note n, string name, Panel into, FrameworkElement card)
@@ -652,7 +659,12 @@ namespace MacShell
         // To the right and out; what is below moves up.
         void Leave(List<FrameworkElement> l, List<Note> s, Func<bool> first = null, Action failed = null)
         {
-            if (writing != null) Unwrite(); Remove(s, first, failed); busy = true; int left = l.Count;
+            if (writing != null)
+            {
+                if (!s.Any(n => n.Id == writingId)) Keep();
+                writing = null; NotesFocus.Give(hwnd);
+            }
+            Remove(s, first, failed); busy = true; int left = l.Count;
             foreach (var x in l)
             {
                 var e = x; e.IsHitTestVisible = false; var t = new TranslateTransform(); e.RenderTransform = t; t.BeginAnimation(TranslateTransform.XProperty, Slide(0, Wide, 190, In)); e.BeginAnimation(UIElement.OpacityProperty, Slide(1, 0, 190, In));

@@ -46,6 +46,7 @@ namespace MacShell
                 scrolling.IsRunning || bar.IsMouseCaptureWithin) return;
             if (shown == AppIndex.All)
             {
+                if (!preview && ((visibleWith ^ With) & 2) != 0) Files();
                 Old = false;
                 if (visiblePins != StartPins.List || visibleUsed != usedList || visibleFiles != fileList || visibleNew != StartNew.Count || visibleWith != With) RefreshGrid(true);
                 else RefreshIcons();
@@ -72,13 +73,27 @@ namespace MacShell
         int With { get { return (WithUsed ? 1 : 0) + (WithFiles ? 2 : 0); } }
         internal static List<AppEntry> PreviewFiles; // for the tests
         List<AppEntry> fileList, visibleFiles; bool reading, expandedFiles, keptFiles = true; int visibleNew, visibleWith;
+        // Check before painting a cached grid and again after a background read. Recent can
+        // still contain working shortcuts after Windows has stopped keeping the history.
+        bool AllowFiles(bool kept)
+        {
+            if (!WithFiles) { fileList = null; expandedFiles = false; return false; }
+            if (keptFiles != kept || (!kept && fileList == null))
+            {
+                keptFiles = kept; expandedFiles = false;
+                fileList = kept ? null : new List<AppEntry>();
+                Old = true;
+            }
+            return kept;
+        }
         void Files()
         {
-            if (!WithFiles) { fileList = null; return; } if (preview) { if (fileList != PreviewFiles) { fileList = PreviewFiles; RefreshGrid(true); } return; }
+            if (!AllowFiles(WithFiles && (preview || StartRecent.Kept))) return;
+            if (preview) { if (fileList != PreviewFiles) { fileList = PreviewFiles; RefreshGrid(true); } return; }
             if (reading) return; reading = true; int small = AppIndex.SmallPx, big = AppIndex.BigPx; var old = fileList;
             worker.Post(delegate
             {
-                List<AppEntry> l; bool kept = StartRecent.Kept;
+                List<AppEntry> l;
                 try { l = StartRecent.Find(Environment.GetFolderPath(Environment.SpecialFolder.Recent), 24); } catch (Exception e) { Log.Write("launcher recent: " + e.GetType().Name); l = new List<AppEntry>(); } // no path in the log
                 bool same = old != null && old.Select(a => a.Id).SequenceEqual(l.Select(a => a.Id));
                 if (!same) foreach (var a in l)
@@ -88,7 +103,11 @@ namespace MacShell
                     }
                 ui.BeginInvoke(DispatcherPriority.Background, new Action(delegate
                 {
-                    reading = false; if (disposed || (same && kept == keptFiles)) return; keptFiles = kept; if (WithFiles) fileList = same ? new List<AppEntry>(l) : l; Old = true; if (IsOpen) Again();
+                    reading = false;
+                    if (disposed || !AllowFiles(WithFiles && StartRecent.Kept)) return;
+                    if (fileList != old) { Files(); return; } // restored or disabled and re-enabled while reading
+                    if (same) return;
+                    fileList = l; Old = true; if (IsOpen) Again();
                 }));
             });
         }
@@ -207,6 +226,7 @@ namespace MacShell
         }
         IntPtr Proc(IntPtr h, int msg, IntPtr w, IntPtr l, ref bool handled)
         {
+            if (msg == 0x1A && IsOpen && !preview && WithFiles && keptFiles != StartRecent.Kept) Files(); // WM_SETTINGCHANGE
             if (msg == 0x020E && IsOpen && !filtered && open == null)
             { handled = true; Wheel((short)(w.ToInt64() >> 16)); }
             return IntPtr.Zero;

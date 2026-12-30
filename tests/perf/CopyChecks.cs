@@ -120,8 +120,33 @@ namespace MacShell
             }
             finally { Directory.Delete(dir, true); }
         }
+        // Synthetic window owners only. Do not terminate anything to check the scope of the command.
+        static void ForceChecks()
+        {
+            var a = new IntPtr(1); var b = new IntPtr(2); var c = new IntPtr(3);
+            var owners = new Dictionary<IntPtr, uint> { { a, 101 }, { b, 102 }, { c, 101 } };
+            Func<IntPtr[], IntPtr[], IntPtr[], DockModule.ForcePlan> plan = (selected, all, hung) =>
+                new DockModule.ForcePlan(selected, all, h => owners[h], h => hung.Contains(h), false);
+            var one = new[] { a }; var both = new[] { a, b }; var same = new[] { a, c };
+            var p = plan(one, both, one);
+            Check(!p.Confirm && p.Pids.Single() == 101 && p.Windows.Count == 1, "one hung window");
+            p = plan(both, both, one);
+            Check(p.Confirm && p.Pids.Single() == 101 && p.Windows.Count == 1, "a responsive process under the same icon would be ended");
+            p = plan(both, both, both);
+            Check(p.Confirm && p.Pids.Count == 2 && p.Windows.Count == 2, "two hung processes without a warning");
+            p = plan(same, same, one);
+            Check(p.Confirm && p.Pids.Single() == 101 && p.Windows.Count == 2, "a second window of the same process under the same icon");
+            p = plan(one, new[] { a, b, c }, one);
+            Check(p.Confirm && p.Pids.Single() == 101 && p.Windows.Count == 2 && p.Windows.ContainsKey(c), "a shared process under two icons");
+            Check(plan(both, both, new IntPtr[0]).Pids.Count == 0, "a window recovered while the menu was open");
+            p = new DockModule.ForcePlan(both, both, h => owners[h], h => false, true);
+            Check(p.Confirm && p.Pids.Count == 2, "Shift on responsive windows without a warning");
+            owners[a] = 0;
+            Check(plan(both, both, one).Pids.Count == 0, "unknown owner fell back to a healthy process");
+        }
         static void Copies()
         {
+            ForceChecks();
             Bin();
             News();
             Drags();
@@ -130,13 +155,21 @@ namespace MacShell
             Check(pair(@"C:\Blender\blender-launcher.exe", @"C:\Blender\blender.exe") && pair(@"C:\Blender\blender.exe", @"C:\Blender\blender.exe"), "a pinned starter does not know its program"); Check(!pair(@"C:\A\blender-launcher.exe", @"C:\B\blender.exe") && !pair(@"C:\A\other-launcher.exe", @"C:\A\blender.exe"), "a strange program under a pin");
             Func<DockPin, string, string, bool> own = (pin, id, args) => (bool)match.Invoke(null, new object[] { pin, new DockWin { Exe = pin.Target, Aumid = id, Args = args } }); var chrome = new DockPin { Target = @"C:\C\chrome.exe", Aumid = "Chrome" }; var second = new DockPin { Target = chrome.Target, Args = "--profile-directory=\"Profile 2\"" };
             Check(own(chrome, "Chrome", null) && !own(chrome, "Chrome.UserData.Profile2", second.Args) && own(second, "Chrome.UserData.Profile2", second.Args) && !own(second, "Chrome.UserData.Profile3", "--profile-directory=\"Profile 3\""), "profiles of a browser"); Check(new DockWin { Exe = chrome.Target, Aumid = "Chrome.UserData.Profile2" }.Key != new DockWin { Exe = chrome.Target, Aumid = "Chrome" }.Key, "profiles share an icon");
+            Check(!own(second, "Chrome", null) && !own(second, null, null), "a profile shortcut took the main window");
+            Check(own(second, "Chrome.UserData.Profile2", "\"--profile-directory=Profile 2\" --new-window"), "a quoted profile switch");
+            second.Aumid = "Chrome.UserData.Profile2";
+            Check(!own(second, "Chrome", null) && !own(second, "Chrome.UserData.Profile3", second.Args), "a profile pin took another profile");
+            Check(own(second, second.Aumid, null), "an exact profile ID without a relaunch command");
+            Check(own(new DockPin { Target = chrome.Target, Args = "--profile-directory=Default" }, "Chrome", null), "the default profile lost the main window");
             try
             {
                 var names = new[] { "one.blend", "two.blend", "three.blend", "three.blend" }; // two copies even with the same file
                 foreach (var n in names) made.Add(Process.Start(new ProcessStartInfo(exe, "copies-host " + n) { UseShellExecute = false, RedirectStandardInput = true }));
                 List<DockWin> l = null; var w = Stopwatch.StartNew(); while (w.ElapsedMilliseconds < 15000 && (l = DockShell.Scan().Where(x => x.Title.EndsWith(".blend")).ToList()).Count < names.Length) ToastPump(100);
                 Check(l.Count == names.Length && l.Select(x => x.Handle).Distinct().Count() == names.Length, "windows found: " + l.Count);
-                var d = new DockModule(); worker = new DockWorker(); Set(d, "worker", worker); Set(d, "mon", MonitorInfo.All()[0]); typeof(DockModule).GetMethod("Apply", Fields).Invoke(d, new object[] { l });
+                var d = new DockModule(); worker = new DockWorker(); Set(d, "worker", worker); Set(d, "mon", MonitorInfo.All()[0]);
+                Set(d, "ui", System.Windows.Threading.Dispatcher.CurrentDispatcher); Set(d, "iconPx", 52);
+                typeof(DockModule).GetMethod("Apply", Fields).Invoke(d, new object[] { l });
                 var apps = ((IEnumerable)Get(d, "apps")).Cast<object>().ToList(); Check(apps.Count == 1, "icons: " + apps.Count); var wins = (List<DockWin>)Get(apps[0], "Wins"); Check(wins.Count == names.Length, "windows of the icon: " + wins.Count);
                 IntPtr low = wins[2].Handle; Native.ShowWindow(low, Native.SW_MINIMIZE); ToastPump(400); Check(Native.IsIconic(low), "not minimised");
                 typeof(DockModule).GetMethod("OpenMenu", Fields).Invoke(d, new object[] { apps[0], true }); var menu = Get(d, "menu"); Check(menu != null, "no list");

@@ -36,7 +36,8 @@ namespace MacShell
         internal static string Number(string s)
         {
             s = (s ?? "").Trim(); if (Regex.Matches(s, @"\d+").Count != 1) return null;
-            var m = Regex.Match(s, @"^\(?(\d{1,6}\+?)\)?(?:$|\s+(?!(?:s|m|h|d|sec\w*|min\w*|hours?|days?|weeks?|months?|years?|сек\w*|мин\w*|час\w*|дн\w*|день|недел\w*|месяц\w*|год\w*|лет)\b)\p{L})", RegexOptions.IgnoreCase); if (!m.Success) m = Regex.Match(s, @"^[^\d]*(?::\s*|\()(\d{1,6}\+?)\)?$");
+            const string units = @"ms|s|m|h|hrs?|d|wks?|mos?|yrs?|sec\w*|min\w*|hours?|days?|weeks?|months?|years?|мс|с|м|ч|д|г|сек\w*|мин\w*|час\w*|дн\w*|день|нед|недел\w*|мес|месяц\w*|год\w*|лет";
+            var m = Regex.Match(s, @"^\(?(\d{1,6}\+?)\)?(?:$|\s+(?!(?:" + units + @")\b)\p{L})", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant); if (!m.Success) m = Regex.Match(s, @"^[^\d]*(?::\s*|\()(\d{1,6}\+?)\)?$");
             if (!m.Success) return null; string n = m.Groups[1].Value.TrimStart('0'); return n.Length == 0 || n == "+" ? null : n.TrimEnd('+').Length > 3 ? "999+" : n;
         }
         public static BitmapSource MarkOf(IntPtr h) { lock (all) { BitmapSource b; return marks.TryGetValue(h, out b) ? b : null; } }

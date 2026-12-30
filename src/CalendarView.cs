@@ -4,6 +4,8 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
 using System.Threading;
 using System.Windows;
 using System.Windows.Automation;
@@ -68,35 +70,87 @@ namespace MacShell
     // Decides when to remind, and shows the cards. An event may have its own reminders; the others get the one from the settings.
     class CalendarReminders : IDisposable
     {
-        internal class One { public CalEvent Event; public DateTime At; public string Key { get { return Event.Id + "|" + Event.Start.Ticks + "|" + At.Ticks; } } }
+        internal class One
+        {
+            public CalEvent Event; public DateTime AtUtc;
+            public DateTime At { get { return ICal.Wall(AtUtc); } }
+            public string Key { get { return Event.Id + "|" + Event.StartUtc.Ticks + "|" + AtUtc.Ticks; } }
+            public string Token { get { using (var hash = SHA256.Create()) return Convert.ToBase64String(hash.ComputeHash(Encoding.UTF8.GetBytes(Key))); } }
+        }
         const int Stay = 30000, Cards = 3; // longer than a message: it may be about something in ten minutes
-        List<One> plan = new List<One>(), waiting = new List<One>(); readonly HashSet<string> done = new HashSet<string>(); readonly List<BannerWindow> cards = new List<BannerWindow>(); readonly Dispatcher ui = Dispatcher.CurrentDispatcher; DateTime last; bool first = true, asking, disposed;
-        // Only the time up to which reminders were given, so that a restart neither repeats nor loses one.
+        List<One> plan = new List<One>(); readonly List<One> waiting = new List<One>(); readonly HashSet<string> done = new HashSet<string>();
+        readonly Dictionary<BannerWindow, string> cards = new Dictionary<BannerWindow, string>(); readonly Dispatcher ui = Dispatcher.CurrentDispatcher;
+        DateTime last, startup; bool first = true, asking, disposed;
+        // The first line is the original UTC checkpoint. Only hashes of reminders still awaiting delivery follow it.
+        readonly HashSet<string> resume = new HashSet<string>();
         static string FileName { get { return Path.Combine(Log.Dir, "calendar.txt"); } }
-        public CalendarReminders() { long t; try { string s = Exchange.Read(FileName); if (s != null && long.TryParse(s, NumberStyles.None, CultureInfo.InvariantCulture, out t) && t < DateTime.UtcNow.Ticks) last = new DateTime(t, DateTimeKind.Utc).ToLocalTime(); } catch (Exception) { } if (last == DateTime.MinValue) last = DateTime.Now; }
-        void Keep() { try { Exchange.Write(FileName, DateTime.UtcNow.Ticks.ToString(CultureInfo.InvariantCulture), false, false); } catch (Exception) { } }
+        public CalendarReminders()
+        {
+            last = DateTime.UtcNow;
+            try
+            {
+                var lines = (Exchange.Read(FileName) ?? "").Split('\n'); long t;
+                if (!long.TryParse(lines[0], NumberStyles.None, CultureInfo.InvariantCulture, out t) || t >= last.Ticks) return;
+                last = new DateTime(t, DateTimeKind.Utc); resume.UnionWith(lines.Skip(1).Where(s => s.Length == 44));
+            }
+            catch (Exception) { }
+        }
+        void Keep()
+        {
+            try
+            {
+                var lines = new[] { last.Ticks.ToString(CultureInfo.InvariantCulture) }.Concat(resume.Union(waiting.Select(o => o.Token)));
+                Exchange.Write(FileName, string.Join("\n", lines), false, false);
+            }
+            catch (Exception) { }
+        }
 
         internal static List<One> Times(IEnumerable<CalEvent> events, int minutes)
         {
             var l = new List<One>(); if (minutes < 0) return l;
-            foreach (var e in events) if (e.Alarms.Count > 0) l.AddRange(e.Alarms.Distinct().Select(a => new One { Event = e, At = a })); else if (!e.AllDay) l.Add(new One { Event = e, At = e.Start.AddMinutes(-minutes) });
-            return l.OrderBy(o => o.At).ToList();
+            foreach (var e in events) if (e.AlarmsUtc.Count > 0) l.AddRange(e.AlarmsUtc.Distinct().Select(a => new One { Event = e, AtUtc = a })); else if (!e.AllDay) l.Add(new One { Event = e, AtUtc = e.StartUtc.AddMinutes(-minutes) });
+            return l.OrderBy(o => o.AtUtc).ToList();
         }
-        static bool Late(One o, DateTime now) { return o.Event.AllDay ? now >= o.Event.End : now > (o.At > o.Event.Start ? o.At.AddMinutes(10) : o.Event.Start.AddMinutes(2)); }
-        public void Plan(List<CalEvent> events, DateTime now)
+        static bool Late(One o, DateTime utc) { return o.Event.AllDay ? utc >= ICal.Utc(o.Event.End) : utc > (o.AtUtc > o.Event.StartUtc ? o.AtUtc.AddMinutes(10) : o.Event.StartUtc.AddMinutes(2)); }
+        public void Plan(List<CalEvent> events, DateTime now, bool complete = true)
         {
-            plan = Times(events, Features.Config.CalendarRemind); minutes = Features.Config.CalendarRemind;
+            minutes = Features.Config.CalendarRemind; plan = Times(events, minutes); var utc = ICal.Utc(now);
+            // An organiser can change a meeting link without moving the event. Keep queue order, replace its contents.
+            if (waiting.Count > 0 || cards.Count > 0)
+            {
+                var fresh = plan.ToLookup(o => o.Key);
+                // This includes a banner hidden temporarily while the centre is open.
+                foreach (var c in cards.Where(p => !fresh.Contains(p.Value)).Select(p => p.Key).ToList()) { cards.Remove(c); c.Dispose(); }
+                for (int i = waiting.Count - 1; i >= 0; i--)
+                {
+                    var entry = fresh[waiting[i].Key].FirstOrDefault();
+                    if (entry == null) waiting.RemoveAt(i); else waiting[i] = entry;
+                }
+            }
             // The first list: what was due before the last run ended has been shown then. Later: an event just added gets its reminder at once only if it is near.
-            foreach (var o in plan.Where(x => x.At <= last && (first || x.Event.AllDay || x.Event.Start > now.AddHours(1)))) done.Add(o.Key);
-            var there = new HashSet<string>(plan.Select(o => o.Key)); waiting.RemoveAll(o => !there.Contains(o.Key)); first = false; Keep(); // moved or deleted in the meantime
+            if (first) startup = last; // keep the original checkpoint until all calendars have answered
+            var pending = new HashSet<string>(waiting.Select(o => o.Key));
+            foreach (var o in plan.Where(x => x.AtUtc <= last && (x.AtUtc <= startup || x.Event.AllDay || x.Event.StartUtc > utc.AddHours(1))))
+                if (!pending.Contains(o.Key) && (resume.Count == 0 || !resume.Contains(o.Token))) done.Add(o.Key);
+            if (complete) startup = DateTime.MinValue;
+            if (complete && resume.Count > 0) resume.IntersectWith(plan.Where(o => o.AtUtc <= last && !Late(o, utc)).Select(o => o.Token));
+            first = false; Keep();
         }
         int minutes = int.MinValue; // the setting that the plan was made with
         // What has become due since the last time.
-        internal List<One> Due(DateTime now) { var l = plan.Where(o => o.At <= now && !Late(o, now) && !done.Contains(o.Key)).ToList(); foreach (var o in l) done.Add(o.Key); last = now; return l; }
+        internal List<One> Due(DateTime now)
+        {
+            var utc = ICal.Utc(now); var pending = new HashSet<string>(waiting.Select(o => o.Key));
+            var l = plan.Where(o => o.AtUtc <= utc && !Late(o, utc) && !done.Contains(o.Key) && pending.Add(o.Key)).ToList();
+            if (resume.Count > 0) foreach (var o in l) resume.Remove(o.Token);
+            last = utc; waiting.AddRange(l);
+            if (waiting.RemoveAll(o => Late(o, utc)) > 0 || l.Count > 0) Keep();
+            return l;
+        }
         public bool Outdated { get { return minutes != Features.Config.CalendarRemind; } }
         public void Tick()
         {
-            var now = DateTime.Now; var l = Due(now); if (l.Count > 0) { waiting.AddRange(l); Keep(); } waiting.RemoveAll(o => Late(o, now)); Sweep(); if (waiting.Count == 0 || asking || cards.Count >= Cards) return;
+            Due(DateTime.UtcNow); Sweep(); if (waiting.Count == 0 || asking || cards.Count >= Cards) return;
             asking = true; ThreadPool.QueueUserWorkItem(delegate
             {
                 bool quiet = false; try { quiet = Quiet.On == true; } catch (Exception) { } // "Do Not Disturb" of Windows; it waits as long as it makes sense
@@ -108,21 +162,29 @@ namespace MacShell
             if (NotesModule.IsOpen || MonitorInfo.All().Any(m => m.Primary && Shell.IsFullscreen(m))) return; var now = DateTime.Now;
             while (waiting.Count > 0 && cards.Count < Cards)
             {
-                var e = waiting[0].Event; waiting.RemoveAll(o => o.Event == e || (o.Event.Id == e.Id && o.Event.Start == e.Start)); var c = new BannerWindow(null); cards.Add(c);
-                var t0 = new Toast { Key = "", View = "", Sender = "Календарь", Title = CalendarView.Title(e), Body = Say(e, now), Picture = CalendarView.Sheet(e.Start), Stay = Stay, Again = t => { t.Body = Say(e, DateTime.Now); return DateTime.Now <= e.Start.AddMinutes(2) || e.AllDay; }, Click = delegate { NotesModule.Show(e); } };
+                var alarm = waiting[0]; var e = alarm.Event; var c = new BannerWindow(null); cards.Add(c, alarm.Key);
+                var t0 = new Toast { Key = "", View = "", Sender = "Календарь", Title = CalendarView.Title(e), Body = Say(e, now), Picture = CalendarView.Sheet(e.Start), Stay = Stay, Again = t => { t.Body = Say(e, DateTime.Now); return !Late(alarm, DateTime.UtcNow); }, Click = delegate { NotesModule.Show(e); } };
                 var join = CalendarCard.Join(e); if (join != null && join.Meeting) { t0.Buttons.Add("Подключиться · " + join.Host); t0.Verb = delegate { CalendarCard.Browse(join.Url); }; } c.Show(t0, true);
+                if (!c.IsOpen) break;
+                Shown(e);
             }
+        }
+        internal void Shown(CalEvent e)
+        {
+            foreach (var o in waiting.Where(o => o.Event.Id == e.Id && o.Event.StartUtc == e.StartUtc)) done.Add(o.Key);
+            waiting.RemoveAll(o => done.Contains(o.Key)); Keep();
         }
         internal static string Say(CalEvent e, DateTime now)
         {
-            string s; int left = (int)Math.Ceiling((e.Start - now).TotalMinutes), days = (int)(e.Start.Date - now.Date).TotalDays;
+            string s; int left = (int)Math.Ceiling((e.StartUtc - ICal.Utc(now)).TotalMinutes), days = (int)(e.Start.Date - now.Date).TotalDays;
             string day = days == 0 ? "Сегодня" : days == 1 ? "Завтра" : e.Start.ToString("d MMMM, dddd", NotesWindow.Ru);
             if (e.AllDay) s = days < 0 ? "Идёт" + ", " + CalendarView.When(e, now.Date) : day + ", " + CalendarView.When(e, e.Start.Date);
             else s = (left < 0 ? "Уже началось" : left == 0 ? "Сейчас" : left < 60 ? "Через " + left + " " + (left % 10 == 1 && left != 11 ? "минуту" : left % 10 >= 2 && left % 10 <= 4 && (left < 12 || left > 14) ? "минуты" : "минут") : day) + ", " + CalendarView.When(e, e.Start.Date);
             return e.Place.Length > 0 ? s + "\n" + e.Place : s;
         }
-        void Sweep() { foreach (var c in cards.Where(c => c.Idle).ToList()) { cards.Remove(c); c.Dispose(); } }
-        public void Clear() { plan.Clear(); waiting.Clear(); done.Clear(); first = true; last = DateTime.Now; }
-        public void Dispose() { disposed = true; if (!first) Keep(); foreach (var c in cards) c.Dispose(); cards.Clear(); }
+        void Sweep() { foreach (var c in cards.Keys.Where(c => c.Idle).ToList()) { cards.Remove(c); c.Dispose(); } }
+        public void Unload() { plan.Clear(); waiting.Clear(); foreach (var c in cards.Keys) c.Dispose(); cards.Clear(); }
+        public void Clear() { Unload(); done.Clear(); resume.Clear(); first = true; last = DateTime.UtcNow; if (File.Exists(FileName)) Keep(); }
+        public void Dispose() { disposed = true; if (!first) Keep(); Unload(); }
     }
 }

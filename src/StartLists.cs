@@ -16,7 +16,7 @@ namespace MacShell
         {
             get
             {
-                try { return !Equals(Registry.GetValue(@"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced", "Start_TrackDocs", 1), 0); } catch (Exception) { return true; }
+                try { return !Equals(Registry.GetValue(@"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced", "Start_TrackDocs", 1), 0); } catch (Exception) { return false; }
             }
         }
         // On a worker thread.

@@ -34,11 +34,32 @@ namespace MacShell
         // "doing" stays in it when setting them was interrupted. Returns whether that is so, or null for a damaged file.
         internal static bool? Read(string s, Dictionary<string, int?> old, HashSet<string> set)
         {
-            if (s == null) return false; bool said = Regex.IsMatch(s, "\"set\"\\s*:");
-            foreach (var w in Ours) { var m = Regex.Match(s, "\"" + w.Key + "\"\\s*:\\s*(-?\\d+|null)"); if (m.Success) old[w.Key] = m.Groups[1].Value == "null" ? (int?)null : int.Parse(m.Groups[1].Value); }
-            if (Regex.IsMatch(s, "\"set\"\\s*:\\s*true")) set.UnionWith(Ours.Select(w => w.Key)); else { var m = Regex.Match(s, "\"set\"\\s*:\\s*\"([A-Za-z,]*)\""); if (m.Success) set.UnionWith(m.Groups[1].Value.Split(',').Where(k => Ours.Any(w => w.Key == k))); }
-            if (said ? set.All(old.ContainsKey) : old.Count == Ours.Length) { if (!said) set.UnionWith(old.Keys); return !said || s.Contains("\"doing\""); } // before 1.14 an interrupted one had no "set"
-            set.UnionWith(Ours.Select(w => w.Key)); return null; // any of them may be ours
+            if (s == null) return false;
+            foreach (var w in Ours)
+            {
+                var m = Regex.Match(s, "\"" + w.Key + "\"\\s*:\\s*(-?\\d+|null)(?=\\s*[,}])");
+                if (!m.Success) continue;
+                int value;
+                if (m.Groups[1].Value == "null") old[w.Key] = null;
+                else if (int.TryParse(m.Groups[1].Value, out value)) old[w.Key] = value;
+            }
+            var saved = Regex.Match(s, "\"set\"\\s*:\\s*(true|\"([A-Za-z,]*)\")(?=\\s*[,}])");
+            if (saved.Success)
+            {
+                string names = saved.Groups[2].Value;
+                if (saved.Groups[1].Value == "true") set.UnionWith(Ours.Select(w => w.Key));
+                else if (names.Length > 0) set.UnionWith(names.Split(','));
+                if (set.All(old.ContainsKey)) return s.Contains("\"doing\"");
+            }
+            else if (!Regex.IsMatch(s, "\"set\"\\s*:") && old.Count == Ours.Length)
+            {
+                set.UnionWith(old.Keys); return true; // interrupted before 1.14
+            }
+            // An incomplete "set" is not an empty list. Recover only switches with saved values
+            // when any are readable. With no usable values retain the old damaged-file fallback.
+            set.Clear();
+            set.UnionWith(old.Count > 0 ? (IEnumerable<string>)old.Keys : Ours.Select(w => w.Key));
+            return null;
         }
         internal static string Text(Dictionary<string, int?> old, HashSet<string> set, bool doing = false) { return "{\r\n" + string.Join("", Ours.Where(w => old.ContainsKey(w.Key)).Select(w => "  \"" + w.Key + "\": " + (old[w.Key].HasValue ? old[w.Key].ToString() : "null") + ",\r\n")) + (doing ? "  \"doing\": 1,\r\n" : "") + "  \"set\": \"" + string.Join(",", Ours.Select(w => w.Key).Where(set.Contains)) + "\"\r\n}\r\n"; }
 
@@ -64,8 +85,11 @@ namespace MacShell
                         foreach (var w in next) set.Add(w.Key); Exchange.Write(Backup, Text(old, set, true), false);
                         foreach (var w in next) { object v = k.GetValue(w.Key); if (!(v is int) || (int)v != w.Value) { k.SetValue(w.Key, w.Value, RegistryValueKind.DWord); changed = true; } }
                     }
+                    // Keep "doing" on disk if any registry write fails, so the next pass retries.
+                    if (set.Count > 0) { string t = Text(old, set); if (t != s || next.Count > 0) Exchange.Write(Backup, t, false); }
+                    else if (File.Exists(Backup)) File.Delete(Backup);
                 }
-                finally { if (set.Count > 0) { string t = Text(old, set); if (t != s) Exchange.Write(Backup, t, false); } else if (File.Exists(Backup)) File.Delete(Backup); if (changed) Tell(); }
+                finally { if (changed) Tell(); }
             }
         }
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr SendMessageTimeout(IntPtr h, int m, IntPtr w, string l, int flags, int ms, out IntPtr r);

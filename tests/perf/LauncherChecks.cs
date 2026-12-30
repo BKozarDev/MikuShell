@@ -349,6 +349,12 @@ namespace MacShell
             check(cells[groups[All].First].App == last2 && groups[All].Count == 74, "new programs first"); var file = cells[groups[Recent].First]; pressed = file; pressAt = new Point(50, 50); down = true; PanOrDrag(new Point(50, 90)); check(!dragging && panning, "a file can be pinned as a program"); pressed = null; down = panning = false; StopScroll();
             if (groups[Recent].More) { ToggleGroup(Recent); check(groups[Recent].Count == 12 && !expandedUsed, "all files"); ToggleGroup(Recent); }
             if (gpu) check(stage.HeadingsAt(scroll, groups.Select(g => g.Top).ToArray()), "heading of the files"); ScrollTo(groups[Frequent].Top, false); pump(60); if (!gpu) snapshot(panel, pre + "-files"); ScrollTo(groups[All].Top, false); pump(60); if (!gpu) snapshot(panel, pre + "-new");
+            OpenOn(m); pump(250); var restoreFiles = Reopen();
+            check(!AllowFiles(false), "Windows stopped tracking but a read was scheduled"); Again();
+            check(!cells.Any(c => c.Where == "recent") && groups[Recent].Total == 0 && Empty(Recent).Contains("Windows"), "recent files visible without history");
+            restoreFiles(this);
+            check(groups[Recent].Total == 0 && !AllowFiles(false), "reopening restored stale files");
+            Files(); check(groups[Recent].Total == 12, "recent files missing after enabling history"); Close(false);
             last2.New = false; PreviewFiles = null; Files(); RefreshGrid(false); ScrollTo(0, false); check(groups[Recent].Art == null && groups[All].Count == 74, "switched off again");
             if (stage != null) stage.Cool();
             OpenOn(m); pump(260);

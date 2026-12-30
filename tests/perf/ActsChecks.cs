@@ -37,9 +37,15 @@ namespace MacShell
             try
             {
                 Check(!NotesMuted.Has("a b\\c.exe") && !NotesMuted.Named("") && !NotesMuted.Has(null), "nobody at first"); NotesMuted.Set("a b\\c.exe", "Моя программа", true); NotesMuted.Set("Two", "Two", true); NotesMuted.Forget(); Check(NotesMuted.Has("A B\\c.exe") && NotesMuted.Named("моя программа") && NotesMuted.List.Count == 2, "kept"); NotesMuted.Set("a b\\c.exe", "", false); NotesMuted.Forget(); Check(!NotesMuted.Named("Моя программа") && NotesMuted.Has("two"), "back");
-                var t = new Toast { Sender = "Chat", Title = "Имя", Body = "Привет,\nкак дела\nчерез Chat" }; var l = new List<Note> { new Note { Id = 1, Name = "chat", Title = "Имя", Body = "Привет, как  дела", Time = DateTime.Now.AddMinutes(-1) }, new Note { Id = 2, Name = "Chat", Title = "Имя", Body = "Привет, как дела", Time = DateTime.Now }, new Note { Id = 3, Name = "Chat", Title = "Имя", Body = "Другое", Time = DateTime.Now.AddMinutes(1) }, new Note { Id = 4, Name = "Other", Title = "Имя", Body = "Привет, как дела", Time = DateTime.Now.AddMinutes(1) } };
+                var t = new Toast { Sender = "Chat", Title = "Имя", Body = "Привет,\nкак дела", Attribution = "через Chat" }; var l = new List<Note> { new Note { Id = 1, Name = "chat", Title = "Имя", Body = "Привет, как  дела", Time = DateTime.Now.AddMinutes(-1) }, new Note { Id = 2, Name = "Chat", Title = "Имя", Body = "Привет, как дела", Time = DateTime.Now }, new Note { Id = 3, Name = "Chat", Title = "Имя", Body = "Другое", Time = DateTime.Now.AddMinutes(1) }, new Note { Id = 4, Name = "Other", Title = "Имя", Body = "Привет, как дела", Time = DateTime.Now.AddMinutes(1) } };
                 Check(BannerWindow.Find(new Toast { Sender = "Chat", Title = "Имя", Body = "Другое" }, new List<Note> { l[2], new Note { Id = 5, Name = "Chat", Title = "Имя", Body = "Другое", Time = DateTime.Now } }) == null && BannerWindow.Find(new Toast { Sender = "Chat", Title = "Имя", Body = "Текст" }, new List<Note> { new Note { Id = 6, Name = "Chat", Title = "Имя", Body = "", Time = DateTime.Now } }) == null, "two alike, or one without its text");
                 Check(BannerWindow.Find(t, l).Id == 2 && BannerWindow.Find(new Toast { Sender = "Chat", Title = "Кто", Body = "Привет" }, l) == null, "which one it is");
+                var next = new Toast { Sender = "Chat", Title = "Анна", Body = "Давайте завтра", Reply = true };
+                var pending = new List<Note> { new Note { Id = 10, Name = "Chat", Title = "Анна", Body = "Да", Time = DateTime.Now.AddSeconds(-5), Acts = Acts(ChatToast) } };
+                Check(BannerWindow.Find(next, pending) == null, "a prefix directs the reply to another chat");
+                pending.Add(new Note { Id = 11, Name = "Chat", Title = "Анна", Body = next.Body, Time = DateTime.Now, Acts = Acts(ChatToast) });
+                Check(BannerWindow.Find(next, pending) == pending[1], "the complete message arrived later");
+                next.Body = "Да\nчерез Chat"; Check(BannerWindow.Find(next, pending) == null, "a line in the message was mistaken for a source");
             }
             finally { File.Delete(f); File.Delete(f + ".bak"); NotesMuted.Forget(); }
             There("acts-there");
@@ -56,8 +62,10 @@ namespace MacShell
 
         class ActNotes : SomeNotes
         {
-            public readonly List<string> Did = new List<string>(); public bool Works = true; public int Slow;
-            public override bool Act(Note n, NoteButton b, string reply) { System.Threading.Thread.Sleep(Slow); lock (Did) Did.Add(n.Id + ":" + (b == null ? "open" : b.Args) + (reply == null ? "" : "=" + reply)); return Works; }
+            public readonly List<string> Did = new List<string>(); public bool Works = true; public int Slow; public volatile bool Denied;
+            public readonly System.Threading.ManualResetEventSlim Allow = new System.Threading.ManualResetEventSlim(true);
+            public override NotesAnswer Read(List<Note> known) { return Denied ? new NotesAnswer() : base.Read(known); }
+            public override bool Act(Note n, NoteButton b, string reply) { Allow.Wait(5000); System.Threading.Thread.Sleep(Slow); lock (Did) Did.Add(n.Id + ":" + (b == null ? "open" : b.Args) + (reply == null ? "" : "=" + reply)); return Works; }
             public override void Remove(List<uint> ids) { lock (All) All.RemoveAll(n => ids.Contains(n.Id)); lock (Did) Did.Add("removed " + string.Join(",", ids)); }
             public override void Open(string app) { lock (Did) Did.Add("program " + app); }
             public override System.Windows.Media.Imaging.BitmapSource Icon(string app, int px) { return null; }
@@ -89,11 +97,36 @@ namespace MacShell
                         fill(); ((System.Collections.IDictionary)Get(w, "gone")).Clear(); w.Refresh(); wait("again", () => w.List.Children.Count == 3); click(named(w.List, "Ответить…")); ToastPump(50); typeof(NotesWindow).GetMethod("Escape", Fields).Invoke(w, null); Check(box() == null && w.IsOpen && named(w.List, "Ответить…") != null, "Esc ends the reply only");
                         int patience = ReplyBox.Patience; ReplyBox.Patience = 200; s.Slow = 600; click(named(w.List, "Ответить…")); box().Box.Text = "x"; click(named(box(), "Отправить")); ToastPump(350); Check(!named(box(), "Отправить").IsEnabled && Children<MacText>(box()).Any(t => t.Text.StartsWith("Программа пока")), "a second time while the program is slow"); wait("a slow program", () => box() == null && w.Settled); ReplyBox.Patience = patience; s.Slow = 0; Check(s.Take() == "1:send=x removed 1", "slow, but once");
                         // The panel closes: what was typed stays, and a failure is told.
-                        fill(); ((System.Collections.IDictionary)Get(w, "gone")).Clear(); w.Refresh(); wait("again", () => w.List.Children.Count == 3); click(named(w.List, "Ответить…")); box().Box.Text = "Потом"; w.Close(); ToastPump(500); open(); click(named(w.List, "Ответить…")); Check(box().Text == "Потом", "the draft is lost"); var lost = ReplyBox.Lost; Note which = null; ReplyBox.Lost = n => which = n; s.Works = false; s.Slow = 500; click(named(box(), "Отправить")); w.Close(); ToastPump(350); open(); Check(named(w.List, "Отправляется…") != null, "it can be sent twice"); wait("a failure after closing", () => which != null); ReplyBox.Lost = lost; Check(which.Id == 1 && ReplyBox.Drafts[1] == "Потом", "a failure without the text"); ReplyBox.Drafts.Clear(); s.Works = true; s.Slow = 0; s.Take(); w.Close(); ToastPump(400); open();
+                        fill(); ((System.Collections.IDictionary)Get(w, "gone")).Clear(); w.Refresh(); wait("again", () => w.List.Children.Count == 3); click(named(w.List, "Ответить…")); box().Box.Text = "Потом"; w.Close(); ToastPump(500); open(); click(named(w.List, "Ответить…")); Check(box().Text == "Потом", "the draft is lost");
+                        var lost = ReplyBox.Lost; Note which = null; ReplyBox.Lost = n => which = n; s.Works = false; s.Allow.Reset();
+                        try
+                        {
+                            click(named(box(), "Отправить")); w.Close(); ToastPump(350); open();
+                            Check(named(w.List, "Отправляется…") != null, "it can be sent twice"); s.Allow.Set();
+                            wait("a failure after closing", () => which != null);
+                            Check(which.Id == 1 && ReplyBox.Drafts[1] == "Потом", "a failure without the text");
+                            var retry = named(w.List, "Ответить…"); Check(retry != null && retry.IsEnabled && named(w.List, "Отправляется…") == null, "retry stays disabled after a failure");
+                            click(retry); Check(box().Text == "Потом", "the restored answer is empty"); box().Cancel();
+                        }
+                        finally { s.Allow.Set(); ReplyBox.Lost = lost; s.Works = true; }
+                        s.Take(); w.Close(); ToastPump(400); open();
                         click(named(w.List, "Открыть")); wait("a button that opens", () => !w.IsOpen && s.Did.Count == 2); Check(s.Take() == "2:open removed 2", "a button that opens"); open(); click(named(w.List, "Чат, открыть программу")); wait("the notification itself", () => s.Did.Count == 2); Check(s.Take() == "1:open removed 1", "the notification itself"); fill(); ((System.Collections.IDictionary)Get(w, "gone")).Clear(); open(); s.Works = false; click(named(w.List, "Почта, открыть программу")); wait("it does not get there", () => s.Did.Count == 3); string did = s.Take(); Check(did.Contains("2:open") && did.Contains("program Test.Mail"), "then the program: " + did); s.Works = true;
                         fill(); ((System.Collections.IDictionary)Get(w, "gone")).Clear(); open(); click(named(w.List, "Старая, открыть программу")); wait("one without buttons", () => s.Did.Count == 2); Check(s.Take().Contains("program Test.Old"), "one without buttons");
                         fill(); ((System.Collections.IDictionary)Get(w, "gone")).Clear(); open(); click(named(w.List, "Чат: ещё")); var menu = (DockMenu)Get(w, "menu"); Check(menu != null, "no menu"); var rows = Children<MacText>((DependencyObject)((Window)Get(menu, "w")).Content).Select(t => t.Text).Where(t => t.Length > 0).ToList(); Check(rows.SequenceEqual(new[] { "Чат", "Без звука", "Открыть программу", "Не показывать уведомления этой программы", "Уведомления в параметрах Windows…", "Убрать" }), "menu: " + string.Join(",", rows)); Snapshot((FrameworkElement)((Window)Get(menu, "w")).Content, "acts-menu-" + palette, 1);
                         for (int i = 0; i < 3; i++) menu.Move(1); menu.Run(); ToastPump(200); Check(NotesMuted.Has("Test.App") && w.List.Children.Count == 2 && Get(w, "menu") == null, "silence"); Snapshot(w.Face, "acts-muted-" + palette, 1); w.Refresh(); ToastPump(300); Check(w.List.Children.Count == 2, "it comes back by itself"); click(named(Get(w, "muted"), "Снова показывать уведомления: Чат")); wait("the way back", () => w.List.Children.Count == 3); Check(!NotesMuted.Has("Test.App") && ((Panel)Get(w, "muted")).Children.Count == 0, "the way back");
+                        var seen = new HashSet<uint>(); w.Presented = l => seen.UnionWith(l.Select(n => n.Id));
+                        var incoming = new Toast { Sender = "Почта", Title = "Новости", Body = "Завтра" };
+                        click(named(w.List, "Ответить…")); box().Box.Text = "Черновик";
+                        lock (s.All) s.All.Add(new Note { Id = 4, App = "Test.Mail", Name = incoming.Sender, Title = incoming.Title, Body = incoming.Body, Time = DateTime.Now });
+                        w.Refresh(); wait("new mail in the background", () => ((NotesAnswer)Get(w, "answer")).List.Count == 4);
+                        Check(!seen.Contains(4) && !w.Listed(incoming), "the editor hid an unseen notification");
+                        click(named(w.List, "Старая: убрать")); wait("the neighbouring card", () => w.Settled && named(w.List, "Почта: убрать все") != null);
+                        Check(seen.Contains(4) && w.Listed(incoming), "a message in the refreshed list remains unread");
+                        click(named(w.List, "Ответить…")); Check(box().Text == "Черновик", "removing another card lost the draft"); box().Box.Text = "Ещё текст";
+                        click(named(w.List, "Почта: убрать все")); wait("the neighbouring group", () => w.Settled && w.List.Children.Count == 1);
+                        click(named(w.List, "Ответить…")); Check(box().Text == "Ещё текст", "removing another group lost the draft"); box().Cancel();
+                        s.Denied = true; w.Refresh(); wait("the calendar without access", () => w.Settled && w.List.Children.Count == 0);
+                        Check(!w.Listed(new Toast { Sender = "Чат", Title = "Анна", Body = "Идём обедать?" }), "a calendar without access suppressed a card"); s.Denied = false;
                     }
                     finally { w.Dispose(); }
                 }
@@ -108,7 +141,16 @@ namespace MacShell
             ask("text Привет 3"); wait("what was typed there", () => b.Text == "Привет" && (int)Get(b, "at") == 3 && named(b, "Отправить").IsEnabled); b.Mirror(new ToastReader.Typed { Text = "Привет", At = 3, Keys = true }); ToastPump(30); Snapshot(face(c), "acts-typed", 2); b.Mirror(new ToastReader.Typed { Text = "Скоро буду, подождите меня у входа, там где в прошлый раз", At = 57, Keys = true }); ToastPump(60); Snapshot(face(c), "acts-typed-long", 2); b.Mirror(new ToastReader.Typed { Text = "Привет", At = 1, Length = 3, Keys = true }); ToastPump(60); Snapshot(face(c), "acts-typed-mark", 2); b.Mirror(new ToastReader.Typed { Text = "Скоро буду, подождите меня у входа, там где в прошлый раз", At = 20, Length = 35, Keys = true }); ToastPump(60); Snapshot(face(c), "acts-typed-marks", 2);
             ToastPump(4500); Check(ask("caret").EndsWith(" Привет") && card("Chat") == c, "the text there has changed"); click(named(b, "Отправить")); wait("sent through it", () => ask("got") == "Привет" && card("Chat") == null); Check(natives() == was && Get(c, "keys") == null, "after a reply through Windows");
             ToastPump(5600); ask("text x 0"); ask("put typed Late"); wait("a card", () => card("Late") != null); ToastPump(500); c = card("Late"); click(named(face(c), "Ответить…")); ToastPump(200); b = (ReplyBox)Get(c, "writing"); ask("text Опоздал 7"); wait("typed", () => b.Text == "Опоздал"); ask("take typed"); wait("Windows closes it", () => (bool)Get(b, "over")); ToastPump(100); Snapshot(face(c), "acts-typed-over", 2); Check(card("Late") == c && b.Text == "Опоздал" && !named(b, "Отправить").IsEnabled, "the text is lost with the toast"); b.Cancel(); wait("closed", () => card("Late") == null);
-            ToastPump(5600); ask("put typed Esc"); wait("a card", () => card("Esc") != null); ToastPump(500); c = card("Esc"); click(named(face(c), "Ответить…")); ToastPump(200); b = (ReplyBox)Get(c, "writing"); b.Cancel(); wait("Esc puts it away", () => card("Esc") == null && ask("dismissed typed") == "1"); ask("take all"); Console.WriteLine("  the card: a reply through the toast of Windows");
+            ToastPump(5600); ask("put typed Esc"); wait("a card", () => card("Esc") != null); ToastPump(500); c = card("Esc"); click(named(face(c), "Ответить…")); ToastPump(200); b = (ReplyBox)Get(c, "writing"); b.Cancel(); wait("Esc puts it away", () => card("Esc") == null && ask("dismissed typed") == "1"); ask("take all");
+            ToastPump(500); ask("put typed Old"); wait("a reused view", () => card("Old") != null); ToastPump(500); c = card("Old"); click(named(face(c), "Ответить…"));
+            b = (ReplyBox)Get(c, "writing"); ask("text Черновик 8"); wait("a draft in Windows", () => b.Text == "Черновик");
+            string oldKey = c.Answering; ask("put typed Replacement"); wait("the view has changed owner", () => card("Replacement") != null && (bool)Get(b, "over"));
+            Check(!named(b, "Отправить").IsEnabled && b.Text == "Черновик" && Get(c, "keys") == null, "a reply followed the reused view");
+            var reader = (ToastReader)Get(c, "reader"); var other = card("Replacement"); ToastPump(400); click(named(face(other), "Ответить…"));
+            var second = (ReplyBox)Get(other, "writing"); ask("text Другой 6"); wait("typing in the new field", () => second.Text == "Другой");
+            var sent = new TaskCompletionSource<bool>(); reader.Send(oldKey, ok => sent.SetResult(ok)); wait("stale send", () => sent.Task.IsCompleted);
+            Check(!sent.Task.Result && ask("got") == "Привет", "an old button sent the new answer");
+            b.Cancel(); second.Cancel(); ask("take all"); Console.WriteLine("  the card: a reply through the toast of Windows");
         }
         // The stand-in for the window of Windows shows a toast with a field; the reply is typed in our card.
         static void CardReply(ActNotes s, Action fill, Action<string, Func<bool>> wait, Func<object, string, MenuBarModule.FlatButton> named, Action<ButtonBase> click)
@@ -124,7 +166,8 @@ namespace MacShell
                 s.Works = false; click(named(b, "Отправить")); wait("a failure", () => named(b, "Отправить").IsEnabled); Check(b.Text == "Скоро буду" && s.Take() == "11:send=Скоро буду", "the text is lost"); s.Works = true; click(named(b, "Отправить")); wait("sent", () => card("One") == null && s.Did.Count == 2); Check(s.Take() == "11:send=Скоро буду removed 11" && !NotesFocus.Held(c.Handle) && natives == 0, "after the reply");
                 wait("quiet", () => cards.All(i => i.Idle)); ToastPump(5200); list(13, "Three"); ask("put reply Three"); wait("a card", () => card("Three") != null && Get(card("Three"), "note") != null); ToastPump(400); c = card("Three"); click(named(face(c), "Ответить…")); ToastPump(100); ((ReplyBox)Get(c, "writing")).Cancel(); ToastPump(100); Check(card("Three") == c && named(face(c), "Ответить…") != null && !NotesFocus.Held(c.Handle), "Esc in the card"); click(named(face(c), "Ответить…")); ToastPump(50); ((ReplyBox)Get(c, "writing")).Box.Text = "Да"; click(named(Get(c, "writing"), "Отправить")); wait("sent while Windows has it", () => ask("dismissed reply") == "1" && card("Three") == null); ask("take all"); s.Take();
                 ToastPump(5200); ask("put reply Unknown"); wait("a card", () => card("Unknown") != null); ToastPump(1400); int was = natives; click(named(face(card("Unknown")), "Ответить…")); wait("not in the list: Windows shows it", () => natives > was); ask("take all"); ToastPump(5600);
-                Typed(ask, wait, named, click, card, face, () => natives, stack); ToastPump(5600);
+                lock (s.All) s.All.Add(new Note { Id = 14, App = "Test.App", Name = "Test", Title = "Chat", Body = "Text of", Time = DateTime.Now, Acts = Acts(ChatToast) });
+                Typed(ask, wait, named, click, card, face, () => natives, stack); Check(s.Take() == "", "a prefix match used the activator"); ToastPump(5600);
                 was = natives; NotesMuted.Set("Test.App", "Test", true); ask("put message Silent"); ToastPump(1500); Check(card("Silent") == null && natives == was, "a silenced program shows a card"); NotesMuted.Set("Test.App", "Test", false); ask("take all"); Console.WriteLine("  the card: reply, failure, Esc, silence");
             }
             finally { toasts.Stop(); stack.Dispose(); NotesToasts.TestClass = NotesToasts.TestTitle = null; BannerRow.Gone(); host.StandardInput.Close(); if (!host.WaitForExit(3000)) host.Kill(); }

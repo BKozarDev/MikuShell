@@ -513,7 +513,7 @@ namespace MacShell
             foreach (var i in apps) { for (int n = 0; n < i.Wins.Count; n++) order[i.Wins[n].Handle] = each ? slot++ : n; i.Wins = new List<DockWin>(); }
             foreach (var w in list)
             {
-                Item hit = apps.FirstOrDefault(i => i.Pin != null && w.Aumid != null && Same(i.Pin.Aumid, w.Aumid)) ?? apps.FirstOrDefault(i => i.Pin != null && Match(i.Pin, w));
+                Item hit = apps.FirstOrDefault(i => i.Pin != null && Same(i.Pin.Aumid, w.Aumid) && SameProfile(i.Pin, w)) ?? apps.FirstOrDefault(i => i.Pin != null && Match(i.Pin, w));
                 if (hit == null)
                 {
                     string key = w.Key;
@@ -569,12 +569,29 @@ namespace MacShell
         Item First(Item i) { return i.Of == null ? i : apps.FirstOrDefault(a => a.Token == i.Of) ?? i; }
 
         static bool Same(string a, string b) { return a != null && b != null && string.Equals(a, b, StringComparison.OrdinalIgnoreCase); }
+        // A shortcut may have only the generic browser ID and a profile switch.
+        static string ProfileDirectory(string args)
+        {
+            if (args == null || args.IndexOf("--profile-directory", StringComparison.OrdinalIgnoreCase) < 0) return null;
+            var m = Regex.Match(args, "(?:^|\\s)(?:\"--profile-directory=([^\"]+)\"|--profile-directory(?:=|\\s+)(?:\"([^\"]+)\"|(\\S+)))", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+            return m.Success ? m.Groups[1].Value + m.Groups[2].Value + m.Groups[3].Value : null;
+        }
+        static bool SameProfile(DockPin p, DockWin w)
+        {
+            bool pin = Profile(p.Aumid), window = Profile(w.Aumid);
+            if (pin && window) return Same(p.Aumid, w.Aumid);
+            string a = ProfileDirectory(p.Args), b = ProfileDirectory(w.Args);
+            if (a != null && b != null) return Same(a, b);
+            if (pin || window) return false;
+            // Chrome's primary window normally has no relaunch arguments.
+            return (a == null || Same(a, "Default")) && (b == null || Same(b, "Default"));
+        }
         static bool Match(DockPin p, DockWin w)
         {
             // Packaged apps and installed web apps have their own identity, whatever the exe is.
             if (w.Aumid != null && (w.Aumid.Contains("!") || w.Aumid.Contains("_crx_"))) return false;
             if (p.Target == null) return false;
-            if (Profile(w.Aumid) && !(p.Args != null && w.Args != null && Same(p.Args.Trim(), w.Args.Trim()))) return false; // another profile of the browser, unless the pin starts just this one
+            if (!SameProfile(p, w)) return false;
             string file = Path.GetFileName(p.Target);
             if (Same(file, "Update.exe") && p.Args != null)
             {
@@ -1157,7 +1174,8 @@ namespace MacShell
                     m.Add(null);
                 }
                 m.Add(new DockMenu.Entry(mac ? "Завершить" : i.Wins.Count == 1 ? "Закрыть окно" : "Закрыть все окна", delegate { foreach (var w in i.Wins) Shell.Close(w.Handle); }));
-                if (CanForce(i)) m.Add(new DockMenu.Entry("Завершить принудительно", delegate { Force(i); }));
+                bool shift = (DockNative.GetAsyncKeyState(0x10) & 0x8000) != 0;
+                if (CanForce(i, shift)) m.Add(new DockMenu.Entry("Завершить принудительно", delegate { Force(i, shift); }));
                 if (group.Count > i.Wins.Count) m.Add(new DockMenu.Entry("Закрыть все окна", delegate { foreach (var w in group) Shell.Close(w.Handle); }));
             }
         }

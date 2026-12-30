@@ -20,7 +20,12 @@ namespace MacShell
     // One time that something takes place, in the time of this PC. All day: Start and End are dates, End is the first day after it.
     class CalEvent
     {
-        public string Id = "", Title = "", Place = ""; public bool AllDay; public DateTime Start, End; public int Calendar; public List<DateTime> Alarms = new List<DateTime>(); public CalDetails Info; // null: nothing but that
+        public string Id = "", Title = "", Place = ""; public bool AllDay; public DateTime Start, End; public int Calendar; public CalDetails Info; // null: nothing but that
+        // A wall time can occur twice. Keep the original instant for timed events and for every alarm.
+        internal DateTime? Instant;
+        internal DateTime StartUtc { get { return Instant ?? ICal.Utc(Start); } }
+        internal readonly List<DateTime> AlarmsUtc = new List<DateTime>();
+        public IEnumerable<DateTime> Alarms { get { return AlarmsUtc.Select(ICal.Wall); } }
         public bool On(DateTime day) { return Start < day.AddDays(1) && (End > day || Start >= day); }
     }
 
@@ -256,9 +261,10 @@ namespace MacShell
                     {
                         if (t < a || t > b || s.ExceptDays.Contains(t.Date.Ticks) || (s.Except.Count > 0 && s.Except.Contains(s.Mark(t)))) continue;
                         var e = new CalEvent { Id = s.Id, Title = s.Title, Place = s.Place, Info = s.Info, AllDay = s.AllDay, Calendar = calendar };
-                        if (s.AllDay) { e.Start = t.Date; e.End = t.Date + s.Long; } else { var u = s.Zone.Utc(t); e.Start = Local(u, here); e.End = Local(u + s.Long, here); }
+                        if (s.AllDay) { e.Start = t.Date; e.End = t.Date + s.Long; } else { var u = s.Zone.Utc(t); e.Instant = u; e.Start = Local(u, here); e.End = Local(u + s.Long, here); }
                         if (e.Start >= to || (e.End <= from && e.Start < from)) continue;
-                        foreach (var x in s.Alarms) e.Alarms.Add(x.At.HasValue ? Local(x.At.Value, here) : (x.FromEnd ? e.End : e.Start) + x.Before);
+                        foreach (var x in s.Alarms)
+                            e.AlarmsUtc.Add(x.At ?? (e.AllDay ? Utc((x.FromEnd ? e.End : e.Start) + x.Before) : e.StartUtc + (x.FromEnd ? s.Long : TimeSpan.Zero) + x.Before));
                         l.Add(e);
                     }
                 }
@@ -267,6 +273,8 @@ namespace MacShell
         }
         internal static List<CalEvent> Sort(IEnumerable<CalEvent> l) { return l.OrderBy(e => e.Start.Date).ThenBy(e => !e.AllDay).ThenBy(e => e.Start).ThenBy(e => e.End).ThenBy(e => e.Title, StringComparer.CurrentCulture).ToList(); }
         static DateTime Local(DateTime utc, TimeZoneInfo here) { return DateTime.SpecifyKind(TimeZoneInfo.ConvertTimeFromUtc(utc, here), DateTimeKind.Unspecified); }
+        internal static DateTime Wall(DateTime utc) { return Local(utc, Here); }
+        internal static DateTime Utc(DateTime t) { return t.Kind == DateTimeKind.Unspecified ? CalZone.Of(Here).Utc(t) : t.ToUniversalTime(); }
 
         // 20261229, 20261229T100000 or 20261229T100000Z
         internal static bool Time(string s, out DateTime t, out bool date, out bool utc)
@@ -401,12 +409,14 @@ namespace MacShell
         {
             if (timer == null) return; timer.Stop(); timer = null; Features.Changed -= Check; run++; busy = false; held = new List<Held>(); pages.Clear(); stamp = DateTime.MinValue; if (reminders != null) reminders.Dispose(); reminders = null;
         }
-        static void Tick() { try { Check(); if (held.Count == 0) return; if (DateTime.UtcNow >= next) Load(); Plan(false); reminders.Tick(); } catch (Exception e) { Log.Write("calendar: " + e.GetType().Name); } }
+        static void Tick() { try { Check(); if (held.Count == 0) return; if (DateTime.UtcNow >= next) Load(); Plan(false); if (held.Any(h => h.Data != null)) reminders.Tick(); } catch (Exception e) { Log.Write("calendar: " + e.GetType().Name); } }
         // The settings window, a process of its own, has added or removed an address.
         static void Check()
         {
             if (timer == null) return; var at = CalendarLinks.Stamp(); if (at == stamp) return; stamp = at; run++; busy = false; fails = 0;
-            var old = held; held = CalendarLinks.Load().Select(l => old.FirstOrDefault(h => h.Url == l.Url) ?? new Held { Url = l.Url }).ToList(); pages.Clear(); if (held.Count == 0) reminders.Clear(); else Load(); Tell();
+            var old = held; held = CalendarLinks.Load().Select(l => old.FirstOrDefault(h => h.Url == l.Url) ?? new Held { Url = l.Url }).ToList(); pages.Clear();
+            // Stop reminders for removed calendars immediately, even while the remaining ones are offline.
+            if (held.Count == 0) reminders.Clear(); else { Plan(true); Load(); } Tell();
         }
         static void Tell() { var c = Changed; if (c != null) c(); }
         // The panel was opened: what is older than a minute is asked for again.
@@ -431,7 +441,10 @@ namespace MacShell
         }
         static void Plan(bool now)
         {
-            if (reminders == null || (!now && !reminders.Outdated && DateTime.UtcNow - planned < TimeSpan.FromHours(1)) || held.All(h => h.Data == null)) return; planned = DateTime.UtcNow; var t = DateTime.Now; reminders.Plan(Between(t.AddDays(-1), t.AddDays(30)), t);
+            if (reminders == null || (!now && !reminders.Outdated && DateTime.UtcNow - planned < TimeSpan.FromHours(1))) return;
+            planned = DateTime.UtcNow;
+            if (held.All(h => h.Data == null)) { reminders.Unload(); return; }
+            var t = DateTime.Now; reminders.Plan(Between(t.AddDays(-1), t.AddDays(30)), t, held.All(h => h.Data != null));
         }
         static List<CalEvent> Between(DateTime from, DateTime to) { var l = new List<CalEvent>(); for (int i = 0; i < held.Count; i++) if (held[i].Data != null) l.AddRange(held[i].Data.Between(from, to, i)); return ICal.Sort(l); }
         // The six weeks that the month view shows.

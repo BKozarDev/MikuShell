@@ -265,13 +265,17 @@ namespace MacShell
 
         internal static int Patience = 5000; internal static readonly Dictionary<uint, string> Drafts = new Dictionary<uint, string>(); // what was typed when the panel closed
         static readonly HashSet<uint> under = new HashSet<uint>(); public static bool Under(Note n) { return under.Contains(n.Id); } // on its way: not a second time
+        internal static event Action<uint> DeliveryChanged;
         // On the UI thread. here: the field is still there. As long as the program does not answer, nothing can be sent again.
         public async void Deliver(Note n, string text, Func<bool> here, Action sent)
         {
-            if (!under.Add(n.Id)) return; Drafts.Remove(n.Id); var sys = NotesModule.Source; var t = Task.Run(delegate { try { return sys.Act(n, n.Acts.Reply, text); } catch (Exception e) { NotesSystem.Fail("reply", e); return false; } });
+            if (!under.Add(n.Id)) { Busy(false); return; }
+            Drafts.Remove(n.Id); DeliveryChanged?.Invoke(n.Id);
+            var sys = NotesModule.Source; var t = Task.Run(delegate { try { return sys.Act(n, n.Acts.Reply, text); } catch (Exception e) { NotesSystem.Fail("reply", e); return false; } });
             if (await Task.WhenAny(t, Task.Delay(Patience)) != t && here()) { bad.Text = "Программа пока не отвечает, жду."; bad.Visibility = Visibility.Visible; }
             bool ok = await t; under.Remove(n.Id);
             if (ok) { if (here()) sent(); else Away(sys, n); } else if (here()) Failed("Не отправилось. Откройте программу и ответьте в ней."); else { Drafts[n.Id] = text; Lost(n); }
+            if (!ok) DeliveryChanged?.Invoke(n.Id); // a reopened list can still show "sending" even though Windows has the very same records
         }
         public static void Away(NotesSystem sys, Note n) { Task.Run(delegate { try { sys.Remove(new List<uint> { n.Id }); } catch (Exception e) { NotesSystem.Fail("remove", e); } }); }
         // The field has gone meanwhile, but the text must not get lost without a word.

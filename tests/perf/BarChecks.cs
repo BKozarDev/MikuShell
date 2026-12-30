@@ -38,6 +38,14 @@ namespace MacShell
             {
                 add(-60); NotesMark.Start(); ToastPump(200); Check(NotesMark.Count == 0 && File.Exists(file), "old ones are new at the first start"); add(1); add(1); quiet = true; NotesMark.Look(); NotesMark.Look(); ToastPump(200); Check(NotesMark.Count == 2 && NotesMark.Quiet && told == 1, "new ones");
                 lock (s.All) s.All.RemoveAt(1); NotesMark.Look(); ToastPump(200); Check(NotesMark.Count == 1, "one was opened"); NotesMark.Centre(true); Check(NotesMark.Count == 0 && NotesMark.Quiet, "seen"); NotesMark.Look(); ToastPump(200); Check(NotesMark.Count == 0, "while the centre is open"); lock (s.All) s.All.Clear(); add(-1); NotesMark.Centre(false); ToastPump(200); Check(NotesMark.Count == 0, "after it");
+                add(0); NotesMark.Centre(true); NotesMark.Presented(s.All.ToList()); ToastPump(100);
+                add(0); NotesMark.Look(); ToastPump(200); NotesMark.Centre(false); ToastPump(200);
+                Check(NotesMark.Count == 1, "closing the editor marked a new message as seen");
+                NotesMark.Centre(true); NotesMark.Centre(false); ToastPump(200);
+                Check(NotesMark.Count == 1, "the calendar opened without a list and marked a message as seen");
+                NotesMark.Centre(true); NotesMark.Presented(s.All.ToList()); NotesMark.Centre(false); ToastPump(200);
+                Check(NotesMark.Count == 0, "a displayed notification is still new");
+                lock (s.All) s.All.RemoveRange(1, 2);
                 NotesMark.Hush = () => { throw new IOException(); }; NotesMark.Look(); ToastPump(200); Check(NotesMark.Quiet, "Windows does not say"); NotesMark.Stop(); Check(!NotesMark.Quiet && NotesMark.Count == 0, "after the stop"); File.WriteAllText(file, DateTime.UtcNow.AddMinutes(-5).Ticks.ToString()); NotesMark.Hush = () => false; NotesMark.Start(); ToastPump(200); Check(NotesMark.Count == 1, "came while MacShell was off");
             }
             finally { NotesMark.Changed -= hear; NotesMark.Stop(); NotesModule.Source = real; NotesMark.Hush = hush; File.Delete(file); File.Delete(file + ".bak"); }

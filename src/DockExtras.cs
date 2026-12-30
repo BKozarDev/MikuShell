@@ -170,10 +170,11 @@ namespace MacShell
         // ---------------------------------------------------------------- a program that does not answer
         // "Завершить" asks its windows to close, so that it can offer to save. That does not help when it hangs. Also there with Shift held, as Option on a Mac.
         static bool Hung(IntPtr h) { return GenieNative.IsHungAppWindow(h) || Native.Class(h) == "Ghost"; }
-        bool CanForce(Item i)
+        static bool NotResponding(IntPtr h) { return Hung(h) || Hung(Inner(h)); }
+        bool CanForce(Item i, bool shift)
         {
             if (i.Exe != null && i.Exe.EndsWith("\\explorer.exe", StringComparison.OrdinalIgnoreCase)) return false; // it is the desktop too
-            return (DockNative.GetAsyncKeyState(0x10) & 0x8000) != 0 || i.Wins.Any(w => Hung(w.Handle) || Hung(Inner(w.Handle)));
+            return shift || i.Wins.Any(w => NotResponding(w.Handle));
         }
         // The window of a Store app is only a frame around the app itself.
         static IntPtr Inner(IntPtr h) { IntPtr c = Native.Class(h) == "ApplicationFrameWindow" ? Native.FindWindowEx(h, IntPtr.Zero, "Windows.UI.Core.CoreWindow", null) : IntPtr.Zero; return c == IntPtr.Zero ? h : c; }
@@ -181,13 +182,45 @@ namespace MacShell
         {
             if (Native.Class(h) == "Ghost") h = DockNative.HungWindowFromGhostWindow(h); h = Inner(h); if (h == IntPtr.Zero || Native.Class(h) == "ApplicationFrameWindow") return 0; uint pid; Native.GetWindowThreadProcessId(h, out pid); return pid;
         }
-        void Force(Item i)
+        // One icon can group independent processes. Conversely, several profiles and even desktops can share a process.
+        internal sealed class ForcePlan
         {
-            var pids = i.Wins.Select(w => Owner(w.Handle)).Where(p => p != 0).Distinct().ToList(); if (pids.Count == 0) { Notice("Завершите её в Диспетчере задач"); return; }
-            // Profiles of a browser and its web apps are icons of their own but one process.
-            var also = apps.Where(a => a != i && a.Wins.Any(w => pids.Contains(Owner(w.Handle)))).Select(a => Called(a) == Called(i) ? "другие окна «" + Called(a) + "»" : "«" + Called(a) + "»").Distinct().ToList(); bool hung = i.Wins.Any(w => Hung(w.Handle) || Hung(Inner(w.Handle)));
-            if (hung && also.Count == 0) { Force(pids); return; }
-            MenuBarModule.Confirm("Завершить «" + Called(i) + "»?", (also.Count > 0 ? "Вместе с ней закроются " + string.Join(", ", also.Take(4)) + (also.Count > 4 ? " и ещё " + (also.Count - 4) : "") + ". " : "") + "Несохранённое пропадёт.", "Завершить", delegate { Force(pids); });
+            public readonly Dictionary<IntPtr, uint> Windows;
+            public readonly List<uint> Pids;
+            public readonly bool Confirm;
+            public ForcePlan(IEnumerable<IntPtr> selected, IEnumerable<IntPtr> all, Func<IntPtr, uint> owner, Func<IntPtr, bool> hung, bool shift)
+            {
+                var mine = selected.Distinct().ToDictionary(h => h, owner);
+                var stuck = mine.Where(w => hung(w.Key)).ToList();
+                // Only Shift allows ending a responsive program. A hung window without a known owner must not select a responsive one.
+                Pids = (shift && stuck.Count == 0 ? mine.Values : stuck.Select(w => w.Value)).Where(p => p != 0).Distinct().ToList();
+                Windows = mine.Where(w => Pids.Contains(w.Value)).ToDictionary(w => w.Key, w => w.Value);
+                foreach (var h in all.Distinct().Where(h => !mine.ContainsKey(h)))
+                {
+                    uint pid = owner(h);
+                    if (Pids.Contains(pid)) Windows.Add(h, pid);
+                }
+                Confirm = stuck.Count == 0 || mine.Count != 1 || Windows.Count != 1;
+            }
+        }
+        static string Affected(int n, string one, string few, string many)
+        {
+            int last = n % 10;
+            return n + " " + (n % 100 >= 11 && n % 100 <= 14 ? many : last == 1 ? one : last >= 2 && last <= 4 ? few : many);
+        }
+        void Force(Item i, bool shift)
+        {
+            var plan = new ForcePlan(i.Wins.Select(w => w.Handle), Shell.Windows(true).Select(w => w.Handle), Owner, NotResponding, shift);
+            if (plan.Pids.Count == 0) { Notice(!shift && !i.Wins.Any(w => NotResponding(w.Handle)) ? "Нет зависших окон" : "Завершите её в Диспетчере задач"); return; }
+            if (!plan.Confirm) { Force(plan.Pids); return; }
+            var also = apps.Where(a => a != i && a.Wins.Any(w => plan.Windows.ContainsKey(w.Handle))).Select(a => Called(a) == Called(i) ? "другие окна «" + Called(a) + "»" : "«" + Called(a) + "»").Distinct().ToList();
+            string text = "Вы завершите " + Affected(plan.Pids.Count, "процесс", "процесса", "процессов") + " и закроете " + Affected(plan.Windows.Count, "окно", "окна", "окон");
+            if (also.Count > 0) text += ", в том числе " + string.Join(", ", also.Take(4)) + (also.Count > 4 ? " и ещё " + (also.Count - 4) : "");
+            MenuBarModule.Confirm("Завершить «" + Called(i) + "»?", text + ". Несохранённые данные пропадут.", "Завершить", delegate
+            {
+                // A process may have exited or recovered while the question was open.
+                Force(plan.Windows.Where(w => Owner(w.Key) == w.Value && (shift || NotResponding(w.Key))).Select(w => w.Value).Distinct().ToList());
+            });
         }
         static string Called(Item i) { return i.Name ?? ""; }
         void Force(List<uint> pids)

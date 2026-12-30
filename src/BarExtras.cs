@@ -53,8 +53,14 @@ namespace MacShell
         }
         public static void Stop() { if (timer == null) return; timer.Stop(); timer = null; seq++; busy = again = false; known = null; Set(0, false); }
         static void Save() { try { Exchange.Write(FileName, seen.Ticks.ToString(CultureInfo.InvariantCulture), true, durable: false); } catch (Exception e) { NotesSystem.Fail("seen", e); } }
-        // The centre has opened or closed: all that is in it has been seen.
-        public static void Centre(bool open) { centre = open; seen = DateTime.UtcNow; if (timer == null) return; if (!open) Task.Run(new Action(Save)); Set(0, Quiet); if (!open) Look(); }
+        // Only the list which was actually drawn advances the mark. A read while a reply is being edited waits for the next redraw.
+        public static void Presented(List<Note> notes)
+        {
+            if (!centre || timer == null) return;
+            var now = DateTime.UtcNow;
+            foreach (var n in notes) { var time = n.Time.ToUniversalTime(); if (time > seen && time <= now) seen = time; }
+        }
+        public static void Centre(bool open) { centre = open; if (timer == null) return; if (!open) Task.Run(new Action(Save)); Set(0, Quiet); if (!open) Look(); }
         public static void Look()
         {
             if (timer == null) return; if (busy) { again = true; return; } busy = true; int mine = seq; var before = known; var source = NotesModule.Source; var hush = Hush;

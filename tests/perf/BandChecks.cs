@@ -65,6 +65,9 @@ namespace MacShell
         }
         static void BandSteps(IntPtr h, Action<string> say, Func<string, string> wait)
         {
+            foreach (var s in new[] { "5 ч", "10 с", "3 hrs left", "1 HR", "20 мс", "5 ч.", "10 seconds left", "5 минут", "2 нед.", "3 мес." })
+                Check(TaskBand.Number(s) == null, "a duration became an unread count: " + s);
+            Check(TaskBand.Number("5 сообщений") == "5" && TaskBand.Number("3 chats") == "3", "a count was mistaken for a duration");
             foreach (var s in new[] { "10 unread notifications|10", "1 Unread Notification|1", "Непрочитанных: 5|5", "Mail (12)|12", "99+|99+", "7|7", "3 messages|3", "1 новое письмо|1", "12345 новых сообщений|999+", "0 unread|", "Не беспокоить|", "10 minutes left|", "10 минут|", "2 из 5|", "Until 18:00|", "50%|", "Room 5|", "|" }) { var a = s.Split('|'); Check((TaskBand.Number(a[0]) ?? "") == a[1], "a number in words: " + a[0] + " gave " + TaskBand.Number(a[0])); }
             say("count"); Check(TaskBand.CountOf(h) == "10", "the number of a program: " + TaskBand.CountOf(h)); MarkPicture(h, "count"); say("silent"); Check(TaskBand.CountOf(h) == null && TaskBand.MarkOf(h) != null, "a number without words"); MarkPicture(h, "small"); say("count"); say("bare"); Check(TaskBand.CountOf(h) == null && TaskBand.MarkOf(h) == null, "the number stays");
             say("mark"); Check(TaskBand.CountOf(h) == null, "a state became a number"); var mark = TaskBand.MarkOf(h); Check(mark != null && mark.PixelWidth >= 16, "no picture on the icon"); say("add");

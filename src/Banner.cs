@@ -22,7 +22,7 @@ using System.Windows.Threading;
 
 namespace MacShell
 {
-    class Toast { public readonly DateTime Came = DateTime.Now; public ImageSource Picture; public Action Click, Verb; /* its button */ public int Stay; public Func<Toast, bool> Again; /* before it is shown a second time: false when it makes no sense any more */ /* these only for a card of our own, see BannerWindow.Own; Stay: ms, 0 is the usual time. A card with a time of its own gives way to no other */ public int Number; public bool Hard, Lasting; /* it stays until it is answered */ public string Key, View; /* View: its place in the window of Windows, Key: with the text */ public string Sender = "", Title = "", Body = ""; public List<string> Buttons = new List<string>(); public bool Reply, Field; /* Field: the toast of Windows can take the text itself */ }
+    class Toast { public readonly DateTime Came = DateTime.Now; public ImageSource Picture; public Action Click, Verb; /* its button */ public int Stay; public Func<Toast, bool> Again; /* before it is shown a second time: false when it makes no sense any more */ /* these only for a card of our own, see BannerWindow.Own; Stay: ms, 0 is the usual time. A card with a time of its own gives way to no other */ public int Number; public bool Hard, Lasting; /* it stays until it is answered */ public string Key, View; /* View: its place in the window of Windows, Key: with the text */ public string Sender = "", Title = "", Body = "", Attribution = ""; public List<string> Buttons = new List<string>(); public bool Reply, Field; /* Field: the toast of Windows can take the text itself */ }
 
     // On its own thread: the program that shows toasts can be slow to answer.
     class ToastReader
@@ -59,14 +59,27 @@ namespace MacShell
         static bool Same(Typed a, Typed b) { return a != null && a.Text == b.Text && a.At == b.At && a.Length == b.Length && a.Keys == b.Keys; }
         public IntPtr Host { get { return new IntPtr(Interlocked.Read(ref host)); } }
         // heard: on the reader's thread; null: the toast has gone.
-        public void Type(string view, Action<Typed> heard) { jobs.Enqueue(delegate { talk = view; this.heard = heard; said = null; stirred = Environment.TickCount; try { var x = Talk(); if (x != null) x.Edit.SetFocus(); } catch (Exception e) { NotesSystem.Fail("type", e); } }); wake.Set(); }
-        public void Hush() { jobs.Enqueue(delegate { talk = null; heard = null; said = null; }); wake.Set(); }
-        Held Talk() { return held.FirstOrDefault(i => i.Toast.View == talk && i.Edit != null && i.Go != null); }
-        public void Send(Action<bool> done)
+        public void Type(string wanted, Action<Typed> heard)
         {
             jobs.Enqueue(delegate
             {
-                bool ok = false; try { Thread.Sleep(40); /* the last letters are still on their way */ var x = Talk(); if (x != null && ((ValuePattern)x.Edit.GetCurrentPattern(ValuePattern.Pattern)).Current.Value.Trim().Length > 0) { if (x.Go.Cached.ProcessId > 0) DockNative.AllowSetForegroundWindow(x.Go.Cached.ProcessId); ((InvokePattern)x.Go.GetCurrentPattern(InvokePattern.Pattern)).Invoke(); ok = true; talk = null; } }
+                if (talk != null && talk != wanted && this.heard != null) this.heard(null);
+                talk = wanted; this.heard = heard; said = null; deaf = 0; stirred = Environment.TickCount;
+                try { var x = Talk(); if (x != null) x.Edit.SetFocus(); } catch (Exception e) { NotesSystem.Fail("type", e); }
+            }); wake.Set();
+        }
+        public void Hush(string wanted) { jobs.Enqueue(delegate { if (talk == wanted) { talk = null; heard = null; said = null; } }); wake.Set(); }
+        // Windows can replace a message in the same view between two reads, even while an answer is being typed.
+        Held Talk()
+        {
+            var x = held.FirstOrDefault(i => i.Toast.Key == talk && i.Toast.Field);
+            return x != null && x.View.Current.Name == x.View.Cached.Name ? x : null;
+        }
+        public void Send(string wanted, Action<bool> done)
+        {
+            jobs.Enqueue(delegate
+            {
+                bool ok = false; try { Thread.Sleep(40); /* the last letters are still on their way */ var x = talk == wanted ? Talk() : null; if (x != null && ((ValuePattern)x.Edit.GetCurrentPattern(ValuePattern.Pattern)).Current.Value.Trim().Length > 0 && x.View.Current.Name == x.View.Cached.Name) { if (x.Go.Cached.ProcessId > 0) DockNative.AllowSetForegroundWindow(x.Go.Cached.ProcessId); ((InvokePattern)x.Go.GetCurrentPattern(InvokePattern.Pattern)).Invoke(); ok = true; talk = null; heard = null; said = null; } }
                 catch (Exception e) { NotesSystem.Fail("send", e); } done(ok);
             }); wake.Set();
         }
@@ -145,7 +158,7 @@ namespace MacShell
                 // A field to answer in: the banner has a button for it, which brings up the toast. Where the toast is just now says nothing: it is often read before it has been moved out of sight.
                 else if (type == ControlType.Edit || type == ControlType.ComboBox) { x.Fields++; if (type == ControlType.Edit) x.Edit = c; if (typing) { odd = true; odd_ = "typing"; } else t.Reply = true; }
                 else if (type == ControlType.ProgressBar) { odd = true; odd_ = "progress"; }
-                else if (type == ControlType.Text) { if (name.Length == 0) continue; if (i.AutomationId == "SenderName") t.Sender = name; else if (i.AutomationId == "Title") t.Title = name; else t.Body += (t.Body.Length > 0 ? "\n" : "") + name; }
+                else if (type == ControlType.Text) { if (name.Length == 0) continue; if (i.AutomationId == "SenderName") t.Sender = name; else if (i.AutomationId == "Title") t.Title = name; else if (i.AutomationId == "AttributionText" || i.AutomationId == "Attribution") t.Attribution = name; else t.Body += (t.Body.Length > 0 ? "\n" : "") + name; }
                 else if (type != ControlType.Image) Take(c, x, ref odd);
             }
         }
@@ -174,12 +187,13 @@ namespace MacShell
         readonly NotesToasts toasts; readonly List<BannerWindow> cards = new List<BannerWindow>(); List<Toast> now = new List<Toast>();
         readonly HashSet<string> closed = new HashSet<string>(), held = new HashSet<string>(); // put away by the user, but Windows still has them; held: only for half a minute, a reminder must not vanish for good
         readonly DispatcherTimer hold = new DispatcherTimer { Interval = TimeSpan.FromSeconds(30) };
-        public BannerStack(NotesToasts toasts) { this.toasts = toasts; hold.Tick += delegate { Return(); }; }
-        // The notification centre is open and lists them all: the cards go, and new ones do not come up. A call or an alarm waits for an answer and stays.
-        bool Listed(Toast t) { return NotesModule.IsOpen && !t.Lasting; }
+        readonly Func<Toast, bool> listed;
+        public BannerStack(NotesToasts toasts, Func<Toast, bool> listed = null) { this.toasts = toasts; this.listed = listed; hold.Tick += delegate { Return(); }; }
+        // An open calendar does not mean that the list is readable, or that it has caught up with this particular message.
+        bool Listed(Toast t) { return !t.Lasting && listed != null && listed(t); }
         // Silenced in the notification centre. Something that waits for an answer comes all the same: it could be a call.
         static bool Muted(Toast t) { return !t.Lasting && NotesMuted.Named(t.Sender); }
-        public void Hush() { foreach (var t in now.Where(Listed)) { closed.Add(t.Key); toasts.Claim(t); } foreach (var c in cards) c.Listed(); }
+        public void Hush() { foreach (var t in now.Where(Listed)) { closed.Add(t.Key); held.Remove(t.Key); toasts.Claim(t); } foreach (var c in cards) c.Listed(Listed); }
         public void Show(List<Toast> l)
         {
             foreach (var t in l.Where(t => Listed(t) || Muted(t) || cards.Any(c => c.Answering == t.Key))) closed.Add(t.Key);
@@ -270,7 +284,7 @@ namespace MacShell
                 else if (c.later != null) { var t = c.later; c.later = null; if (t.Again == null || t.Again(t)) c.Show(t, true); }
         }
         // It has been put into the list of the notification centre.
-        public void Listed() { if (open && now != null && !now.Lasting && writing == null) Out(); }
+        public void Listed(Func<Toast, bool> listed) { if (open && now != null && writing == null && listed(now)) Out(); }
         public bool Renew(Toast t) { if (!open || gone || now == null || now.Key != t.Key) return false; now.Number = t.Number; if (!hidden) Claim(now); return true; }
         // Put away by the user.
         void Away() { if (!Own && !gone && now != null) stack.Closed(now); Out(); }
@@ -356,19 +370,21 @@ namespace MacShell
         void WriteThere()
         {
             var t = now; if (t == null || gone || writing != null || actions == null) return; var b = new ReplyBox("", t.Sender, true); Field(b); there = true; before = Shell.Behind; keys = new NoteKeys(reader.Host, b);
-            Action<ToastReader.Typed> heard = s => ui.BeginInvoke(new Action(delegate { if (writing != b || disposed) return; if (s != null) b.Mirror(s); else if (!b.Sending) b.Over(); }));
-            b.Grab = delegate { if (!gone) reader.Type(t.View, heard); };
+            Action<ToastReader.Typed> heard = s => ui.BeginInvoke(new Action(delegate { if (writing != b || disposed) return; if (s != null) b.Mirror(s); else { gone = true; Unhand(!all.Any(c => c != this && c.there)); if (!b.Sending) b.Over(); } }));
+            b.Grab = delegate { if (!gone) reader.Type(t.Key, heard); };
             b.Cancel = delegate { if (writing != b) return; if (!gone) reader.Press(-2, t.Key, ok => { }); Away(); };
-            b.Send = s => reader.Send(ok => ui.BeginInvoke(new Action(delegate { if (writing != b || disposed) return; if (ok) { stack.Closed(t); Out(); } else if (gone) b.Over(); else if (b.Box.Text.Trim().Length == 0) b.Busy(false); /* Enter in an empty field */ else b.Failed("Не отправилось. Откройте программу и ответьте в ней."); })));
-            Place(); reader.Type(t.View, heard);
+            b.Send = s => reader.Send(t.Key, ok => ui.BeginInvoke(new Action(delegate { if (writing != b || disposed) return; if (ok) { stack.Closed(t); Out(); } else if (gone) b.Over(); else if (b.Box.Text.Trim().Length == 0) b.Busy(false); /* Enter in an empty field */ else b.Failed("Не отправилось. Откройте программу и ответьте в ней."); })));
+            Place(); reader.Type(t.Key, heard);
         }
-        void Unhand() { if (!there) return; there = false; keys.Dispose(); keys = null; reader.Hush(); NotesFocus.Back(reader.Host, before); }
+        void Unhand(bool restore = true) { if (!there) return; there = false; keys.Dispose(); keys = null; reader.Hush(now.Key); if (restore) NotesFocus.Back(reader.Host, before); }
         static string Flat(string s) { return string.Join(" ", (s ?? "").Split(new[] { ' ', '\n', '\r', '\t', '\u00A0' }, StringSplitOptions.RemoveEmptyEntries)); }
         // Which one in the list this toast is: by the program, the whole text and the time. Two alike, for example with hidden texts, could be from two chats: none then.
         internal static Note Find(Toast t, List<Note> l)
         {
-            string title = Flat(t.Title), body = Flat(t.Body); Func<string, bool> same = b => b == body || b.Length > 0 && body.StartsWith(b, StringComparison.Ordinal); // below it Windows can name the source
-            var all = l.Where(n => string.Equals(n.Name, t.Sender, StringComparison.CurrentCultureIgnoreCase) && Flat(n.Title) == title && title.Length > 0 && same(Flat(n.Body)) && (t.Lasting || n.Time > t.Came.AddSeconds(-15))).ToList(); return all.Count == 1 ? all[0] : null;
+            string title = Flat(t.Title), body = Flat(t.Body);
+            if (title.Length == 0 || string.IsNullOrWhiteSpace(t.Sender)) return null;
+            var all = l.Where(n => string.Equals(n.Name, t.Sender, StringComparison.CurrentCultureIgnoreCase) && Flat(n.Title) == title && Flat(n.Body) == body && n.Time > t.Came.AddSeconds(-15)).Take(2).ToList();
+            return all.Count == 1 ? all[0] : null;
         }
         void Match(Toast t)
         {
@@ -384,7 +400,8 @@ namespace MacShell
         {
             string first = t.Title.Length > 0 ? t.Title : t.Sender; var when = MenuBarModule.Label("сейчас", Theme.CaptionSize); when.Foreground = Theme.SubText; when.Margin = new Thickness(8, 0, 0, 0); DockPanel.SetDock(when, Dock.Right);
             var title = MenuBarModule.Label(first, 13, FontWeights.SemiBold); title.TextTrimming = TextTrimming.CharacterEllipsis; var text = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Children = { new DockPanel { Children = { when, title } } } };
-            if (t.Body.Length > 0) { var b = MenuBarModule.Label(t.Body, 12.5); b.TextWrapping = TextWrapping.Wrap; b.LineHeight = 16; b.MaxHeight = 64; b.ClipToBounds = true; b.Margin = new Thickness(0, 2, 0, 0); b.HorizontalAlignment = HorizontalAlignment.Left; text.Children.Add(b); }
+            string body = t.Body + (t.Attribution.Length == 0 ? "" : (t.Body.Length == 0 ? "" : "\n") + t.Attribution);
+            if (body.Length > 0) { var b = MenuBarModule.Label(body, 12.5); b.TextWrapping = TextWrapping.Wrap; b.LineHeight = 16; b.MaxHeight = 64; b.ClipToBounds = true; b.Margin = new Thickness(0, 2, 0, 0); b.HorizontalAlignment = HorizontalAlignment.Left; text.Children.Add(b); }
             place = new Border { Width = 38, Height = 38, Margin = new Thickness(0, 0, 11, 0), VerticalAlignment = VerticalAlignment.Center }; DockPanel.SetDock(place, Dock.Left);
             var card = new MenuBarModule.FlatButton(new DockPanel { Children = { place, text } }, new Thickness(13, 12, 14, 12), Radius) { HoverBrush = Brushes.Transparent, MinHeight = 64, HorizontalContentAlignment = HorizontalAlignment.Stretch }; AutomationProperties.SetName(card, t.Sender + ": " + first); card.Click += delegate { Open(-1); };
             actions = null; var all = new StackPanel { Children = { card } }; var names = new List<KeyValuePair<string, Action>>(); if (t.Reply) names.Add(new KeyValuePair<string, Action>("Ответить…", delegate { if (Early) return; if (note != null && note.Acts != null && note.Acts.Reply != null) Write(); else if (!gone && t.Field) WriteThere(); else if (!gone) { toasts.Native(t); Out(); } }));
