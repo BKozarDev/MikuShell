@@ -88,6 +88,7 @@
 | Sound.cs | SoundBox, SoundDevices | ползунок, выключение и выбор устройства для звука и микрофона |
 | Quiet.cs | Quiet | «Не беспокоить» Windows |
 | DockExtras.cs, JumpList.cs | DockModule, TaskBand, JumpList | удобства панели задач: предмет над значком, Win+цифры, списки программ, ход работы |
+| WallpaperStill.cs | WallpaperStill | Кадр живых обоев на фоне Windows и экране блокировки |
 | Weather.cs, SettingsWeather.cs | WeatherService, WeatherStore, WeatherView, WeatherIcon | погода Open-Meteo в полосе, выбор города |
 | MicUse.cs | MicUse | какие программы слушают микрофон |
 | Windows.cs | WindowsModule | окна как на Mac: без подсказок прилипания и встряхивания; щелчки в Dock см. `DockModule.Front` |

@@ -45,6 +45,8 @@ namespace MacShell
                 if (args.Contains("taskbar-there")) { TaskbarThere(); return 0; }
                 if (args.Contains("jump-live")) { JumpLive(); Console.WriteLine("PASS"); return 0; }
                 if (args.Contains("weather")) { WeatherChecks(); Console.WriteLine("PASS"); return 0; }
+                if (args.Contains("still")) { StillChecks(); Console.WriteLine("PASS"); return 0; }
+                if (args.Contains("still-there")) { StillThere(args[1], int.Parse(args[2])); return 0; }
                 if (args.Contains("marks")) { MarkChecks(); Console.WriteLine("PASS"); return 0; }
                 if (args.Contains("marks-there")) { MarksThere(); return 0; }
                 if (args.Contains("weather-there")) { WeatherThere(); return 0; }

@@ -131,6 +131,7 @@ namespace MacShell
             var args = Arguments(item, index, MonitorInfo.All());
             if (args == null) return "Изменились экраны или файл обоев. Обновите список.";
             if (!string.Equals(Active(), Executable, StringComparison.OrdinalIgnoreCase)) return "Запустите Wallpaper Engine и обновите список.";
+            var screen = Displays[index].Bounds; var before = WallpaperStill.Begin(screen);
             using (var p = Process.Start(new ProcessStartInfo(Executable, args)
             {
                 WorkingDirectory = Path.GetDirectoryName(Executable), UseShellExecute = false, CreateNoWindow = true
@@ -138,6 +139,7 @@ namespace MacShell
             {
                 if (p == null || !p.WaitForExit(5000) || p.ExitCode != 0) return "Wallpaper Engine не подтвердил получение команды.";
             }
+            WallpaperStill.Follow(before, screen);
             return null;
         }
         // The engine may take the foreground for a moment while it changes the picture. Its own library window is another program.

@@ -19,7 +19,7 @@ if (!$sources.Count) { throw "No sources in $src" }
 $sources += "$PSScriptRoot\Perf.cs","$PSScriptRoot\Interactions.cs"
 $target = @('/target:exe','/main:MacShell.Perf','/nowarn:0649')
 if (!$base) { $target += '/define:CURRENT'; $sources += "$PSScriptRoot\LauncherChecks.cs", "$PSScriptRoot\ChatChecks.cs", "$PSScriptRoot\FocusChecks.cs", "$PSScriptRoot\MonitorChecks.cs", "$PSScriptRoot\SpotifyChecks.cs", "$PSScriptRoot\YandexChecks.cs", "$PSScriptRoot\DockChecks.cs", "$PSScriptRoot\UpdateChecks.cs", "$PSScriptRoot\DesktopChecks.cs", "$PSScriptRoot\ShelfChecks.cs", "$PSScriptRoot\GenieChecks.cs", "$PSScriptRoot\FeedbackChecks.cs", "$PSScriptRoot\ToastChecks.cs", "$PSScriptRoot\CopyChecks.cs" }
-if (!$base) { $sources += "$PSScriptRoot\CentreChecks.cs", "$PSScriptRoot\CalendarChecks.cs", "$PSScriptRoot\TaskbarChecks.cs", "$PSScriptRoot\WeatherChecks.cs", "$PSScriptRoot\BarChecks.cs", "$PSScriptRoot\BandChecks.cs", "$PSScriptRoot\ActsChecks.cs" }
+if (!$base) { $sources += "$PSScriptRoot\CentreChecks.cs", "$PSScriptRoot\CalendarChecks.cs", "$PSScriptRoot\TaskbarChecks.cs", "$PSScriptRoot\WeatherChecks.cs", "$PSScriptRoot\BarChecks.cs", "$PSScriptRoot\BandChecks.cs", "$PSScriptRoot\ActsChecks.cs", "$PSScriptRoot\StillChecks.cs" }
 & "$root\build.ps1" -Sources $sources -Out $out -Target $target
 $options = @()
 if ($Pictures) { $options += 'pictures' }
