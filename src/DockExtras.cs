@@ -57,6 +57,8 @@ namespace MacShell
         // The keyboard stays with the program in front; the few keys below are taken from it while an icon is chosen. Any other key ends that and goes on to the program.
         static volatile bool walking, inMenu; static int walkAt, walkAsked, walkKey; static readonly HashSet<int> walkDown = new HashSet<int>(); // walkAsked: when the UI thread was last told and has not answered yet, or 0
         Item walk; DispatcherTimer walkTimer;
+        // Win+T alone. Win+Shift+T belongs to Windows: the Snipping Tool copies text from the screen by it.
+        static bool StartsWalk(int vk, bool win, bool shift, bool ctrl, bool alt) { return vk == 0x54 && win && !shift && !ctrl && !alt; }
         // Any thread, inside a keyboard hook. Only one hook at a time is asked.
         static bool WalkKey(int vk, bool down)
         {
@@ -67,12 +69,12 @@ namespace MacShell
                 int now = Environment.TickCount; if (now == 0) now = 1;
                 // Still held after the walk has ended: the program in front must not get the rest of it. Much later it is a new press whose release was missed.
                 if (walkDown.Contains(vk)) { if (unchecked(now - walkKey) > 1200) walkDown.Remove(vk); else if (!walking) { walkKey = now; return true; } }
-                bool t = vk == 0x54 && win && !held(0x11) && !held(0x12);
+                bool t = StartsWalk(vk, win, held(0x10), held(0x11), held(0x12));
                 if (walking && ((walkAsked != 0 && unchecked(now - walkAsked) > 700) || unchecked(now - walkAt) > 30000)) walking = false; // it does not answer, or the end was missed: the keys are never dead
                 if (!walking && !t) return false; var d = current; if (d == null || !d.ready || !Features.Active("dock")) return false;
                 if (t) { if (!WinKey.Blank()) return false; WinKey.Used = true; }
                 int step = 0; char what = ' ';
-                if (t) step = held(0x10) ? -1 : 1; else if (win || held(0x11) || held(0x12)) { if (vk != 0x10 && vk != 0xA0 && vk != 0xA1) what = 'x'; } // another combination
+                if (t) step = 1; else if (win || held(0x11) || held(0x12)) { if (vk != 0x10 && vk != 0xA0 && vk != 0xA1) what = 'x'; } // another combination
                 else if (inMenu) switch (vk) { case 0x26: step = -1; break; case 0x28: step = 1; break; case 0x0D: case 0x20: what = 'g'; break; case 0x25: case 0x27: case 0x1B: what = 'b'; break; case 0x10: case 0xA0: case 0xA1: return false; default: what = 'x'; break; }
                 else switch (vk) { case 0x25: step = -1; break; case 0x27: step = 1; break; case 0x24: what = 'h'; break; case 0x23: what = 'e'; break; case 0x0D: case 0x20: what = 'g'; break; case 0x26: what = 'm'; break; case 0x28: case 0x1B: what = 'x'; break; case 0x10: case 0xA0: case 0xA1: return false; default: what = 'x'; break; }
                 bool ours = step != 0 || (what != ' ' && what != 'x') || (!win && (vk == 0x28 || vk == 0x1B)); if (step == 0 && what == ' ') return false;

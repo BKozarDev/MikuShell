@@ -158,6 +158,8 @@ namespace MacShell
         }
         static void WalkThere()
         {
+            var starts = typeof(DockModule).GetMethod("StartsWalk", Hidden); Func<int, bool, bool, bool, bool, bool> t = (vk, win, shift, ctrl, alt) => (bool)starts.Invoke(null, new object[] { vk, win, shift, ctrl, alt });
+            Check(t(0x54, true, false, false, false) && !t(0x54, true, true, false, false) && !t(0x54, true, false, true, false) && !t(0x54, true, false, false, true) && !t(0x54, false, false, false, false) && !t(0x53, true, false, false, false), "Win+T alone; Win+Shift+T stays with Windows");
             // Enter is still held when the walk has ended; much later it is a new press.
             var heldKeys = (HashSet<int>)typeof(DockModule).GetField("walkDown", Hidden).GetValue(null); var pressed = typeof(DockModule).GetField("walkKey", Hidden); Func<bool, bool> press = down => (bool)typeof(DockModule).GetMethod("WalkKey", Hidden).Invoke(null, new object[] { 0x0D, down });
             heldKeys.Add(0x0D); pressed.SetValue(null, Environment.TickCount - 500); Check(press(true) && press(true) && press(false) && !press(false), "the rest of a held key"); heldKeys.Add(0x0D); pressed.SetValue(null, Environment.TickCount - 5000); Check(!press(true) && !press(false), "a missed release");
