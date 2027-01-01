@@ -10,15 +10,22 @@ namespace MacShell
 {
     class Under
     {
-        class Try { public int Count, At; public bool Over; }       // Over: the window insists
+        class Try { public int Count, At, Sample; public bool Over; public RECT? Pending; public RECT Target; }
+        int scan;
         readonly Dictionary<IntPtr, Try> tries = new Dictionary<IntPtr, Try>(); readonly DispatcherTimer soon; readonly Native.WinEventProc proc; IntPtr moved, place, watched; readonly Func<string, int> bar; // the lower edge of the bar on a monitor, 0: no bar there now
         public Under(Func<string, int> bar)
         {
             this.bar = bar; proc = OnEvent; soon = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(120) }; soon.Tick += delegate { soon.Stop(); Look(); };
             moved = Native.SetWinEventHook(0x000B, 0x000B, IntPtr.Zero, proc, 0, 0, 2); // the user has let go of a window
-            Shell.WindowsChanged += Soon; Shell.ForegroundChanged += Watch; Shell.FullscreenChanged += Watch; Watch();
+            Shell.WindowsChanged += Soon; Shell.ForegroundChanged += Watch; Shell.FullscreenChanged += Watch;
+            Shell.DisplaysChanged += Soon; Shell.ExplorerRestarted += Soon; Features.Changed += Soon; Taskbar.PeekChanged += Soon; Watch();
         }
-        public void Stop() { soon.Stop(); Shell.WindowsChanged -= Soon; Shell.ForegroundChanged -= Watch; Shell.FullscreenChanged -= Watch; if (moved != IntPtr.Zero) Native.UnhookWinEvent(moved); Unhook(); }
+        public void Stop()
+        {
+            soon.Stop(); Shell.WindowsChanged -= Soon; Shell.ForegroundChanged -= Watch; Shell.FullscreenChanged -= Watch;
+            Shell.DisplaysChanged -= Soon; Shell.ExplorerRestarted -= Soon; Features.Changed -= Soon; Taskbar.PeekChanged -= Soon;
+            if (moved != IntPtr.Zero) Native.UnhookWinEvent(moved); Unhook();
+        }
         void Unhook() { if (place != IntPtr.Zero) Native.UnhookWinEvent(place); place = watched = IntPtr.Zero; }
         // Only the thread of the active window is listened to for moves.
         void Watch()
@@ -31,6 +38,7 @@ namespace MacShell
 
         void Look()
         {
+            scan++;
             if ((MenuBarModule.Win.GetAsyncKeyState(1) & 0x8000) != 0) { soon.Start(); return; } // being dragged
             var all = MonitorInfo.All(); foreach (var h in tries.Keys.Where(h => !Native.IsWindow(h)).ToList()) tries.Remove(h);
             Native.EnumWindows(delegate (IntPtr h, IntPtr l) { Check(h, all); return true; }, IntPtr.Zero);
@@ -42,17 +50,74 @@ namespace MacShell
             return client.Width == screen.Width && client.Height == screen.Height &&
                 Math.Abs(window.Left - screen.Left) <= 2 && Math.Abs(window.Top - screen.Top) <= 2;
         }
+        // Some clients (notably Telegram Desktop) keep adding the work-area origin
+        // to their maximised placement. The offset grows past Gaps' normal limit,
+        // and the user may have disabled decorative gaps altogether.
+        internal static RECT? MaximizedTarget(long style, RECT outer, RECT frame, MonitorInfo m)
+        {
+            const long regular = 0x01000000 | 0x00040000 | 0x00C00000; // maximised, resizable, caption
+            if ((style & (regular | 0x40000000)) != regular) return null; // exclude child windows
+            RECT w = m.Work, screen = m.Bounds;
+            if (w.Width <= 0 || w.Height <= 0 || frame.Width < w.Width - 2 || frame.Height < w.Height - 2 ||
+                frame.Width > screen.Width + 2 || frame.Height > screen.Height + 2) return null;
+            if (frame.Left <= screen.Left + 2 && frame.Top <= screen.Top + 2 &&
+                frame.Right >= screen.Right - 2 && frame.Bottom >= screen.Bottom - 2) return null;
+            int l = w.Left - frame.Left, t = w.Top - frame.Top, r = w.Right - frame.Right, b = w.Bottom - frame.Bottom;
+            if (Math.Abs(l) <= 2 && Math.Abs(t) <= 2 && Math.Abs(r) <= 2 && Math.Abs(b) <= 2) return null;
+
+            // DWM may still be reporting a different animation frame. Only
+            // preserve plausible invisible borders, measured independently.
+            int limit = (int)Math.Ceiling(32 * Math.Max(1, m.Scale));
+            if (Math.Abs(outer.Left - frame.Left) > limit || Math.Abs(outer.Top - frame.Top) > limit ||
+                Math.Abs(outer.Right - frame.Right) > limit || Math.Abs(outer.Bottom - frame.Bottom) > limit) return null;
+            return new RECT { Left = outer.Left + l, Top = outer.Top + t, Right = outer.Right + r, Bottom = outer.Bottom + b };
+        }
+
+        static bool AllowMove(Try attempt)
+        {
+            if (attempt.Over) return false;
+            int now = Environment.TickCount;
+            if (unchecked(now - attempt.At) > 3000) attempt.Count = 0;
+            if (attempt.Count >= 3) { attempt.Over = true; return false; }
+            attempt.Count++; attempt.At = now; return true;
+        }
+
+        void FitMaximized(IntPtr h, long style, RECT outer, RECT frame, MonitorInfo m, int low)
+        {
+            if (Taskbar.Peeking || Shell.IsFullscreen(m) || m.Work.Top < low) return;
+            RECT? target = MaximizedTarget(style, outer, frame, m);
+            if (!target.HasValue || !Real(h)) return;
+            Try attempt;
+            if (!tries.TryGetValue(h, out attempt)) tries[h] = attempt = new Try();
+            if (attempt.Over) return;
+            // Let Windows and the optional Gaps module settle first. No moves
+            // during a drag, a monitor transition or a maximise animation.
+            if (attempt.Sample != scan - 1 || !attempt.Pending.HasValue || !attempt.Pending.Value.Equals(outer) || !attempt.Target.Equals(target.Value))
+            {
+                attempt.Sample = scan; attempt.Pending = outer; attempt.Target = target.Value; Soon(); return;
+            }
+            attempt.Pending = null;
+            if (!AllowMove(attempt) || !GapsNative.IsZoomed(h) || Native.IsIconic(h)) return;
+            RECT at = target.Value;
+            Native.SetWindowPos(h, IntPtr.Zero, at.Left, at.Top, at.Width, at.Height,
+                Native.SWP_NOZORDER | Native.SWP_NOACTIVATE | 0x0200 | 0x4000); // keep owner order, asynchronous
+        }
+
         void Check(IntPtr h, List<MonitorInfo> all)
         {
             if (!Native.IsWindowVisible(h) || Native.IsIconic(h) || Shell.Cloaked(h)) return; RECT f, r; if (GapsNative.DwmGetWindowAttribute(h, 9, out f, 16) != 0 || !Native.GetWindowRect(h, out r)) return;
-            IntPtr mon = Native.MonitorFromWindow(h, 2); var m = all.FirstOrDefault(x => x.Handle == mon); if (m == null) return; int low = bar(m.Device); if (low == 0 || f.Top >= low || f.Width < 120 || f.Height < 60) return;
-            if (f.Left <= m.Bounds.Left + 2 && f.Top <= m.Bounds.Top + 2 && f.Right >= m.Bounds.Right - 2 && f.Bottom >= m.Bounds.Bottom - 2 && !GapsNative.IsZoomed(h)) return; // full screen
+            IntPtr mon = Native.MonitorFromWindow(h, 2); var m = all.FirstOrDefault(x => x.Handle == mon); if (m == null) return; int low = bar(m.Device); if (low == 0 || f.Width < 120 || f.Height < 60) return;
+            bool zoomed = GapsNative.IsZoomed(h);
+            if (!zoomed && f.Top >= low) return;
+            long style = Native.GetWindowLongPtr(h, -16).ToInt64();
+            bool sized = (style & 0x40000) != 0;
+            if (zoomed && sized) { FitMaximized(h, style, r, f, m, low); return; }
+            if (f.Top >= low) return;
+            if (f.Left <= m.Bounds.Left + 2 && f.Top <= m.Bounds.Top + 2 && f.Right >= m.Bounds.Right - 2 && f.Bottom >= m.Bounds.Bottom - 2 && !zoomed) return; // full screen
             if (f.Top < m.Bounds.Top - 40 || !Real(h)) return;       // kept outside the screen on purpose; or a part of a program and not a window
-            bool sized = (Native.GetWindowLongPtr(h, -16).ToInt64() & 0x40000) != 0, zoomed = GapsNative.IsZoomed(h);
-            if (zoomed && sized) return; // Gaps.cs and Windows look after these
             RECT client;
             if (!sized && !zoomed && MissionNative.GetClientRect(h, out client) && FullSizeClient(r, client, m.Bounds)) return;
-            Try t; int now = Environment.TickCount; if (!tries.TryGetValue(h, out t)) tries[h] = t = new Try(); if (t.Over) return; if (unchecked(now - t.At) > 3000) t.Count = 0; if (t.Count >= 3) { t.Over = true; return; } t.Count++; t.At = now;
+            Try t; if (!tries.TryGetValue(h, out t)) tries[h] = t = new Try(); if (!AllowMove(t)) return;
             RECT w = m.Work;
             int top = Math.Max(low, w.Top), room = w.Bottom - top, down = top - f.Top, high = r.Height; if ((sized || zoomed) && f.Height > room) high -= f.Height - room; // the work area may be behind for a moment; // borders that cannot be seen stay as they are
             Native.SetWindowPos(h, IntPtr.Zero, r.Left, r.Top + down, r.Width, high, Native.SWP_NOZORDER | Native.SWP_NOACTIVATE | (high == r.Height ? Native.SWP_NOSIZE : 0) | 0x4000); // asynchronous: a hung program does not stop us

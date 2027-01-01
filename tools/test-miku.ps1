@@ -9,7 +9,7 @@ $proc = Start-Process -FilePath $binary -ArgumentList '--miku-self-test' -Window
 if (!$proc.WaitForExit(20000)) { throw 'Companion timeout' }
 if ($proc.ExitCode -ne 0) { throw "Companion self-test failed ($($proc.ExitCode))" }
 'OK companion self-test, local channel and hooks'
-foreach ($test in 'limits','search','video','merge') {
+foreach ($test in 'limits','search','video','merge','maximize') {
     & powershell.exe -NoProfile -NonInteractive -STA -File "$root\tests\miku\$test.ps1" -Assembly $binary
     if ($LASTEXITCODE -ne 0) { throw "$test tests failed" }
 }
