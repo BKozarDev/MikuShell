@@ -44,9 +44,11 @@ namespace MacShell
             var local = Directory.GetParent(root)?.Parent;
             if (local != null && local.Name.Equals("steamapps", StringComparison.OrdinalIgnoreCase) && !libraries.Contains(local.FullName, StringComparer.OrdinalIgnoreCase))
                 libraries.Add(local.FullName);
-            foreach (var folder in libraries) Projects(catalog, Path.Combine(folder, @"workshop\content\431960"), "Workshop");
+            foreach (var folder in libraries)
+                Projects(catalog, Path.Combine(folder, @"workshop\content\431960"), "Workshop", SteamFiles.Owners(steam, folder, "431960"));
             Projects(catalog, Path.Combine(root, @"projects\myprojects"), "Мои обои");
             Projects(catalog, Path.Combine(root, @"projects\defaultprojects"), "Встроенные");
+            catalog.People(SteamFiles.Account(steam).ToString(), id => SteamFiles.Person(steam, id));
             if (!catalog.Engine.Running) catalog.Message = "Wallpaper Engine закрыт. Запустите его, чтобы менять обои.";
         }
         static bool IsImage(string file)
@@ -57,7 +59,7 @@ namespace MacShell
                 default: return false;
             }
         }
-        public static void Projects(ShelfCatalog catalog, string root, string source)
+        public static void Projects(ShelfCatalog catalog, string root, string source, Dictionary<string, string> owners = null)
         {
             if (!catalog.Observe(root, true)) return;
             foreach (var dir in ShelfFiles.Dirs(root))
@@ -65,6 +67,7 @@ namespace MacShell
                 if (catalog.Stop()) return;
                 try
                 {
+                    string owner = null; owners?.TryGetValue(Path.GetFileName(dir), out owner);
                     string path = Path.Combine(dir, "project.json");
                     var data = ShelfFiles.Json(path, 8388608);
                     if (data == null) continue;
@@ -88,7 +91,7 @@ namespace MacShell
                     var id = "wall:" + source + ":" + Path.GetFileName(dir);
                     catalog.Items.Add(new ShelfEntry { Title = ShelfFiles.Title(ShelfFiles.Get(data, "title"), Path.GetFileName(dir)),
                         Id = id, Source = source, Genre = kind, Tags = string.Join(" ", tags.OfType<string>().Take(30)),
-                        Target = path, Art = art, Directory = dir, Type = type, Wide = true });
+                        Target = path, Art = art, Directory = dir, Type = type, Wide = true, Owner = owner });
                 }
                 catch { } // a Workshop download can be replaced during enumeration
             }
@@ -128,6 +131,7 @@ namespace MacShell
             var args = Arguments(item, index, MonitorInfo.All());
             if (args == null) return "Изменились экраны или файл обоев. Обновите список.";
             if (!string.Equals(Active(), Executable, StringComparison.OrdinalIgnoreCase)) return "Запустите Wallpaper Engine и обновите список.";
+            var screen = Displays[index].Bounds; var before = WallpaperStill.Begin(screen);
             using (var p = Process.Start(new ProcessStartInfo(Executable, args)
             {
                 WorkingDirectory = Path.GetDirectoryName(Executable), UseShellExecute = false, CreateNoWindow = true
@@ -135,7 +139,15 @@ namespace MacShell
             {
                 if (p == null || !p.WaitForExit(5000) || p.ExitCode != 0) return "Wallpaper Engine не подтвердил получение команды.";
             }
+            WallpaperStill.Follow(before, screen);
             return null;
+        }
+        // The engine may take the foreground for a moment while it changes the picture. Its own library window is another program.
+        public static bool Owns(IntPtr window)
+        {
+            uint pid; Native.GetWindowThreadProcessId(window, out pid);
+            try { using (var p = Process.GetProcessById((int)pid)) return p.ProcessName.Equals("wallpaper32", StringComparison.OrdinalIgnoreCase) || p.ProcessName.Equals("wallpaper64", StringComparison.OrdinalIgnoreCase); }
+            catch { return false; }
         }
         public void Start() { Native.Open(Executable, null, Path.GetDirectoryName(Executable)); }
     }

@@ -67,11 +67,13 @@ namespace MacShell
         {
             bool down = msg == 0x100 || msg == 0x104;
             if (vk == 0x2E && deleting) { if (!down) deleting = false; return true; } // one close per press
+            if (!down && DockModule.Key(vk, false)) return true;
             if (Stuck || (vk == 0x09 && down && Is(0x11)))
             {
                 if (Interlocked.Exchange(ref active, 0) != 0) Tell(SwitchKey.Cancel, false);
                 if (vk == 0x09) tab = false; return false;
             }
+            if (DockModule.Key(vk, down)) return true;
             if (vk == 0x09)
             {
                 if (!down) { bool ours = tab; tab = false; return ours; }

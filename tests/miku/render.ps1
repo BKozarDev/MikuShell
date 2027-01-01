@@ -117,6 +117,9 @@ try {
 } finally { foreach ($key in 'walk','prank','chair') { $set.Invoke($null,@($key,$false)) } }
 'OK stop and seat'
 Test-MikuPage 0 'Dock' 765 590
+Test-MikuPage 1 'MenuBar'
+Test-MikuPage 2 'Programs'
 Test-MikuPage 4 'Theme'
+Test-MikuPage 6 'Widgets'
 Test-MikuPage 8 'Updates'
 $window.Close()

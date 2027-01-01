@@ -91,6 +91,9 @@ namespace MacShell
         {
             Ask("move", delegate { IntPtr v; Marshal.ThrowExceptionForHR(views.GetViewForHwnd(window, out v)); try { if (!manager.CanViewMoveDesktops(v)) throw new InvalidOperationException("this window stays"); manager.MoveViewToDesktop(v, Find(id)); } finally { Marshal.Release(v); } }, done);
         }
+        // An empty name gives the number back.
+        internal static Action<Guid, string, Action<bool>> Rename = (id, name, done) => Ask("name", delegate { manager.SetDesktopName(Find(id), name ?? ""); }, done); // tests do not touch the real ones
+        internal static Action<Guid, int, Action<bool>> Place = (id, index, done) => Ask("order", delegate { manager.MoveDesktop(Find(id), Math.Max(0, Math.Min(index, manager.GetCount() - 1))); }, done);
         // All windows of all desktops, topmost first, and the desktop of each.
         public static void Gather(Action<List<KeyValuePair<AppWindow, Guid>>> done)
         {
@@ -136,13 +139,14 @@ namespace MacShell
             int GetCount(); void MoveViewToDesktop(IntPtr view, Desk d); bool CanViewMoveDesktops(IntPtr view); Desk GetCurrentDesktop(); IArray GetDesktops();
             [PreserveSig] int GetAdjacentDesktop(Desk from, int direction, out Desk d); void SwitchDesktop(Desk d); void SwitchDesktopAndMoveForegroundView(Desk d);
             Desk CreateDesktop(); void MoveDesktop(Desk d, int index); void RemoveDesktop(Desk d, Desk fallback);
+            Desk FindDesktop(ref Guid id); void GetDesktopSwitchIncludeExcludeViews(Desk d, out IArray a, out IArray b); void SetDesktopName(Desk d, [MarshalAs(UnmanagedType.HString)] string name);
         }
         [ComImport, InterfaceType(ComInterfaceType.InterfaceIsIUnknown), Guid("1841C6D7-4F9D-42C0-AF41-8747538F10E5")]
         interface Views { IArray GetViews(); IArray GetViewsByZOrder(); IArray GetViewsByAppUserModelId([MarshalAs(UnmanagedType.LPWStr)] string id); [PreserveSig] int GetViewForHwnd(IntPtr h, out IntPtr view); }
     }
 
     // ==================================================================== the strip on one monitor
-    enum SpacePart { None, Desk, Close, Plus }
+    enum SpacePart { None, Desk, Close, Plus, Name }
     struct SpaceHit { public SpacePart Part; public int N; public bool Same(SpaceHit o) { return Part == o.Part && N == o.N; } }
 
     class MissionStrip
@@ -152,6 +156,12 @@ namespace MacShell
         readonly MissionStage stage; readonly double k, top; List<Mini> minis = new List<Mini>(); double opacity;
         public List<Guid> Ids = new List<Guid>(); public Guid Now; List<string> names = new List<string>(); Rect[] at = new Rect[0]; Rect plus;
         public SpaceHit Over; public bool Dragging;
+        // Naming: this one's name is being typed; Typed: what is there so far, Fresh: the next letter replaces it. Moving: this one is being carried to another place, Slot: the gap where it would go.
+        public int Naming = -1, Moving = -1, Slot; public string Typed = ""; public bool Fresh;
+        public string NameOf(int i) { return names[i]; }
+        // Before which one it would stand; the places on either side of it are its own.
+        public int SlotAt(double x) { x -= stage.Monitor.Bounds.Left; int n = 0; while (n < at.Length && x > at[n].X + at[n].Width / 2) n++; return n; }
+        internal Rect Place(int i) { return at[i]; }
 
         // y: the upper edge, in pixels of the screen
         public MissionStrip(MissionStage s, double y) { stage = s; k = s.Monitor.Scale; top = y - s.Monitor.Bounds.Top; }
@@ -201,11 +211,19 @@ namespace MacShell
             for (int i = 0; i < at.Length; i++)
             {
                 if (!Dragging && CanClose(i)) { var c = Cross(i); c.Inflate(4 * k, 4 * k); if (p.Y > at[i].Bottom && c.Contains(p)) return new SpaceHit { Part = SpacePart.Close, N = i }; }
+                if (!Dragging && Moving < 0 && Spaces.Ready) { var t = new Rect(at[i].X + 22 * k, at[i].Bottom + 3 * k, Math.Max(20 * k, at[i].Width - 44 * k), 22 * k); if (t.Contains(p)) return new SpaceHit { Part = SpacePart.Name, N = i }; }
                 var a = at[i]; a.Height += 26 * k; a.Inflate(6 * k, 6 * k); if (a.Contains(p)) return new SpaceHit { Part = SpacePart.Desk, N = i };
             }
             return new SpaceHit();
         }
 
+        void DrawTyped(DrawingContext dc, Rect a)
+        {
+            double wide = Math.Max(a.Width, 120 * k); var r = new Rect(a.X + (a.Width - wide) / 2, a.Bottom + 3 * k, wide, 22 * k); dc.DrawRoundedRectangle(Cover, Line(Theme.Accent.Dark, 1.5 * k), r, 5 * k, 5 * k);
+            var t = new MacLine(Typed.Length == 0 ? " " : Typed, Theme.Font, 12 * k, FontWeights.Normal, Theme.Text.Dark, wide - 16 * k, scale: k); double w = Typed.Length == 0 ? 0 : t.Width, x = Math.Round(r.X + (wide - w) / 2);
+            if (Fresh && w > 0) dc.DrawRectangle(Theme.Selection.Dark, null, new Rect(x - 1, r.Y + 3 * k, w + 2, r.Height - 6 * k)); t.Draw(dc, new Point(x, Math.Round(a.Bottom + 6 * k)));
+            if (!Fresh) dc.DrawLine(Line(Brushes.White, 1.2 * k), new Point(x + w + 1.5 * k, r.Y + 4 * k), new Point(x + w + 1.5 * k, r.Bottom - 4 * k));
+        }
         static readonly Brush Band = Theme.Frozen(0x4D, 0, 0, 0), Off = Theme.Hover.Dark, On = Theme.Pressed.Dark, Cover = Theme.Frozen(0xFF, 0x30, 0x30, 0x34);
         static Pen Line(Brush b, double w, bool round = false) { var p = new Pen(b, w); if (round) p.StartLineCap = p.EndLineCap = PenLineCap.Round; p.Freeze(); return p; }
         public void Draw(DrawingContext dc)
@@ -216,12 +234,16 @@ namespace MacShell
                 bool over = Over.Part != SpacePart.None && Over.Part != SpacePart.Plus && Over.N == i, now = Ids[i] == Now; var a = at[i]; double w = (now || (over && Dragging) ? 3 : 1.5) * k;
                 var r = a; r.Inflate(w / 2 + (now ? 1.5 * k : 0), w / 2 + (now ? 1.5 * k : 0)); dc.DrawRectangle(Cover, null, a);
                 dc.DrawRoundedRectangle(null, Line(over && Dragging ? Theme.Accent.Dark : now ? Brushes.White : over ? Theme.SubText.Dark : Theme.Rim.Dark, w), r, 4 * k, 4 * k);
+                if (Moving >= 0) over = i == Moving;
+                if (i == Naming) { DrawTyped(dc, a); continue; }
+                if (over && Over.Part == SpacePart.Name && Moving < 0) dc.DrawRoundedRectangle(Off, null, new Rect(a.X + 22 * k, a.Bottom + 4 * k, Math.Max(20 * k, a.Width - 44 * k), 20 * k), 5 * k, 5 * k); // it can be typed over
                 var t = new MacLine(names[i].Replace('\n', ' ').Replace('\r', ' '), Theme.Font, 12 * k, now ? FontWeights.SemiBold : FontWeights.Normal, now || over ? Theme.Text.Dark : Theme.SubText.Dark, Math.Max(20 * k, a.Width - 44 * k), scale: k);
                 t.Draw(dc, new Point(Math.Round(a.X + (a.Width - t.Width) / 2), Math.Round(a.Bottom + 6 * k)));
-                if (!over || Dragging || !CanClose(i)) continue;
+                if (!over || Dragging || Moving >= 0 || !CanClose(i)) continue;
                 var c = Cross(i); var m = new Point(c.X + c.Width / 2, c.Y + c.Height / 2); dc.DrawEllipse(Over.Part == SpacePart.Close ? On : Off, null, m, c.Width / 2, c.Height / 2); var x = Line(Brushes.White, 1.5 * k, true); double d = 3.2 * k;
                 dc.DrawLine(x, new Point(m.X - d, m.Y - d), new Point(m.X + d, m.Y + d)); dc.DrawLine(x, new Point(m.X - d, m.Y + d), new Point(m.X + d, m.Y - d));
             }
+            if (Moving >= 0 && Slot != Moving && Slot != Moving + 1 && at.Length > 0) { double gap = at.Length > 1 ? at[1].X - at[0].Right : 0, x = Slot < at.Length ? at[Slot].X - gap / 2 : at[at.Length - 1].Right + gap / 2; dc.DrawLine(Line(Theme.Accent.Dark, 4 * k, true), new Point(x, at[0].Y), new Point(x, at[0].Bottom)); }
             { bool over = Over.Part == SpacePart.Plus; dc.DrawRoundedRectangle(over ? Dragging ? Theme.Selection.Dark : On : Off, null, plus, Theme.CardRadius * k, Theme.CardRadius * k); var x = Line(Brushes.White, 2 * k, true); var m = new Point(plus.X + plus.Width / 2, plus.Y + plus.Height / 2); double d = 9 * k; dc.DrawLine(x, new Point(m.X - d, m.Y), new Point(m.X + d, m.Y)); dc.DrawLine(x, new Point(m.X, m.Y - d), new Point(m.X, m.Y + d)); }
         }
     }

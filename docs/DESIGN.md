@@ -55,6 +55,7 @@
 | Corners.cs | Corners | круглые углы развёрнутых окон: живые кусочки рабочего стола поверх углов |
 | Gaps.cs | GapsModule | отступы у развёрнутых окон: рабочая область чуть меньше экрана |
 | Genie.cs | Genie | эффект джинна при сворачивании и возврате из Dock |
+| GenieStill.cs | GenieStill | снимок окна, который закрывает его место, пока программа рисует окно заново |
 | Features.cs | Config, Features, Startup, MacCursors | настройки, включение функций, автозапуск, курсоры |
 | SettingsFeedback.cs | FeedbackDraft | Локальная форма и предпросмотр. Переход в GitHub Issues с заполненными полями, без ключа доступа. Для длинного текста доступно явное копирование. |
 | Settings.cs, SettingsUpdates.cs | SettingsWindow, OffWindow | обычные настройки `--settings` и вкладка «Обновления» `--updates` |
@@ -86,6 +87,10 @@
 | Night.cs | Night | ночной свет Windows |
 | Sound.cs | SoundBox, SoundDevices | ползунок, выключение и выбор устройства для звука и микрофона |
 | Quiet.cs | Quiet | «Не беспокоить» Windows |
+| DockExtras.cs, JumpList.cs | DockModule, TaskBand, JumpList | удобства панели задач: предмет над значком, Win+цифры, списки программ, ход работы |
+| WallpaperStill.cs | WallpaperStill | Кадр живых обоев на фоне Windows и экране блокировки |
+| Weather.cs, SettingsWeather.cs | WeatherService, WeatherStore, WeatherView, WeatherIcon | погода Open-Meteo в полосе, выбор города |
+| MicUse.cs | MicUse | какие программы слушают микрофон |
 | Windows.cs | WindowsModule | окна как на Mac: без подсказок прилипания и встряхивания; щелчки в Dock см. `DockModule.Front` |
 | Pointer.cs | Pointer, HotCornersModule | опрос мыши 50 мс (только пока нужен), активные углы |
 | Spaces.cs | Spaces, MissionStrip | рабочие столы Windows (недокументированный COM, запас: сочетания клавиш), полоса столов в обзоре |

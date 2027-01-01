@@ -20,7 +20,7 @@ using System.Windows.Threading;
 [assembly: AssemblyTitle("Настройки MacShell")] // the name that the Dock and the top bar show for the settings window
 [assembly: AssemblyProduct("MacShell")]
 [assembly: AssemblyCopyright("Copyright (c) 2026 fallenqwe (https://github.com/fallenqwe/MacShell)")]
-[assembly: AssemblyVersion("1.12.1.0")] // also in CHANGELOG.md
+[assembly: AssemblyVersion("1.17.7.0")] // also in CHANGELOG.md
 
 namespace MacShell
 {
@@ -65,13 +65,17 @@ namespace MacShell
                 R("peek", "Миниатюры окон", "Наведите указатель на значок, и над ним появятся окна программы. Если их несколько, миниатюры открывает и щелчок.", "Над значком только название программы."),
                 R("hide", "Скрывать Dock", "Для показа подведите указатель к нижнему краю экрана.", "Dock виден всегда."),
                 R("mini", "Сворачивание в значок", "Окно улетает в значок своей программы и вылетает из него.", "Обычная анимация Windows."),
-                R("wins", "Все окна программы по щелчку", "Щелчок выводит вперёд все окна программы. Если включены миниатюры, сначала появляются они. Подсказки макетов Windows скрыты.", "Щелчок в Dock и подсказки как в Windows."),
+                R("wins", "Все окна программы по щелчку", "Щелчок выводит вперёд все окна программы, а единственное окно ещё и сворачивает. Если включены миниатюры, сначала появляются они.", "Щелчок в Dock как в Windows."),
+                R("snap", "Подсказки раскладок окон", "Раскладки у кнопки «Развернуть» и у верхнего края экрана, выбор второго окна после прикрепления.", "Подсказок нет, как на Mac. Перетаскивание к краям и Win+стрелки работают."),
                 R("gaps", "Отступы у окон", "Развёрнутое окно не касается краёв экрана, полосы и Dock.", "Развёрнутое окно занимает всё место, как в Windows."),
                 R("icons", "Скруглённые значки", "Все значки одной формы, со скруглёнными углами.", "Обычные значки программ.")); sections[0].Extra = SizeRow;
             Add("Верхняя полоса", "\uE75B", 0x5E5CE6, R("bar", "Верхняя полоса", "Меню, часы, звук и сеть вверху каждого монитора.", "Полосы нет, место отдано окнам."),
                 R("barOnWin", "Показывать по Win", "Поверх игры или видео полоса появляется вместе с Launchpad. Можно открыть несколько меню подряд.", "В полноэкранных приложениях полоса останется скрытой."),
                 R("batteries", "Заряд устройств", "Проценты рядом с наушниками, мышью и другими устройствами. Нажмите на них, чтобы увидеть весь список.", "Опрос устройств отключён."),
-                R("tray", "Значки программ", "Значки из правого угла панели Windows видны в полосе. Остальные за стрелкой.", "Значков нет, стрелка на время показывает панель Windows."),
+                R("tray", "Значки программ", "Значки из правого угла панели Windows видны в полосе. Остальные за стрелкой.", "Значков нет, стрелка на время показывает панель Windows. Ход загрузок в Dock тоже не виден."),
+                R("weather", "Погода", "Значок и температура рядом со значками программ. Щелчок открывает прогноз на неделю. Город выбирается ниже.", "Погоды в полосе нет, запросов в интернет тоже."),
+                R("micuse", "Микрофон используется", "Пока программа слушает микрофон, в полосе виден оранжевый значок. Щелчок показывает, какая.", "Значка нет. Какие программы слушали микрофон, видно в параметрах Windows."),
+                R("locuse", "Местоположение используется", "Пока программа узнаёт, где вы находитесь, в полосе виден синий значок. Щелчок показывает, какая.", "Значка нет. Кому это разрешено, видно в параметрах Windows."),
                 R("spot", "Поиск", "Лупа в полосе: программы, файлы, параметры и калькулятор.", "Лупы нет. Поиск Windows по Win+S работает всегда."),
                 R("spotKey", "Поиск по Alt + Пробел", "Открывает поиск на активном экране. В полноэкранных приложениях и при захвате ввода сочетание остаётся у приложения.", "Alt + Пробел снова доступно для меню окна Windows."),
                 R("codexLimits", "Лимиты Codex", "Остаток в процентах рядом с поиском. Запрос через установленный Codex раз в 5 минут, без чтения переписок. Наведите для деталей.", "Индикатор скрыт. Запросы лимитов отключены."),
@@ -79,13 +83,15 @@ namespace MacShell
                 R("notes", "Уведомления MacShell", "Баннеры появляются справа сверху. Часы открывают центр уведомлений.", "Всплывают справа снизу, часы открывают панель Windows.")); sections[1].Extra = BarRow;
             Add("Программы и окна", "\uECA5", 0xFF9F0A, R("start", "Launchpad", "Win и первая кнопка Dock открывают одно меню. Ctrl+Esc открывает «Пуск» Windows.", "Win и первая кнопка Dock открывают «Пуск» Windows."),
                 R("startFull", "На весь экран", "Сетка на весь экран. F11 меняет размер открытого меню.", "Компактное окно над Dock. F11 развернёт его на весь экран."),
+                R("startUsed", "Частые программы", "Раздел с программами, которые вы открываете чаще всего.", "Раздела «Частые» в меню нет."),
+                R("startRecent", "Недавние файлы", "Раздел с файлами, которые вы открывали. Их список ведёт Windows: Параметры → Персонализация → Пуск.", "Раздела «Недавние» в меню нет."),
                 R("winDock", "В игре только Dock", "Поверх полноэкранной программы Win показывает один Dock, игра остаётся на переднем плане.", "Поверх игры Win открывает Launchpad."),
                 R("shot", "Снимок монитора", "Win+Shift+X копирует весь экран. Для снимка области без подтверждения выключите быструю разметку в «Ножницах».", "Win+Shift+X свободно для других программ."),
                 R("record", "Запись монитора", "Win+Shift+Z запускает и останавливает «Ножницы». Записывается системный звук без микрофона.", "Win+Shift+Z свободно для других программ."),
                 R("captureWindow", "По активному окну", "Для снимков и видео выбирать экран с активным окном.", "Сейчас выбирается монитор под указателем мыши."),
                 R("mission", "Все окна", "Обзор открытых окон, как Mission Control.", "Кнопки нет, по Win+Tab открывается обзор Windows."),
                 R("switch", "Переключение окон по Alt+Tab и Win+Tab", "Alt+Tab показывает значки окон. Win+Tab открывает «Все окна».", "Работают обычные Alt+Tab и Win+Tab."),
-                R("spaces", "Рабочие столы в обзоре", "Полоса столов вверху обзора: переключить, добавить, закрыть, перетащить окно.", "В обзоре только окна. Столы Windows по Win+Tab работают всегда."),
+                R("spaces", "Рабочие столы в обзоре", "Полоса столов вверху обзора: переключить, добавить, закрыть, назвать, переставить, перетащить окно.", "В обзоре только окна. Столы Windows по Win+Tab работают всегда."),
                 R("stage", "Stage Manager", "Одна программа в центре, остальные слева. Значки рабочего стола остаются видимыми.", "Окна лежат друг на друге, как обычно."));
             Add("Активные углы", "\uE746", 0xFF375F, R("hot", "Активные углы", "Мышь в углу экрана запускает действие.", "Углы ничего не делают.")); sections[3].Extra = CornersRow;
             Add("Оформление", "\uE790", 0xBF5AF2); sections[4].Extra = ThemeRow;
@@ -99,7 +105,7 @@ namespace MacShell
                 R("spotify", "Spotify", "Нажмите на обложку или название, чтобы выбрать трек, плейлист или альбом. Правая кнопка открывает меню.", "Островка нет."),
                 R("yandex", "Яндекс Музыка", "Обложка открывает Яндекс Музыку. Повтор и перемешивание доступны, если плеер разрешает управление через Windows.", "Островка нет."),
                 R("telegram", "Telegram", "Число непрочитанных видно на значке. Нажмите, чтобы открыть чаты или запустить Telegram.", "Островка нет."),
-                R("discord", "Discord", "Вне звонка виден только значок. В канале доступны микрофон, звук и показ экрана. Для показа Discord запросит разрешение.", "Островка нет.")); sections[6].Extra = CountRow; sections[6].More = DiscordRow; sections[1].More = CalendarRow;
+                R("discord", "Discord", "Вне звонка виден только значок. В канале доступны микрофон, звук и показ экрана. Для показа Discord запросит разрешение.", "Островка нет.")); sections[6].Extra = CountRow; sections[6].More = DiscordRow; sections[1].More = CalendarAndWeather;
             Add("Запуск", "\uE7E8", 0x8E8E93, R("auto", "Запускать вместе с Windows", "MacShell запускается при входе в систему.", "MacShell запускается только вручную."));
             Add("Обновления", "\uE895", 0x007AFF);
             Add("Обратная связь", "\uE8F2", 0x00A394);
@@ -227,23 +233,37 @@ namespace MacShell
             if (changed && IsVisible) (forward ? Motion.Next : Motion.Previous).Play(target.Host);
         }
         // Keep the native ScrollViewer's thumb, page clicks and keyboard behaviour, without a white rail in dark mode.
-        internal static Style ScrollStyle()
+        // A long collection gets a wide thumb that is easy to catch.
+        internal static Style ScrollStyle(bool wide = false)
         {
-            var track = new FrameworkElementFactory(typeof(ScrollTrack), "PART_Track");
+            var track = new FrameworkElementFactory(wide ? typeof(WideTrack) : typeof(ScrollTrack), "PART_Track");
             var template = new ControlTemplate(typeof(ScrollBar)) { VisualTree = track };
-            return new Style(typeof(ScrollBar)) { Setters = { new Setter(WidthProperty, 12.0), new Setter(Control.TemplateProperty, template) } };
+            return new Style(typeof(ScrollBar)) { Setters = { new Setter(WidthProperty, wide ? 18.0 : 12.0), new Setter(Control.TemplateProperty, template) } };
+        }
+        public class WideTrack : ScrollTrack
+        {
+            public WideTrack() : base(11)
+            {
+                // The track takes half of this height as the shortest thumb.
+                Resources[SystemParameters.VerticalScrollBarButtonHeightKey] = 112.0;
+            }
         }
         public class ScrollTrack : Track
         {
-            public ScrollTrack()
+            public ScrollTrack() : this(6) { }
+            protected ScrollTrack(double thick)
             {
                 Orientation = Orientation.Vertical; IsDirectionReversed = true;
-                var knob = new FrameworkElementFactory(typeof(Border));
-                knob.SetValue(Border.CornerRadiusProperty, new CornerRadius(3));
+                var knob = new FrameworkElementFactory(typeof(Border), "knob");
+                knob.SetValue(Border.CornerRadiusProperty, new CornerRadius(thick / 2));
                 knob.SetValue(Border.BackgroundProperty, Theme.Frozen(0xAC, 0x90, 0x90, 0x99));
-                knob.SetValue(WidthProperty, 6.0);
+                knob.SetValue(WidthProperty, thick);
                 knob.SetValue(MarginProperty, new Thickness(0, 3, 0, 3));
-                Thumb = new Thumb { Template = new ControlTemplate(typeof(Thumb)) { VisualTree = knob } };
+                var hit = new FrameworkElementFactory(typeof(Grid)); hit.SetValue(Panel.BackgroundProperty, Brushes.Transparent); hit.AppendChild(knob);
+                var face = new ControlTemplate(typeof(Thumb)) { VisualTree = hit };
+                foreach (var state in new[] { IsMouseOverProperty, Thumb.IsDraggingProperty })
+                    face.Triggers.Add(new Trigger { Property = state, Value = true, Setters = { new Setter(Border.BackgroundProperty, Theme.Frozen(0xF0, 0x90, 0x90, 0x99), "knob") } });
+                Thumb = new Thumb { Template = face };
                 DecreaseRepeatButton = PageButton(ScrollBar.PageUpCommand);
                 IncreaseRepeatButton = PageButton(ScrollBar.PageDownCommand);
             }
@@ -336,6 +356,7 @@ namespace MacShell
             var p = new StackPanel();
             Func<Border> rule = () => new Border { Height = 1, Background = Theme.Rule, Margin = new Thickness(14, 0, 14, 0) };
             if (config.Wanted("batteries")) { p.Children.Add(DeviceRow()); p.Children.Add(rule()); }
+            p.Children.Add(ClockRow()); p.Children.Add(rule()); p.Children.Add(LayoutRow()); p.Children.Add(rule());
             p.Children.Add(EngineRow());
             if (config.On("tray")) { p.Children.Add(rule()); p.Children.Add(TrayRow()); }
             return p;
@@ -632,7 +653,7 @@ namespace MacShell
                 r.Note.Visibility = r.Note.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible; r.Again.Visibility = failed && can && !fresh ? Visibility.Visible : Visibility.Collapsed; r.View.Opacity = can ? 1 : 0.85;
             }
         }
-        static string Needed(string id) { return id == "dock" ? "Dock" : id == "dockAll" ? "Dock на всех мониторах" : id == "bar" ? "верхняя полоса" : id == "start" ? "Launchpad" : id == "mission" ? "обзор «Все окна»" : "поиск"; }
+        static string Needed(string id) { return id == "dock" ? "Dock" : id == "dockAll" ? "Dock на всех мониторах" : id == "bar" ? "верхняя полоса" : id == "wins" ? "«Все окна программы по щелчку»" : id == "start" ? "Launchpad" : id == "mission" ? "обзор «Все окна»" : "поиск"; }
     }
 
     // The macOS switch.

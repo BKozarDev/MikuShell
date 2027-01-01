@@ -34,9 +34,10 @@ namespace MacShell
         }
         void Browse(int target, bool expand = false)
         {
+            if (groups[target].Art == null) return; // switched off
             if (open != null) Shut();
             box.Clear(); box.Focus(); Choose(null, false);
-            if (expand && target == Frequent && groups[Frequent].More && !expandedUsed) ToggleGroup(target);
+            if (expand && ((target == Frequent && !expandedUsed) || (target == Recent && !expandedFiles)) && groups[target].More) ToggleGroup(target);
             ScrollTo(groups[target].Top);
         }
         public void Again()
@@ -45,12 +46,13 @@ namespace MacShell
                 scrolling.IsRunning || bar.IsMouseCaptureWithin) return;
             if (shown == AppIndex.All)
             {
+                if (!preview && ((visibleWith ^ With) & 2) != 0) Files();
                 Old = false;
-                if (visiblePins != StartPins.List || visibleUsed != usedList) RefreshGrid(true);
+                if (visiblePins != StartPins.List || visibleUsed != usedList || visibleFiles != fileList || visibleNew != StartNew.Count || visibleWith != With) RefreshGrid(true);
                 else RefreshIcons();
                 foreach (var c in inner) ((Image)c.Art).Source = IconOf(c.App);
             }
-            else { Fill(); Used(); }
+            else { Fill(); Used(); Files(); }
             if (filtered) Show(box.Text.Trim());
         }
         public void Fill()
@@ -65,9 +67,54 @@ namespace MacShell
             RefreshGrid(true);
             if (was != null && StartPins.List != null && StartPins.List.Contains(was) && was.Items.Any(known.ContainsKey)) Folder(was);
         }
+        // Which of the two lists the user wants to see; both are off until he asks for them.
+        bool WithUsed { get { return preview || Features.Config.On("startUsed"); } }
+        bool WithFiles { get { return preview ? PreviewFiles != null : Features.Config.On("startRecent"); } }
+        int With { get { return (WithUsed ? 1 : 0) + (WithFiles ? 2 : 0); } }
+        internal static List<AppEntry> PreviewFiles; // for the tests
+        List<AppEntry> fileList, visibleFiles; bool reading, expandedFiles, keptFiles = true; int visibleNew, visibleWith;
+        // Check before painting a cached grid and again after a background read. Recent can
+        // still contain working shortcuts after Windows has stopped keeping the history.
+        bool AllowFiles(bool kept)
+        {
+            if (!WithFiles) { fileList = null; expandedFiles = false; return false; }
+            if (keptFiles != kept || (!kept && fileList == null))
+            {
+                keptFiles = kept; expandedFiles = false;
+                fileList = kept ? null : new List<AppEntry>();
+                Old = true;
+            }
+            return kept;
+        }
+        void Files()
+        {
+            if (!AllowFiles(WithFiles && (preview || StartRecent.Kept))) return;
+            if (preview) { if (fileList != PreviewFiles) { fileList = PreviewFiles; RefreshGrid(true); } return; }
+            if (reading) return; reading = true; int small = AppIndex.SmallPx, big = AppIndex.BigPx; var old = fileList;
+            worker.Post(delegate
+            {
+                List<AppEntry> l;
+                try { l = StartRecent.Find(Environment.GetFolderPath(Environment.SpecialFolder.Recent), 24); } catch (Exception e) { Log.Write("launcher recent: " + e.GetType().Name); l = new List<AppEntry>(); } // no path in the log
+                bool same = old != null && old.Select(a => a.Id).SequenceEqual(l.Select(a => a.Id));
+                if (!same) foreach (var a in l)
+                    {
+                        var had = old == null ? null : old.FirstOrDefault(o => o.Id == a.Id && o.Big != null); if (had != null) { a.Small = had.Small; a.Big = had.Big; continue; }
+                        try { var p = DockIcons.App(new List<string> { a.Target }, IntPtr.Zero, small, big); a.Small = p[0]; a.Big = p[1]; } catch (Exception e) { Log.Write("launcher recent icon: " + e.GetType().Name); }
+                    }
+                ui.BeginInvoke(DispatcherPriority.Background, new Action(delegate
+                {
+                    reading = false;
+                    if (disposed || !AllowFiles(WithFiles && StartRecent.Kept)) return;
+                    if (fileList != old) { Files(); return; } // restored or disabled and re-enabled while reading
+                    if (same) return;
+                    fileList = l; Old = true; if (IsOpen) Again();
+                }));
+            });
+        }
         int lastUsed;
         void Used()
         {
+            if (!WithUsed) { usedList = null; return; }
             if (!AppIndex.Loaded || scheduled == shown || (usedList != null && unchecked(Environment.TickCount - lastUsed) < 15000)) return;
             lastUsed = Environment.TickCount;
             if (preview) { usedList = shown.Where(a => a.Big != null || a.Small != null).Skip(18).Take(9).ToList();
@@ -108,6 +155,7 @@ namespace MacShell
         string Empty(int section)
         {
             if (!AppIndex.Loaded) return "Загрузка программ…";
+            if (section == Recent) return fileList == null ? "Загрузка…" : keptFiles ? "Здесь появятся файлы, которые вы открывали" : "Windows не запоминает открытые файлы. Включите это: Параметры → Персонализация → Пуск";
             if (section == Frequent) return usedList == null ? "Загрузка…" : "Здесь появятся часто используемые программы";
             if (section == Pins)
             {
@@ -133,7 +181,7 @@ namespace MacShell
         void BrowseKeys(KeyEventArgs e, Key key, bool plain)
         {
             if (down || dragging) return;
-            if (Keyboard.Modifiers == ModifierKeys.Control && key >= Key.D1 && key <= Key.D3) { e.Handled = true; Browse(key - Key.D1, true); return; }
+            if (Keyboard.Modifiers == ModifierKeys.Control && key >= Key.D1 && key <= Key.D4) { e.Handled = true; Browse(key - Key.D1, true); return; }
             if (key == Key.Apps || (key == Key.F10 && Keyboard.Modifiers == ModifierKeys.Shift))
             {
                 e.Handled = true;
@@ -178,6 +226,7 @@ namespace MacShell
         }
         IntPtr Proc(IntPtr h, int msg, IntPtr w, IntPtr l, ref bool handled)
         {
+            if (msg == 0x1A && IsOpen && !preview && WithFiles && keptFiles != StartRecent.Kept) Files(); // WM_SETTINGCHANGE
             if (msg == 0x020E && IsOpen && !filtered && open == null)
             { handled = true; Wheel((short)(w.ToInt64() >> 16)); }
             return IntPtr.Zero;
@@ -250,7 +299,7 @@ namespace MacShell
             var d = p - pressAt;
             if (!dragging && !panning && d.Length < 7) return;
             // Dragging an icon always moves/pins it. Grab the surrounding space to pan.
-            if (pressed != null) { Drag(p); return; }
+            if (pressed != null && pressed.Where != "recent") { Drag(p); return; }
             if (!panning) { panning = true; Choose(null, false); }
             ScrollTo(dragFrom - Pixels(d.Y), false);
         }

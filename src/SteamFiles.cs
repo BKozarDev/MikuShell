@@ -51,6 +51,56 @@ namespace MacShell
             }
         }
 
+        // Several people may sign in to Steam on one PC, and the Workshop folder is shared between their accounts.
+        // The window can show the wallpapers of one of them. Never log account numbers or names.
+        static readonly Regex item = new Regex(@"""(?<id>\d{5,20})""\s*\{(?<body>[^{}]*)\}", RegexOptions.CultureInvariant);
+        public static uint Account(string steam)
+        {
+            try
+            {
+                var now = Registry.GetValue(@"HKEY_CURRENT_USER\Software\Valve\Steam\ActiveProcess", "ActiveUser", null);
+                if (now is int && (int)now != 0) return unchecked((uint)(int)now);
+            }
+            catch { }
+            return Recent(ShelfFiles.Text(Path.Combine(steam ?? "", "config", "loginusers.vdf")));
+        }
+        internal static uint Recent(string text)
+        {
+            ulong id;
+            foreach (Match m in item.Matches(text ?? ""))
+                if (Field(m.Groups["body"].Value, "MostRecent") == "1" && ulong.TryParse(m.Groups["id"].Value, out id)) return unchecked((uint)id);
+            return 0;
+        }
+        // Workshop item -> the accounts Steam keeps it for, with spaces around each. An item that Steam says nothing about yet is absent.
+        public static Dictionary<string, string> Owners(string steam, string apps, string app)
+        {
+            var result = new Dictionary<string, string>(); var people = new HashSet<string>();
+            string text = ShelfFiles.Text(Path.Combine(apps, "workshop", "appworkshop_" + app + ".acf"), 16777216);
+            int from = (text ?? "").IndexOf("\"WorkshopItemDetails\"", StringComparison.OrdinalIgnoreCase);
+            if (from < 0) return result;
+            foreach (Match m in item.Matches(text, from))
+            {
+                string by = Field(m.Groups["body"].Value, "subscribedby"); uint id;
+                if (!uint.TryParse(by, out id) || id == 0) continue;
+                result[m.Groups["id"].Value] = " " + id + " "; people.Add(id.ToString());
+            }
+            if (people.Count < 2) return result;
+            // Two may be subscribed to the same item. The details name only one of them.
+            foreach (var one in people)
+            foreach (Match m in field.Matches(ShelfFiles.Text(Path.Combine(steam ?? "", "userdata", one, "ugc", app + "_subscriptions.vdf"), 16777216) ?? ""))
+            {
+                string id = m.Groups["value"].Value, had;
+                if (string.Equals(m.Groups["key"].Value, "publishedfileid", StringComparison.OrdinalIgnoreCase) &&
+                    result.TryGetValue(id, out had) && !had.Contains(" " + one + " ")) result[id] = had + one + " ";
+            }
+            return result;
+        }
+        public static string Person(string steam, string account)
+        {
+            string name = Field(ShelfFiles.Text(Path.Combine(steam ?? "", "userdata", account, "config", "localconfig.vdf"), 16777216), "PersonaName");
+            return ShelfFiles.Title(name, "Аккаунт " + account);
+        }
+
         public sealed class Info
         {
             public string Kind, Genre, Exe;

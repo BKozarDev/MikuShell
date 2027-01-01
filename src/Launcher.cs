@@ -20,7 +20,7 @@ namespace MacShell
     // sits above the compositor. The compact window also has a glass plate underneath.
     partial class StartWindow
     {
-        const int All = 0, Pins = 1, Frequent = 2;
+        const int All = 0, Pins = 1, Frequent = 2, Recent = 3;
         const double Wide = 750, Tall = 760, Radius = Theme.PanelRadius, Pad = 44;
         static readonly Brush InputSurface = Theme.Frozen(1, 0, 0, 0);
         static readonly int[] Buttons = { 1, 2, 4 };
@@ -155,14 +155,15 @@ namespace MacShell
         internal Action<StartWindow> Reopen()
         {
             string query = box.Text; var folder = open; var previous = before;
-            var recent = usedList; var source = shown; var anchor = Anchor();
-            bool used = expandedUsed;
+            var recent = usedList; var files = keptFiles ? fileList : null; var source = shown; var anchor = Anchor();
+            bool used = expandedUsed, more = expandedFiles;
             return delegate (StartWindow w)
             {
                 if (!w.IsOpen) return;
                 w.before = previous;
                 if (w.shown == source) w.usedList = recent;
-                w.expandedUsed = used; w.RefreshGrid(false);
+                if (w.WithFiles && w.keptFiles && files != null) w.fileList = files;
+                w.expandedUsed = used; w.expandedFiles = more; w.RefreshGrid(false);
                 w.Restore(anchor);
                 if (query.Length != 0) { w.box.Text = query; w.box.CaretIndex = query.Length; }
                 else if (folder != null && StartPins.List != null && StartPins.List.Contains(folder)) w.Folder(folder);
@@ -225,9 +226,10 @@ namespace MacShell
                 catch (Exception e) { WithoutGpu(e); }
             }
             if (stage == null) panel.Background = Full ? Theme.Frozen(174, 16, 21, 30) : Theme.Glass;
-            if (Old || StartPins.List == null || shown != AppIndex.All) Fill();
+            if (!preview) Files();
+            if (Old || visibleWith != With || StartPins.List == null || shown != AppIndex.All) Fill();
             else Present();
-            Used();
+            Used(); if (preview) Files();
         }
         void WithoutGpu(Exception e)
         {

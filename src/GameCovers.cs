@@ -163,7 +163,9 @@ namespace MacShell
         {
             // Only touch files this cache owns. A zero-length result suppresses repeated
             // searches for a missing poster across scrolls, rescans and restarts.
-            var temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            // Keep the temporary file on the same volume without extending
+            // an already long profile path beyond the Win32 path limit.
+            var temp = Path.Combine(folder, Guid.NewGuid().ToString("N") + ".tmp");
             try
             {
                 Directory.CreateDirectory(folder);

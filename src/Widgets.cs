@@ -479,7 +479,9 @@ namespace MacShell
             slider.LostMouseCapture += delegate { if (late) { late = false; ui.BeginInvoke(new Action(Fill)); } };
             var p = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center, Children = { mute, slider } }; var k = new Knobs { Slider = slider, Loud = loud, Mute = mute }; parts = k; Paint(k); return p;
         }
-        void Mode(bool shuffle)
+        bool modes;
+        protected override void Changed() { if (modes != Features.Config.PlayerModes) Fill(); }
+        protected void Mode(bool shuffle)
         {
             var m = music;
             if (m == null || !m.Supports(shuffle)) return;
@@ -504,11 +506,13 @@ namespace MacShell
             var art = Plain(Cover, cover, Pic, Choose); if (small && m != null) art.ToolTip = string.IsNullOrEmpty(m.Artist) ? m.Title : m.Title + ", " + m.Artist; row.Children.Add(art); // no room for the title there
             if (!small) { var t = Lines(m == null ? there == true ? "Выбрать музыку" : Title : m.Title, m != null ? m.Artist : there == true ? "Ничего не играет" : "Проверка…"); var b = Plain(m == null ? "Выбрать музыку" : m.Title + ", " + m.Artist, t, 128, Choose); b.Margin = new Thickness(11, 0, 6, 0); row.Children.Add(b); } else row.Children.Add(new Border { Width = 8 });
             var keys = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 1) }; var right = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Children = { keys, Sound() } }; row.Children.Add(right);
-            var random = new ModeButton(true, 23, Mode); random.Show(m); keys.Children.Add(random.View);
-            var back = Round("Назад", Sign("\uE892", 14), 24, delegate { Step(-1); }); back.IsEnabled = m != null && m.CanPrevious; keys.Children.Add(back);
-            var play = Round(m == null ? "Выбрать музыку" : m.Playing ? "Пауза" : "Воспроизвести", Sign(m != null && m.Playing ? "\uE769" : "\uE768", 18), 28, From(delegate { Step(0); })); play.IsEnabled = m == null || m.CanPlay; keys.Children.Add(play);
-            var next = Round("Вперёд", Sign("\uE893", 14), 24, delegate { Step(1); }); next.IsEnabled = m != null && m.CanNext; keys.Children.Add(next);
-            var repeat = new ModeButton(false, 23, Mode); repeat.Show(m); keys.Children.Add(repeat.View);
+            // Without shuffle and repeat the other three take their room.
+            modes = Features.Config.PlayerModes; double step = modes ? 24 : 36, sign = modes ? 14 : 16;
+            if (modes) { var random = new ModeButton(true, 23, Mode); random.Show(m); keys.Children.Add(random.View); }
+            var back = Round("Назад", Sign("\uE892", sign), step, delegate { Step(-1); }); back.IsEnabled = m != null && m.CanPrevious; keys.Children.Add(back);
+            var play = Round(m == null ? "Выбрать музыку" : m.Playing ? "Пауза" : "Воспроизвести", Sign(m != null && m.Playing ? "\uE769" : "\uE768", modes ? 18 : 20), modes ? 28 : 36, From(delegate { Step(0); })); if (!modes) play.Margin = new Thickness(4, 0, 4, 0); play.IsEnabled = m == null || m.CanPlay; keys.Children.Add(play);
+            var next = Round("Вперёд", Sign("\uE893", sign), step, delegate { Step(1); }); next.IsEnabled = m != null && m.CanNext; keys.Children.Add(next);
+            if (modes) { var repeat = new ModeButton(false, 23, Mode); repeat.Show(m); keys.Children.Add(repeat.View); }
             return row;
         }
     }
@@ -535,6 +539,7 @@ namespace MacShell
         void CloseBrowser() { var w = browser; browser = null; w?.Dispose(); }
         protected override void Changed()
         {
+            base.Changed();
             if (browser == null || browser.Light == Theme.Light) return;
             bool open = browser.IsOpen; CloseBrowser(); if (open) ToggleLibrary();
         }
@@ -542,7 +547,7 @@ namespace MacShell
         {
             try
             {
-                if (browser == null) browser = new SpotifyWindow(Step);
+                if (browser == null) browser = new SpotifyWindow(Step, Mode);
                 if (browser.IsOpen) { browser.Close(); if (!Elsewhere) return; }
                 Shell.Claim(); browser.Music(music); browser.Open(Stand(true), true);
             }

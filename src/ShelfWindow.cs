@@ -105,7 +105,9 @@ namespace MacShell
                 {
                     if (!IsOpen || disposed || win.IsActive || browser.Dialog) return;
                     var h = Native.GetForegroundWindow();
-                    if (h != IntPtr.Zero && Native.GetAncestor(h, 3) != hwnd) Close();
+                    if (h == IntPtr.Zero || Native.GetAncestor(h, 3) == hwnd) return;
+                    if (Wallpapers && WallpaperEngine.Owns(h)) { Shell.Claim(); win.Activate(); }
+                    else Close();
                 }));
             };
         }
@@ -284,6 +286,7 @@ namespace MacShell
                     busy = false;
                     if (error != null) browser.Note(error, true);
                     else if (Wallpapers && item == null) { browser.Note("Запускаю Wallpaper Engine…"); QueueRefresh(); }
+                    else if (Wallpapers) browser.Note("Обои на экране " + WallpaperEngine.ScreenName(engine.Displays[monitor], monitor) + ": " + item.Label(browser.Prefs));
                     else Close();
                     if (IsOpen && again) { again = false; Refresh(); }
                 }));

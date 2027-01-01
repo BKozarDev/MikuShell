@@ -40,7 +40,17 @@ namespace MacShell
                 if (args.Contains("typing")) { Typing(); Console.WriteLine("PASS"); return 0; }
 #if CURRENT
                 if (args.Contains("calendar")) { CalendarChecks(); There("calendar-there"); Console.WriteLine("PASS"); return 0; }
-                if (args.Contains("calendar-there")) { pictures = true; CalendarPanel(); GooglePage(); PlateChecks(); return 0; }
+                if (args.Contains("calendar-there")) { pictures = true; CalendarPanel(); foreach (string palette in new[] { "light", "dark" }) { Theme.Set(palette); EventCard(MonitorInfo.All().First(m => m.Primary)); } GooglePage(); PlateChecks(); return 0; }
+                if (args.Contains("taskbar")) { TaskbarChecks(); Console.WriteLine("PASS"); return 0; }
+                if (args.Contains("taskbar-there")) { TaskbarThere(); return 0; }
+                if (args.Contains("jump-live")) { JumpLive(); Console.WriteLine("PASS"); return 0; }
+                if (args.Contains("weather")) { WeatherChecks(); Console.WriteLine("PASS"); return 0; }
+                if (args.Contains("still")) { StillChecks(); Console.WriteLine("PASS"); return 0; }
+                if (args.Contains("still-there")) { StillThere(args[1], int.Parse(args[2])); return 0; }
+                if (args.Contains("marks")) { MarkChecks(); Console.WriteLine("PASS"); return 0; }
+                if (args.Contains("marks-there")) { MarksThere(); return 0; }
+                if (args.Contains("weather-there")) { WeatherThere(); return 0; }
+                if (args.Contains("weather-live")) { WeatherLive(); Console.WriteLine("PASS"); return 0; }
                 if (args.Contains("centre")) { CentreChecks(); Console.WriteLine("PASS"); return 0; }
                 if (args.Contains("brand")) { BrandChecks(); Console.WriteLine("PASS"); return 0; }
                 if (args.Contains("update-live") || args.Contains("update-download")) { UpdateLive(args.Contains("update-download")); Console.WriteLine("PASS"); return 0; }
@@ -48,13 +58,18 @@ namespace MacShell
                 if (args.Contains("feedback")) { FeedbackChecks(); Console.WriteLine("PASS"); return 0; }
                 if (args.Contains("copies")) { There("copies-there"); Console.WriteLine("PASS"); return 0; }
                 if (args.Contains("copies-there")) { pictures = true; Copies(); return 0; }
+                if (args.Contains("band-program")) { BandProgram(); return 0; }
                 if (args.Contains("copies-host")) { new Window { Title = args[1], Width = 500, Height = 300, Left = 100, Top = 100, ShowActivated = false }.Show(); new Thread(delegate () { Console.In.ReadLine(); Environment.Exit(0); }) { IsBackground = true }.Start(); Dispatcher.Run(); return 0; }
+                if (args.Contains("acts")) { ActsChecks(); Console.WriteLine("PASS"); return 0; }
+                if (args.Contains("acts-there")) { ActsThere(); return 0; }
+                if (args.Contains("acts-program")) { ActsProgram(); return 0; }
                 if (args.Contains("toasts")) { ToastChecks(); Console.WriteLine("PASS"); return 0; }
                 if (args.Contains("toasts-there")) { ToastRun(); return 0; }
                 if (args.Contains("toasts-host")) { ToastHost(); return 0; }
                 if (args.Contains("widget-options")) { WidgetOptions(); Console.WriteLine("PASS"); return 0; }
                 if (args.Contains("players")) { YandexChecks(); Console.WriteLine("PASS"); return 0; }
                 if (args.Contains("shelves")) { ShelfChecks(); Console.WriteLine("PASS"); return 0; }
+                if (args.Contains("genie")) { GenieChecks(); Console.WriteLine("PASS"); return 0; }
                 if (args.Contains("shelves-live")) { ShelfLive(); Console.WriteLine("PASS"); return 0; }
                 UpdateChecks();
                 if (args.Contains("bar-above")) { BarChecks(); Console.WriteLine("PASS"); return 0; }
@@ -83,6 +98,7 @@ namespace MacShell
                 if (args.Contains("avatar")) { PublicAvatar(); Console.WriteLine("PASS"); return 0; }
                 if (args.Contains("docks")) { Console.WriteLine("PASS"); return 0; }
                 if (args.Contains("chats")) { ChatChecks(); Console.WriteLine("PASS"); return 0; }
+                if (args.Contains("launcher-hidden")) { There("launcher pictures"); Console.WriteLine("PASS"); return 0; } // on a desktop of its own, the focus of the user stays
                 if (args.Contains("launcher")) { LauncherChecks(args.Contains("gpu")); Console.WriteLine("PASS"); return 0; }
                 if (args.Contains("transitions")) { Transitions(); Console.WriteLine("PASS"); return 0; }
                 if (args.Contains("raster")) { RasterChecks(); Console.WriteLine("PASS"); return 0; }

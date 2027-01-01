@@ -85,7 +85,7 @@ namespace MacShell
             subtitle.TipWhenTrimmed = true; subtitle.TextAlignment = TextAlignment.Right; info.Children.Add(subtitle);
             scroll = new ScrollViewer { Content = canvas, Focusable = false, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
                 HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Padding = new Thickness(0), CanContentScroll = false };
-            scroll.Resources[typeof(ScrollBar)] = SettingsWindow.ScrollStyle();
+            scroll.Resources[typeof(ScrollBar)] = SettingsWindow.ScrollStyle(true);
             scroll.ScrollChanged += delegate { ArrangeCards(); };
             scroll.SizeChanged += delegate { ArrangeCards(); };
             page.Children.Add(new Grid { Children = { scroll, empty } });
@@ -139,6 +139,12 @@ namespace MacShell
                 order.Children.Add(Control(Label(labels[i], 13, FontWeights.Medium), names[i], delegate
                 { Prefs.Order = mode; Save(); Toolbar(); Filter(true); }, Prefs.Order == i));
             }
+            if (walls && Catalog != null && Catalog.Accounts.Count > 1)
+            {
+                var chosen = Catalog.Accounts.FirstOrDefault(x => x.Key == Prefs.Account);
+                var who = Tool("\uE77B", chosen.Key == null ? "Обои всех аккаунтов Steam" : "Обои аккаунта " + chosen.Value, AccountOptions, chosen.Key != null);
+                who.Margin = gap; tools.Children.Add(who);
+            }
             if (walls)
             {
                 var star = Tool(Prefs.StarsOnly ? "\uE735" : "\uE734", "Только избранное", delegate
@@ -187,7 +193,7 @@ namespace MacShell
         {
             filter.Stop();
             if (!active || Catalog == null || Prefs == null) return;
-            filtered = Prefs.Select(Catalog.Items, search.Text, hidden, walls);
+            filtered = Prefs.Select(walls && !hidden ? Catalog.Items.Where(x => Catalog.Of(x, Prefs.Account)).ToList() : Catalog.Items, search.Text, hidden, walls);
             var total = Catalog.Items.Count(x => Prefs.Get(x.Id).Hidden == hidden);
             string num = filtered.Count == total ? total.ToString() : filtered.Count + " из " + total;
             count.Text = (hidden ? "Скрытые" : walls && Prefs.StarsOnly ? "Избранное" : walls ? "Обои" : "Игры") + "  ·  " + num;
@@ -209,7 +215,7 @@ namespace MacShell
                 if (walls && Catalog.Engine?.Running == false) Empty("Wallpaper Engine закрыт", "Запустить", () => Run(null, -1));
                 else if (query) Empty("Ничего не найдено", "Сбросить поиск", () => search.Clear());
                 else if (hidden || walls && Prefs.StarsOnly) Empty(hidden ? "Нет скрытых карточек" : "В избранном пока пусто",
-                    "Показать все", delegate { hidden = Prefs.StarsOnly = false; Save(); Toolbar(); Filter(true); });
+                    "Показать все", delegate { hidden = Prefs.StarsOnly = false; Prefs.Account = null; Save(); Toolbar(); Filter(true); });
                 else if (walls) Empty(Catalog.Message ?? "Нет установленных обоев", "Обновить", Refresh);
                 else Empty("Выберите игру или папку с играми", "Добавить", AddOptions);
             }

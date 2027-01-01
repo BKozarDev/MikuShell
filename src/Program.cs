@@ -11,6 +11,7 @@ namespace MacShell
     // MacShell.exe --autostart            the same, but never opens a window (sign-in, the watchdog)
     // MacShell.exe --settings             open the settings window, start the program first if needed
     // MacShell.exe --calendar             the same, at the address of the calendar
+    // MacShell.exe --weather              the same, at the city for the weather
     // MacShell.exe --updates              open the Updates page in that same settings window
     // MacShell.exe --off                  ask, then quit and put the previous cursors back
     // MacShell.exe --only dock,bar,look   run some functions (names: Config.Ids), without settings.json, cursors and shortcuts
@@ -40,21 +41,21 @@ namespace MacShell
             if (cmd == "--quit") { Leave(); return Taskbar.Lost ? 1 : 0; }
             if (cmd == "--off") return ShowWindow("Off", "Выключить MacShell", delegate { return new OffWindow(); });
             if (Startup.Installed && (!given || (cmd == "--autostart" && args.Length == 1)) && !Running() && UpdateInstaller.TryQueued()) return 0;
-            if (cmd == "--settings" || cmd == "--updates" || cmd == "--calendar" || (!given && Running()))
+            if (cmd == "--settings" || cmd == "--updates" || cmd == "--calendar" || cmd == "--weather" || cmd == "--clock" || (!given && Running()))
             {
                 if (!Running()) Process.Start(new ProcessStartInfo(typeof(Program).Assembly.Location, "--autostart --from-settings") { UseShellExecute = false });
-                if (cmd == "--updates") Signal(".ShowUpdates"); if (cmd == "--calendar") Signal(".ShowCalendar"); // for a window that is already open
+                if (cmd == "--updates") Signal(".ShowUpdates"); if (cmd == "--calendar") Signal(".ShowCalendar"); if (cmd == "--weather") Signal(".ShowWeather"); if (cmd == "--clock") Signal(".ShowClock"); // for a window that is already open
                 return ShowWindow("Settings", SettingsWindow.Name_, delegate
                 {
                     var w = new SettingsWindow(delegate { Signal(".Changed"); });
-                    if (cmd == "--updates") w.ShowUpdates(); if (cmd == "--calendar") w.ShowCalendar();
+                    if (cmd == "--updates") w.ShowUpdates(); if (cmd == "--calendar") w.ShowCalendar(); if (cmd == "--weather") w.ShowWeather(); if (cmd == "--clock") w.ShowClock();
                     Action<string, Action> on = delegate (string name, Action show)
                     {
                         var request = new EventWaitHandle(false, EventResetMode.AutoReset, Name + name);
                         var wait = ThreadPool.RegisterWaitForSingleObject(request, delegate { w.Dispatcher.BeginInvoke(new Action(delegate { if (w.IsVisible) show(); })); }, null, -1, false);
                         w.Closed += delegate { wait.Unregister(null); request.Dispose(); };
                     };
-                    on(".ShowUpdates", w.ShowUpdates); on(".ShowCalendar", w.ShowCalendar); return w;
+                    on(".ShowUpdates", w.ShowUpdates); on(".ShowCalendar", w.ShowCalendar); on(".ShowWeather", w.ShowWeather); on(".ShowClock", w.ShowClock); return w;
                 });
             }
             bool created;

@@ -21,6 +21,7 @@ namespace MacShell
         public string Id, Name, Target, Args, Stamp;       // Id: the name inside shell:AppsFolder; Stamp changes when the program is updated
         public string Note;                                // the folder, only when two programs have the same name
         public volatile BitmapSource Small, Big;
+        public volatile bool New;                          // not started yet, see StartNew
         public string Norm, Sound, Initials; public string[] Words, Extra; // for the search
         public string Shell { get { return "shell:AppsFolder\\" + Id; } }
         public bool IsFile { get { return Target != null && Target.Length > 2 && Target[1] == ':' && Target[2] == '\\'; } }
@@ -86,7 +87,7 @@ namespace MacShell
                 l[i] = o; // keeps the icons
             }
             if (same) return;
-            All = l; Loaded = true; Raise(); LoadIcons();
+            StartNew.Update(l); All = l; Loaded = true; Raise(); LoadIcons();
         }
 
         // Everything that the Windows folder of programs has.
@@ -205,7 +206,7 @@ namespace MacShell
         }
 
         // Starts it on its own thread, because Windows can take seconds. Call while we still have the focus: it is passed on.
-        public static void Launch(AppEntry a) { Do(a.Name, delegate { Native.Open(a.Shell, null, null); }); }
+        public static void Launch(AppEntry a) { StartNew.Seen(a.Id); Do(a.Name, delegate { Native.Open(a.Shell, null, null); }); }
         public static void Do(string name, Action a)
         {
             var t = new Thread(delegate ()

@@ -61,7 +61,12 @@ namespace MacShell
             {
                 foreach (var p in players) typeof(PlayerModule).GetMethod("Clients", Fields).Invoke(p, new object[] { new ClientPresence { Yandex = y, Spotify = s } });
             };
-            clients(true, true); Layout(mine, 336, 72);
+            Features.Config.PlayerModes = false; clients(true, true); Layout(mine, 336, 72);
+            Func<Button[]> modes = () => new[] { mine, other }.SelectMany(r => Children<Button>(r)).Where(x => { string n = AutomationProperties.GetName(x); return n.StartsWith("Случайный порядок") || n.StartsWith("Повтор"); }).ToArray();
+            Func<double> size = () => Children<Button>(mine).Single(b => AutomationProperties.GetName(b) == "Вперёд").Width;
+            Check(modes().Length == 0 && size() == 36, "shuffle and repeat are shown by default, or the steps are small");
+            Features.Config.PlayerModes = true; foreach (var p in players) typeof(PlayerModule).GetMethod("Changed", Fields).Invoke(p, null); Layout(mine, 336, 72);
+            Check(modes().Length == 4 && size() == 24, "the setting did not reach the widgets");
             foreach (var root in new[] { mine, other })
                 foreach (var mode in new[] { "Случайный порядок", "Повтор" })
                 {
@@ -86,6 +91,10 @@ namespace MacShell
             foreach (string step in new[] { "Назад", "Вперёд" }) Check(!Children<Button>(mine).Single(b => AutomationProperties.GetName(b) == step).IsEnabled, step + " without a song");
         }
         static void YandexLooks(TestYandex yandex)
+        {
+            try { foreach (bool on in new[] { true, false }) { Features.Config.PlayerModes = on; YandexLooks(yandex, on ? "" : "-plain"); } } finally { Features.Config.PlayerModes = false; }
+        }
+        static void YandexLooks(TestYandex yandex, string kind)
         {
             var songs = new[] { null, new CcMusic { Title = "Группа крови", Artist = "Кино", CanPlay = true, CanNext = true, CanPrevious = true, CanShuffle = true, Shuffle = true, CanRepeat = true, Repeat = RepeatMode.Track, Playing = true },
                 new CcMusic { Title = "Очень длинное название песни, которое не помещается", Artist = "Исполнитель с длинным именем и ещё один", CanPlay = true } };
@@ -115,7 +124,7 @@ namespace MacShell
                 Check(Children<Button>(root).Count(b => AutomationProperties.GetName(b) == "Яндекс Музыка не запущена. Запустить Яндекс Музыку" && (string)b.ToolTip == "Запустить Яндекс Музыку") == 2, "closed state");
                 Check(labels.Any(t => t.Text == "Ничего не играет") && labels.Any(t => t.Text == "Группа крови") && labels.Any(t => t.Text == "Кино"), "song or empty state lost");
                 Check(!labels.Any(t => t.Text.Contains("Spotify")), "Spotify named in the Yandex Music widget");
-                Snapshot(root, "yandex-" + theme);
+                Snapshot(root, "yandex-" + theme + kind);
             }
             Theme.Set("dark");
         }

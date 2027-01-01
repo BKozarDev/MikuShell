@@ -613,7 +613,7 @@ namespace MacShell
     class CcSystem
     {
         public virtual bool? Quiet() { return MacShell.Quiet.On; }
-        public virtual bool? SetQuiet(bool on) { MacShell.Quiet.Set(on); bool? now = MacShell.Quiet.On; for (int i = 0; i < 5 && now != on; i++) { Thread.Sleep(100); now = MacShell.Quiet.On; } return now; }
+        public virtual bool? SetQuiet(bool on) { MacShell.Quiet.Set(on); bool? now = MacShell.Quiet.On; for (int i = 0; i < 5 && now != on; i++) { Thread.Sleep(100); now = MacShell.Quiet.On; } Application.Current?.Dispatcher.BeginInvoke(new Action(NotesMark.Look)); return now; }
         public virtual bool? Night() { return MacShell.Night.On; }
         public virtual bool? SetNight(bool on) { return MacShell.Night.Set(on); }
         public virtual List<CcMonitor> Monitors() { return MonitorInfo.All().Select(m => new CcMonitor(m.Device, m.Bounds.Width + "×" + m.Bounds.Height)).ToList(); }

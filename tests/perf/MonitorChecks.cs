@@ -246,14 +246,20 @@ namespace MacShell
         {
             var scroll = (ScrollViewer)Get(win, "scroll");
             Layout(root, 784, 561);
-            scroll.ScrollToBottom(); Layout(root, 784, 561);
             var controls = Children<Switch>((StackPanel)Get(win, "page"))
                 .Where(s => AutomationProperties.GetName(s) == "Заряд LAMZU Maya X" ||
                             AutomationProperties.GetName(s) == "Заряд Arctis Nova 5").ToArray();
-            Check(controls.Length == 2 && controls.All(s =>
+            Check(controls.Length == 2 && controls.Select(s => AutomationProperties.GetName(s)).Distinct().Count() == 2, "both per-device switches");
+            // Clock, calendar and weather settings follow the devices. Centre the two rows in the viewport.
+            double top = controls.Min(s => s.TranslatePoint(new Point(), scroll).Y);
+            double bottom = controls.Max(s => s.TranslatePoint(new Point(), scroll).Y + s.ActualHeight);
+            scroll.ScrollToVerticalOffset(scroll.VerticalOffset + (top + bottom - scroll.ViewportHeight) / 2);
+            Layout(root, 784, 561);
+            Check(controls.All(s =>
             {
-                var y = s.TranslatePoint(new System.Windows.Point(), scroll).Y;
-                return y >= 0 && y + s.ActualHeight <= scroll.ActualHeight && s.IsChecked == true;
+                var p = s.TranslatePoint(new Point(), scroll);
+                return s.Visibility == Visibility.Visible && s.ActualWidth > 0 && s.ActualHeight > 0 && s.IsChecked == true &&
+                    p.X >= 0 && p.X + s.ActualWidth <= scroll.ViewportWidth && p.Y >= 0 && p.Y + s.ActualHeight <= scroll.ViewportHeight;
             }), "visible per-device switches");
             Snapshot(root, "devices-" + theme);
         }

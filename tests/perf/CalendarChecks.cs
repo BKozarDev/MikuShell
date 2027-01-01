@@ -7,6 +7,7 @@ using System.Linq;
 using System.Text;
 using System.Threading.Tasks;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Media;
 
@@ -21,6 +22,7 @@ namespace MacShell
 
         static void CalendarChecks()
         {
+            System.Threading.SynchronizationContext.SetSynchronizationContext(new System.Windows.Threading.DispatcherSynchronizationContext());
             ICal.HereForTests = TimeZoneInfo.FindSystemTimeZoneById("Central European Standard Time"); var y = new DateTime(2026, 1, 1);
             Func<string, int, int, string> at = (e, a, b) => Times(Feed(e), y.AddDays(a), y.AddDays(b));
             // Zones, summer time
@@ -74,26 +76,101 @@ namespace MacShell
             }
             finally { CalendarLinks.Source = source; File.Delete(CalendarLinks.FileName); }
 
-            EmojiLines(); Reminding(); CalendarPictures(); CalendarSpeed(); ICal.HereForTests = null;
+            EmojiLines(); Reminding(); ReminderTransitions(); ReminderRestart(); CalendarRemoval(); CalendarPictures(); CalendarSpeed(); ICal.HereForTests = null;
             Console.WriteLine("calendar: zones, repetitions, exceptions, address, reminders");
         }
 
         static void Reminding()
         {
             var now = new DateTime(2026, 12, 29, 14, 0, 0); Func<int, CalEvent> ev = m => new CalEvent { Id = "e" + m, Title = "Встреча", Start = now.AddMinutes(m), End = now.AddMinutes(m + 60) };
-            var own = ev(120); own.Alarms.Add(now.AddMinutes(1)); var all = new CalEvent { Id = "d", AllDay = true, Start = now.Date, End = now.Date.AddDays(1) }; string f = Path.Combine(Log.Dir, "calendar.txt"); File.Delete(f);
+            var own = ev(120); own.AlarmsUtc.Add(ICal.Utc(now.AddMinutes(1))); var all = new CalEvent { Id = "d", AllDay = true, Start = now.Date, End = now.Date.AddDays(1) }; string f = Path.Combine(Log.Dir, "calendar.txt"); File.Delete(f);
             using (var r = new CalendarReminders())
             {
-                var l = new List<CalEvent> { ev(5), ev(11), ev(-30), own, all }; Set(r, "last", now.AddMinutes(-1)); r.Plan(l, now);
+                var l = new List<CalEvent> { ev(5), ev(11), ev(-30), own, all }; Set(r, "last", ICal.Utc(now.AddMinutes(-1))); r.Plan(l, now);
                 Same(string.Join(",", r.Due(now).Select(o => o.Event.Id)), "", "shown before the restart"); Same(string.Join(",", r.Due(now.AddMinutes(1)).Select(o => o.Event.Id)), "e11,e120", "due"); Check(r.Due(now.AddMinutes(1)).Count == 0, "twice");
-                l.Add(ev(8)); l.Add(ev(70)); l.Last().Alarms.Add(now.AddDays(-1)); r.Plan(l, now.AddMinutes(1)); Same(string.Join(",", r.Due(now.AddMinutes(2)).Select(o => o.Event.Id)), "e8", "just added");
+                l.Add(ev(8)); l.Add(ev(70)); l.Last().AlarmsUtc.Add(ICal.Utc(now.AddDays(-1))); r.Plan(l, now.AddMinutes(1)); Same(string.Join(",", r.Due(now.AddMinutes(2)).Select(o => o.Event.Id)), "e8", "just added");
                 l.Add(ev(300)); r.Plan(l, now.AddMinutes(3)); Check(r.Due(now.AddMinutes(303)).Count == 0, "slept through"); Check(CalendarReminders.Times(l, -1).Count == 0, "switched off");
             }
             File.Delete(f); Same(CalendarReminders.Say(ev(10), now), "Через 10 минут, 14:10–15:10", "ten"); Same(CalendarReminders.Say(ev(21), now), "Через 21 минуту, 14:21–15:21", "21"); Same(CalendarReminders.Say(ev(0), now), "Сейчас, 14:00–15:00", "now"); Same(CalendarReminders.Say(all, now), "Сегодня, весь день", "all day"); Same(CalendarReminders.Say(ev(1440), now), "Завтра, 14:00–15:00", "tomorrow");
         }
 
+        static void ReminderTransitions()
+        {
+            string f = Path.Combine(Log.Dir, "calendar.txt");
+            foreach (bool spring in new[] { true, false })
+            {
+                var start = new DateTime(2026, spring ? 3 : 10, spring ? 29 : 25, 1, 5, 0, DateTimeKind.Utc);
+                string stamp = start.ToString("yyyyMMdd'T'HHmmss'Z'", System.Globalization.CultureInfo.InvariantCulture);
+                string e = "DTSTART:" + stamp + "\nDURATION:PT1H", own = "\nBEGIN:VALARM\nACTION:DISPLAY\nTRIGGER:-PT1H\nEND:VALARM";
+                var events = ICal.Parse(Feed("UID:own\n" + e + own, "UID:setting\n" + e, "UID:end\n" + e + own.Replace("TRIGGER:-PT1H", "TRIGGER;RELATED=END:-PT2H"))).Between(start.Date, start.Date.AddDays(1));
+                var times = CalendarReminders.Times(events, 60);
+                Check(times.Count == 3 && times.All(o => o.AtUtc == start.AddHours(-1) && o.At.Hour == (spring ? 1 : 2) && o.At.Minute == 5), "one elapsed hour at the clock change");
+                Check(events.SelectMany(x => x.Alarms).All(t => !ICal.HereForTests.IsInvalidTime(t)), "alarm in the skipped hour");
+                if (spring) continue;
+                // 02:35 occurs twice. An alarm half an hour before 02:05 standard time belongs to the first hour.
+                var repeated = ICal.Parse(Feed("UID:twice\n" + e + own.Replace("-PT1H", "-PT30M"))).Between(start.Date, start.Date.AddDays(1));
+                File.Delete(f);
+                using (var r = new CalendarReminders())
+                {
+                    Set(r, "last", start.AddHours(-2)); r.Plan(repeated, start.AddHours(-2));
+                    Check(r.Due(start.AddMinutes(-31)).Count == 0 && r.Due(start.AddMinutes(-30)).Count == 1, "alarm across the second 02:00");
+                    Check(CalendarReminders.Say(repeated.Single(), ICal.Wall(start.AddMinutes(-30))).StartsWith("Через 30 минут"), "elapsed time across the repeated hour");
+                }
+                File.Delete(f);
+            }
+        }
+
+        static void ReminderRestart()
+        {
+            string f = Path.Combine(Log.Dir, "calendar.txt"); var now = DateTime.UtcNow.AddMinutes(-2);
+            string at = "\nDTSTART:" + now.AddMinutes(9).ToString("yyyyMMdd'T'HHmmss'Z'", System.Globalization.CultureInfo.InvariantCulture) + "\nDURATION:PT1H";
+            Func<string, List<CalEvent>> meeting = room => ICal.Parse(Feed("UID:already-shown" + at,
+                "UID:private-meeting-id\nSUMMARY:Private meeting\nLOCATION:https://meet.google.com/" + room + at)).Between(now.Date.AddDays(-1), now.Date.AddDays(2));
+            var fresh = meeting("new-room"); File.WriteAllText(f, now.AddMinutes(-2).Ticks.ToString()); // old checkpoint, before both alarms
+            using (var r = new CalendarReminders())
+            {
+                r.Plan(meeting("old-room"), now); var due = r.Due(now); Check(due.Count == 2, "two simultaneous reminders");
+                var queue = (List<CalendarReminders.One>)Get(r, "waiting"); var order = queue.Select(o => o.Key).ToArray();
+                r.Plan(fresh, now);
+                Check(queue.Select(o => o.Key).SequenceEqual(order) && CalendarCard.Join(queue.Single(o => o.Event.Id == "private-meeting-id").Event).Url.EndsWith("/new-room"), "refreshed meeting while waiting");
+                r.Shown(due.Single(o => o.Event.Id == "already-shown").Event);
+            }
+            string saved = File.ReadAllText(f);
+            Check(saved.Split('\n').Length == 2 && !saved.Contains("private-meeting-id") && !saved.Contains("Private meeting") && !saved.Contains("meet.google.com"), "private reminder data persisted");
+            using (var r = new CalendarReminders())
+            {
+                // The second calendar is temporarily offline. Its already displayed card must not be shown again when it returns.
+                r.Plan(fresh.Where(e => e.Id == "private-meeting-id").ToList(), now, false);
+                var pending = r.Due(now.AddSeconds(10)); r.Plan(fresh, now.AddSeconds(15));
+                Check(pending.Single().Event.Id == "private-meeting-id" && r.Due(now.AddSeconds(20)).Count == 0, "only unshown alarm survives a restart");
+                r.Shown(pending.Single().Event);
+            }
+            using (var r = new CalendarReminders()) { r.Plan(fresh, now.AddMinutes(1)); Check(r.Due(now.AddMinutes(1)).Count == 0, "shown alarm repeated after restart"); }
+            File.Delete(f);
+        }
+
+        static void CalendarRemoval()
+        {
+            var a = new CalendarLink { Url = Secret, Name = "A" }; var b = new CalendarLink { Url = Secret.Replace("anna", "other"), Name = "B" };
+            var source = CalendarLinks.Source; string f = Path.Combine(Log.Dir, "calendar.txt"); File.Delete(f);
+            string at = DateTime.UtcNow.AddHours(1).ToString("yyyyMMdd'T'HHmmss'Z'", System.Globalization.CultureInfo.InvariantCulture);
+            try
+            {
+                CalendarLinks.Source = u => { if (u == b.Url) throw new CalendarException("Offline"); return Task.FromResult(Feed("UID:A\nDTSTART:" + at)); };
+                CalendarLinks.Save(new List<CalendarLink> { a, b }); CalendarService.Start();
+                for (int i = 0; i < 80 && CalendarService.Waiting; i++) Pump(25);
+                var r = (CalendarReminders)typeof(CalendarService).GetField("reminders", Hidden).GetValue(null);
+                Check(((List<CalendarReminders.One>)Get(r, "plan")).Count == 1, "loaded calendar A");
+                CalendarLinks.Save(new List<CalendarLink> { b }); File.SetLastWriteTimeUtc(CalendarLinks.FileName, DateTime.UtcNow.AddMinutes(-1)); CalendarService.Refresh();
+                Check(CalendarService.Connected && r.Due(DateTime.UtcNow.AddMinutes(51)).Count == 0, "removed calendar still active before a network response");
+                Pump(100); Check(((List<CalendarReminders.One>)Get(r, "plan")).Count == 0, "removed calendar active after B failed");
+            }
+            finally { CalendarService.Stop(); CalendarLinks.Source = source; File.Delete(CalendarLinks.FileName); File.Delete(f); }
+        }
+
         static void CalendarSpeed()
         {
+            EventDetails();
             var many = Enumerable.Range(0, 6000).Select(i => "UID:" + i + "\nSUMMARY:Событие " + i + "\nDTSTART;TZID=Europe/Warsaw:" + new DateTime(2016, 1, 1, 9, 0, 0).AddHours(i * 14).ToString("yyyyMMdd'T'HHmmss") + "\nDURATION:PT1H" + (i % 12 == 0 ? "\nRRULE:FREQ=WEEKLY" : i % 50 == 1 ? "\nRRULE:FREQ=DAILY;COUNT=400" : "")).ToArray();
             string feed = Feed(many); var w = Stopwatch.StartNew(); var c = ICal.Parse(feed); long parse = w.ElapsedMilliseconds; w.Restart(); int n = c.Between(new DateTime(2026, 12, 1), new DateTime(2027, 1, 12)).Count; long page = w.ElapsedMilliseconds;
             Console.WriteLine("6000 events: read in {0} ms, six weeks ({1}) in {2} ms", parse, n, page); Check(parse < 4000 && page < 400 && n > 2000, "slow calendar");
@@ -118,6 +195,7 @@ namespace MacShell
         // The whole panel, on a hidden desktop.
         static void CalendarPanel()
         {
+            System.Threading.SynchronizationContext.SetSynchronizationContext(new System.Windows.Threading.DispatcherSynchronizationContext());
             NotesModule.Source = new NoNotes(); var t = DateTime.Today; Func<DateTime, string> d = x => x.ToString("yyyyMMdd"); var primary = MonitorInfo.All().First(m => m.Primary); NotesWindow.Test = primary;
             var data = ICal.Parse(Feed(Enumerable.Range(8, 9).Select(h => "SUMMARY:Встреча " + h + "\nDTSTART:" + d(t) + "T" + h.ToString("00") + "0000\nDURATION:PT30M").Concat(new[] { "SUMMARY:Завтрашнее\nDTSTART:" + d(t.AddDays(40)) + "T090000\nDURATION:PT1H" }).ToArray()));
             foreach (bool on in new[] { false, true })
@@ -138,6 +216,36 @@ namespace MacShell
             other.Show(toast("новое", 0)); Pump(300); Check(!other.IsOpen && !other.Idle, "card beside the open centre"); centre = false; BannerWindow.Hush(false); Pump(400); Check(other.IsOpen, "message lost"); BannerWindow.Hush(true); Pump(500); Check(other.Idle, "message seen comes again");
             c.Show(toast("напоминание", 9000), true); Pump(400); centre = true; BannerWindow.Hush(true); Pump(500); Check(!c.IsOpen && !c.Idle, "reminder stays beside the centre"); centre = false; BannerWindow.Hush(false); Pump(400); Check(c.IsOpen, "reminder lost"); BannerWindow.Hush(true); Pump(400); still = false; BannerWindow.Hush(false); Pump(300); Check(c.Idle, "late reminder"); NotesModule.OpenForTests = null; other.Dispose(); c.Dispose();
         }
+
+        static CalEvent Single(string body) { return ICal.Parse(Feed("UID:x\nDTSTART:20261230T150000\nDURATION:PT1H\n" + body), "anna@example.com").Between(new DateTime(2026, 12, 30), new DateTime(2026, 12, 31)).Single(); }
+        static string JoinOf(string body) { var j = CalendarCard.Join(Single(body)); return j == null ? "-" : (j.Meeting ? "+" : "?") + j.Host; }
+        const string Rich = "UID:rich\nSUMMARY:Созвон с командой\nLOCATION:Переговорная\nX-GOOGLE-CONFERENCE:https://meet.google.com/abc-defg-hij\nATTENDEE;CN=\"Иванов, Пётр\";PARTSTAT=ACCEPTED:mailto:p@example.com\nATTENDEE;CN=anna@example.com;PARTSTAT=ACCEPTED:mailto:anna@example.com\nATTENDEE;CUTYPE=RESOURCE;CN=Room;PARTSTAT=ACCEPTED:mailto:r@example.com\nATTENDEE;CN=olga@example.com;PARTSTAT=NEEDS-ACTION:mailto:olga@example.com\nDESCRIPTION:<b>План</b><br><ul><li>первое &amp\\; второе</li><li>третье</li></ul><a href=\"https://www.google.com/url?q=https://example.com/doc%3Fa%3D1&amp\\;sa=D\">документ</a>\\nhttps://example.com/very/long/address/without/any/space/in/it/that/does/not/fit/one/line\\n\\n-::~:~::~:~:~::-\\nJoin with Google Meet: https://meet.google.com/abc-defg-hij\\n-::~:~::~:~:~::-";
+        static void EventDetails()
+        {
+            var e = Single(Rich.Replace("UID:rich\n", "")); Same(e.Info.Text, "План\n\n• первое & второе\n• третье\nдокумент (https://example.com/doc?a=1)\nhttps://example.com/very/long/address/without/any/space/in/it/that/does/not/fit/one/line", "description"); Same(string.Join(";", e.Info.Guests.Select(g => g.Name + "=" + g.State)), "Иванов, Пётр=придёт;Вы=придёт;olga@example.com=нет ответа", "guests");
+            Same(JoinOf("X-GOOGLE-CONFERENCE:https://meet.google.com/abc-defg-hij"), "+meet.google.com", "conference"); Same(JoinOf("LOCATION:https://us02web.zoom.us/j/123?pwd=a"), "+us02web.zoom.us", "zoom"); Same(JoinOf("DESCRIPTION:Вход: https://telemost.yandex.ru/j/123."), "+telemost.yandex.ru", "telemost");
+            Same(JoinOf("DESCRIPTION:<a href=\"https://www.google.com/url?q=https://teams.microsoft.com/l/meetup-join/19%253a&amp\\;sa=D\">вход</a>"), "+teams.microsoft.com", "wrapped"); Same(JoinOf("LOCATION:https://calls.example.com/room"), "?calls.example.com", "own service"); Same(JoinOf("DESCRIPTION:см. https://example.com/doc"), "-", "a document is no meeting");
+            foreach (string bad in new[] { "LOCATION:http://zoom.us/j/1", "LOCATION:https://zoom.us@evil.example/j/1", "LOCATION:file:///c:/windows/system32/calc.exe", "LOCATION:ms-settings:", "LOCATION:https://localhost/j/1", "LOCATION:https://10.0.0.1/j/1", "LOCATION:https://zoom.us:8443/j/1", "X-GOOGLE-CONFERENCE:javascript:alert(1)", "SUMMARY:Пусто" }) Same(JoinOf(bad), "-", bad);
+            Same(JoinOf("LOCATION:https://zoom.us.evil.example/j/1"), "?zoom.us.evil.example", "another host"); Same(JoinOf("LOCATION:https://notzoom.us/j/1"), "?notzoom.us", "end of the name"); Same(JoinOf("LOCATION:https://zооm.us/j/1").Substring(0, 5), "?xn--", "foreign letters");
+            Check(Single("DESCRIPTION:" + new string('<', 19000)).Info.Text.Length <= 4001 && Single("DESCRIPTION:<b>" + string.Concat(Enumerable.Repeat("<a href='", 2000))).Info.Text != null, "long description");
+            Same(CalendarCard.When(new CalEvent { AllDay = true, Start = new DateTime(2026, 12, 30), End = new DateTime(2027, 1, 3) }, new DateTime(2026, 12, 29)), "30 декабря – 2 января 2027", "several days"); Same(CalendarCard.When(e, new DateTime(2026, 12, 29)), "Завтра, 30 декабря, 15:00–16:00", "tomorrow"); Console.WriteLine("details: description, guests, meeting links");
+        }
+        // The card inside the panel: open, back, into the meeting; then from the reminder.
+        static void EventCard(MonitorInfo primary)
+        {
+            var opened = new List<string>(); var real = CalendarCard.Browse; CalendarCard.Browse = opened.Add; var t = DateTime.Today; var data = ICal.Parse(Feed(Rich + "\nDTSTART:" + t.ToString("yyyyMMdd") + "T235000\nDURATION:PT9M"), "anna@example.com");
+            try
+            {
+                CalendarService.Fill(data); var w = new NotesWindow(delegate { }); var clock = Stopwatch.StartNew(); w.Open(primary); while (!w.Settled && clock.ElapsedMilliseconds < 4000) Pump(30); var agenda = (StackPanel)Get(w, "agenda"); Func<string, MenuBarModule.FlatButton> find = name => Buttons(agenda).FirstOrDefault(b => AutomationProperties.GetName(b).StartsWith(name)); Action<string> press = name => { var b = find(name); Check(b != null, "no button " + name); b.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent)); Pump(60); };
+                press("Созвон"); Check(opened.Count == 0 && find("Подключиться, meet.google.com") != null, "no card"); Snapshot((FrameworkElement)w.Face, "event-card-" + (Theme.Light ? "light" : "dark"), 2); CalendarService.Fill(ICal.Parse(Feed(Rich + "\nDTSTART:" + t.ToString("yyyyMMdd") + "T235000\nDURATION:PT9M"))); Pump(50); Check(find("Подключиться") != null, "card lost when read again");
+                press("К списку"); Check(find("Созвон") != null, "no way back"); press("Созвон"); CalendarService.Fill(ICal.Parse(Feed())); Pump(50); Check(find("Подключиться") == null, "card of a deleted event"); CalendarService.Fill(data); Pump(50); w.Event(CalendarService.Page(t.AddDays(-(((int)t.DayOfWeek + 6) % 7))).Single()); Pump(50); press("Подключиться"); Check(opened.SequenceEqual(new[] { "https://meet.google.com/abc-defg-hij" }) && !w.IsOpen, "meeting not opened"); Pump(500); w.Dispose();
+                var c = new BannerWindow(null); bool body = false; var toast = new Toast { Key = "", View = "", Sender = "Календарь", Title = "Созвон с командой", Body = "Через 10 минут, 15:00–16:00", Picture = CalendarView.Sheet(t), Stay = 9000, Click = delegate { body = true; }, Verb = delegate { opened.Add("verb"); } }; toast.Buttons.Add("Подключиться · meet.google.com"); c.Show(toast, true); Pump(900);
+                var panel = (FrameworkElement)Get(c, "panel"); Snapshot(panel, "event-reminder", 2); Buttons(panel).First(b => AutomationProperties.GetName(b).StartsWith("Подключиться")).RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent)); Pump(500); Check(opened.Count == 2 && !body && c.Idle, "button of the reminder"); c.Dispose();
+            }
+            finally { CalendarCard.Browse = real; CalendarService.Fill(); }
+            Console.WriteLine("card of an event: open, back, join, reminder");
+        }
+        static IEnumerable<MenuBarModule.FlatButton> Buttons(DependencyObject o) { for (int i = 0; i < VisualTreeHelper.GetChildrenCount(o); i++) { var c = VisualTreeHelper.GetChild(o, i); var b = c as MenuBarModule.FlatButton; if (b != null) yield return b; foreach (var x in Buttons(c)) yield return x; } }
 
         // "Connect" leads to the place in Google where the address is; with a calendar connected it does not.
         static void GooglePage()

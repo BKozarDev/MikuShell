@@ -23,7 +23,7 @@ using Microsoft.Win32;
 
 namespace MacShell
 {
-    public class MenuBarModule : IModule
+    public partial class MenuBarModule : IModule
     {
         const double BarHeight = 28;
         const int AppBarMessage = 0x8000 + 77; // the callback message Core registers
@@ -48,14 +48,14 @@ namespace MacShell
         public void Start()
         {
             live = this;
-            running = true;
+            running = true; WeatherService.Changed += UpdateWeather; use.Changed += UpdateMicUse; where.Changed += UpdatePlaceUse; NotesMark.Changed += UpdateMarks;
             peripherals.Changed += UpdatePeripherals;
             TrayModule.Changed += UpdateTray;
-            audio.Changed += UpdateVolume;
+            audio.Changed += UpdateVolume; mic.Changed += UpdateMicUse;
             audio.Start(ui); mic.Start(ui);
 
-            clock = new DispatcherTimer(); clock.Tick += delegate { Minute(); };
-            layoutPoll = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(300) }; layoutPoll.Tick += delegate { UpdateLayout(); peripherals.CheckMouse(); };
+            clock = new DispatcherTimer(); clock.Tick += delegate { Tick(); };
+            layoutPoll = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(300) }; layoutPoll.Tick += delegate { UpdateLayout(); peripherals.CheckMouse(); if (Features.Active("weather")) WeatherService.Tick(); };
             replace = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(400) }; replace.Tick += delegate { replace.Stop(); foreach (var b in bars) b.Place(); };
 
 
@@ -68,7 +68,7 @@ namespace MacShell
             NetworkChange.NetworkAddressChanged += OnNetwork;
             NetworkChange.NetworkAvailabilityChanged += OnNetworkAvailable;
 
-            Rebuild(); peripherals.Configure();
+            Uses(); Rebuild(); peripherals.Configure();
             under = new Under(delegate (string d) { var b = bars.FirstOrDefault(x => x.Monitor.Device == d); return b != null && b.Visible ? b.Lower : 0; });
             UpdateLayout(); layoutPoll.Start();
             RefreshNetwork();
@@ -78,6 +78,7 @@ namespace MacShell
         public void Stop()
         {
             running = false; if (current == this) current = null;
+            if (live == this) live = null;
             if (watchingLimits) { CodexLimits.Changed -= UpdateLimits; watchingLimits = false; }
             Shell.ForegroundChanged -= OnForeground;
             Shell.WindowsChanged -= OnWindows;
@@ -87,9 +88,10 @@ namespace MacShell
             Features.Changed -= OnFeatures; Taskbar.PeekChanged -= OnFeatures;
             NetworkChange.NetworkAddressChanged -= OnNetwork;
             NetworkChange.NetworkAvailabilityChanged -= OnNetworkAvailable;
+            WeatherService.Changed -= UpdateWeather; use.Changed -= UpdateMicUse; use.Stop(); where.Changed -= UpdatePlaceUse; where.Stop(); NotesMark.Changed -= UpdateMarks;
             peripherals.Changed -= UpdatePeripherals; peripherals.Stop();
             TrayModule.Changed -= UpdateTray; if (under != null) under.Stop();
-            audio.Changed -= UpdateVolume;
+            audio.Changed -= UpdateVolume; mic.Changed -= UpdateMicUse;
             foreach (var t in new[] { clock, layoutPoll, replace }) if (t != null) t.Stop();
             CloseFlyout();
             if (dialog != null) dialog.Close();
@@ -121,7 +123,8 @@ namespace MacShell
                 try { b = new Bar(this, m); bars.Add(b); b.Place(); b.ApplyVisibility(); }
                 catch (Exception e) { Log.Error("bar create " + m.Device, e); if (b != null && !bars.Contains(b)) b.Close(); }
             }
-            Front(); UpdateTray(); UpdateVolume(); UpdateClock(); UpdateBattery(); UpdatePeripherals(); UpdateLimits();
+            Front(); UpdateTray(); UpdateVolume(); UpdateClock(); UpdateBattery(); UpdatePeripherals(); UpdateWeather(); UpdateMicUse(); UpdatePlaceUse(); UpdateMarks();
+            UpdateLimits();
             foreach (var b in bars) { b.LayoutLabel.Text = layoutText; SetNetwork(b); }
         }
 
@@ -145,7 +148,7 @@ namespace MacShell
         {
             Front(); foreach (var b in bars) { b.ApplyVisibility(); if (flyout != null && !b.Visible && flyout.Monitor.Device == b.Monitor.Device) CloseFlyout(); }
         }
-        void OnNetwork(object s, EventArgs e) { ui.BeginInvoke(new Action(RefreshNetwork)); }
+        void OnNetwork(object s, EventArgs e) { ui.BeginInvoke(new Action(delegate { RefreshNetwork(); WeatherService.Hurry(); })); }
         void OnNetworkAvailable(object s, NetworkAvailabilityEventArgs e) { ui.BeginInvoke(new Action(RefreshNetwork)); }
 
         // Messages of the bar windows.
@@ -182,16 +185,13 @@ namespace MacShell
             if (!running) return;
             UpdateClock(); UpdateBattery();
             audio.Check(); mic.Check();
-            var now = DateTime.Now;
-            clock.Stop();
-            clock.Interval = TimeSpan.FromMilliseconds(60000 - (now.Second * 1000 + now.Millisecond) + 30);
-            clock.Start();
+            Arm();
         }
         void UpdateClock()
         {
-            var n = DateTime.Now;
-            string t = Days[(int)n.DayOfWeek] + " " + n.Day + " " + Months[n.Month - 1] + "  " + n.ToString("HH:mm", CultureInfo.InvariantCulture);
-            foreach (var b in bars) b.ClockLabel.Text = t;
+            var n = DateTime.Now; var c = Features.Config; bool wide = seconds != c.ClockSeconds || minute < 0; seconds = c.ClockSeconds; minute = n.Minute;
+            string t = OtherClock.Text(n.ToUniversalTime(), TimeZoneInfo.Local, seconds, c.ClockCity, c.ClockZone, Days[(int)n.DayOfWeek] + " " + n.Day + " " + Months[n.Month - 1]);
+            foreach (var b in bars) { b.ClockLabel.Text = t; if (!seconds) b.ClockLabel.MinWidth = 0; else if (wide || n.Second == 0) b.ClockLabel.MinWidth = 0; else if (b.ClockLabel.ActualWidth > b.ClockLabel.MinWidth) b.ClockLabel.MinWidth = b.ClockLabel.ActualWidth; } // digits differ in width, the rest of the bar must not tremble
         }
         void UpdateLimits()
         {
@@ -255,6 +255,24 @@ namespace MacShell
                 }));
             });
         }
+        // ---------------------------------------------------------------- weather, use of the microphone
+        readonly MicUse use = new MicUse(); Border weatherPanel;
+        void UpdateWeather()
+        {
+            foreach (var b in bars) b.ShowWeather();
+            if (weatherPanel == null || flyout == null) return; var fresh = WeatherPanel(); weatherPanel.Child = null; var child = fresh.Child; fresh.Child = null; weatherPanel.Child = child; flyout.Fit();
+        }
+        Border WeatherPanel() { return WeatherView.Panel(delegate { CloseFlyout(); Program.Open("--weather"); }, delegate { CloseFlyout(); Launch("https://open-meteo.com/"); }); }
+        void UpdateMicUse()
+        {
+            bool on = Features.Active("micuse") && use.Now.Length > 0; foreach (var b in bars) { b.MicMark.Visibility = on ? Visibility.Visible : Visibility.Collapsed; b.MicIcon.Text = mic.Present && mic.Muted ? "\uF781" : "\uE720"; AutomationProperties.SetHelpText(b.MicMark, string.Join(", ", use.Now)); }
+            if (!on && flyout != null && bars.Any(b => b.MicMark == flyoutOwner)) CloseFlyout();
+        }
+        List<MenuEntry> MicMenu()
+        {
+            var l = new List<MenuEntry> { new MenuEntry(use.Now.Length == 1 ? "Микрофон использует" : "Микрофон используют", null, false) }; foreach (string n in use.Now) l.Add(new MenuEntry(n.Length > 40 ? n.Substring(0, 39) + "…" : n, null, false));
+            l.Add(null); if (mic.Present) l.Add(new MenuEntry(mic.Muted ? "Включить микрофон" : "Выключить микрофон", delegate { mic.SetMuted(!mic.Muted); })); l.Add(new MenuEntry("Кому разрешён микрофон…", delegate { Launch("ms-settings:privacy-microphone"); })); return l;
+        }
         void SetNetwork(Bar b) { b.NetIcon.Text = netGlyph; AutomationProperties.SetHelpText(b.Network, netTip); }
 
         // The adapter that carries internet traffic; a VPN is looked through to the adapter below it.
@@ -302,7 +320,7 @@ namespace MacShell
 
         void OnFeatures()
         {
-            peripherals.Configure();
+            peripherals.Configure(); Uses(); UpdateClock(); Arm(); if (Features.Active("weather")) WeatherService.Tick();
             if (light != Theme.Light) { light = Theme.Light; if (dialog != null) dialog.Close(); Rebuild(); return; }
             UpdateLimits();
             foreach (var b in bars)
@@ -423,8 +441,8 @@ namespace MacShell
         public static void Dismiss() { var m = current; if (m != null) Try("dismiss", m.CloseFlyout); }
         void CloseFlyout()
         {
-            var f = flyout; flyout = null; powerPanel = null;
-            if (flyoutOwner is BarButton) ((BarButton)flyoutOwner).Open = false; flyoutOwner = null;
+            var f = flyout; flyout = null; powerPanel = null; weatherPanel = null;
+            if (flyoutOwner is BarButton) ((BarButton)flyoutOwner).Open = false; flyoutOwner = null; flyoutRight = false;
             if (f != null) f.Close();
         }
 
@@ -489,7 +507,7 @@ namespace MacShell
             dialog = w; return w;
         }
 
-        static void Confirm(string title, string text, string yes, Action run)
+        internal static void Confirm(string title, string text, string yes, Action run)
         {
             var p = new StackPanel { Margin = new Thickness(22, 20, 22, 18), Width = 270 };
             var logo = Logo(40); logo.HorizontalAlignment = HorizontalAlignment.Center; p.Children.Add(logo);
@@ -850,11 +868,13 @@ namespace MacShell
             public readonly MacText AppLabel, LayoutLabel, ClockLabel, VolumeIcon, NetIcon, BatteryIcon, BatteryLabel, ChevronIcon;
             public readonly BarButton App, Volume, Network, Centre; public readonly FrameworkElement Battery;
             readonly StackPanel readings = new StackPanel { Orientation = Orientation.Horizontal };
-            readonly BarButton devices;
+            const double AppTitleWidth = 320;
             readonly StackPanel right;
             readonly BarButton codex;
             readonly LimitRing limitRing = new LimitRing();
             readonly MacText limitLabel;
+            public readonly BarButton PlaceMark; readonly MacText moon, news; readonly Border newsPill;
+            readonly BarButton devices, weather; readonly MacText degrees = Label("", 13); readonly WeatherIcon sky = new WeatherIcon(Sky.Few, true, 18, true); public readonly BarButton MicMark; public readonly MacText MicIcon;
             readonly HwndSource source; readonly AppBar appbar; readonly BarButton chevron, search; RECT rect; bool closed;
 
             public Bar(MenuBarModule o, MonitorInfo m)
@@ -866,15 +886,22 @@ namespace MacShell
                 DockPanel.SetDock(left, Dock.Left); DockPanel.SetDock(right, Dock.Right); root.Children.Add(right); root.Children.Add(left);
 
                 var logo = new BarButton(Logo(22), "Меню системы", 7); Menu(o, logo, delegate { return o.MenuContent(o.LogoMenu()); }); left.Children.Add(logo);
-                AppLabel = Label("", 13, FontWeights.Bold); AppLabel.MaxWidth = 320; AppLabel.TextTrimming = TextTrimming.CharacterEllipsis; AppLabel.TipWhenTrimmed = true;
+                AppLabel = Label("", 13, FontWeights.Bold); AppLabel.MaxWidth = AppTitleWidth; AppLabel.TextTrimming = TextTrimming.CharacterEllipsis; AppLabel.TipWhenTrimmed = true;
                 App = new BarButton(AppLabel, "Меню программы", 9); Menu(o, App, delegate { return o.MenuContent(o.AppMenu(this)); }); left.Children.Add(App); AppLabel.Text = Active.Name; App.IsEnabled = false;
 
                 ChevronIcon = Glyph("\uE70D", 10); chevron = new BarButton(ChevronIcon, "Остальные значки", 6); right.Children.Add(hidden); right.Children.Add(chevron); right.Children.Add(shown);
                 chevron.Click += delegate { o.CloseFlyout(); if (Features.Active("tray") && !Taskbar.Peeking) { o.more = !o.more; TrayModule.Sort(); o.UpdateTray(); } else Taskbar.TogglePeek(); };
+                MicIcon = Glyph("\uE720", 13); MicIcon.Foreground = Theme.OnAccent; MicMark = new BarButton(new Border { Child = MicIcon, Background = Recording, CornerRadius = new CornerRadius(5), Padding = new Thickness(5, 1, 5, 1), Height = 18, VerticalAlignment = VerticalAlignment.Center }, "Микрофон используется", 5) { Visibility = Visibility.Collapsed };
+                Menu(o, MicMark, delegate { return o.MenuContent(o.MicMenu()); }); right.Children.Add(MicMark);
+                var pin = Glyph("\uE707", 12); pin.Foreground = Theme.OnAccent; PlaceMark = new BarButton(new Border { Child = pin, Background = Placing, CornerRadius = new CornerRadius(5), Padding = new Thickness(5, 1, 5, 1), Height = 18, VerticalAlignment = VerticalAlignment.Center }, "Местоположение используется", 5) { Visibility = Visibility.Collapsed };
+                Menu(o, PlaceMark, delegate { return o.MenuContent(o.PlaceMenu()); }); right.Children.Add(PlaceMark);
+                var now = new StackPanel { Orientation = Orientation.Horizontal }; now.Children.Add(sky); degrees.Margin = new Thickness(5, 0, 0, 0); now.Children.Add(degrees); weather = new BarButton(now, "Погода", 7); right.Children.Add(weather);
+                Menu(o, weather, delegate { WeatherService.Hurry(true); return o.weatherPanel = o.WeatherPanel(); });
                 LayoutLabel = Label("", 12, FontWeights.SemiBold); LayoutLabel.MinWidth = 20; LayoutLabel.TextAlignment = TextAlignment.Center;
-                var layout = new BarButton(LayoutLabel, "Раскладка клавиатуры"); layout.Click += delegate { o.CloseFlyout(); WinKey(0x20); }; right.Children.Add(layout);
-                VolumeIcon = Glyph("", 15); Volume = new BarButton(VolumeIcon, "Громкость"); Menu(o, Volume, o.VolumePanel); right.Children.Add(Volume);
-                NetIcon = Glyph("", 15); Network = new BarButton(NetIcon, "Сеть"); Menu(o, Network, delegate { return new NetworkPanel(o.CloseFlyout, delegate { if (o.flyout != null) o.flyout.Fit(); }, m.Bounds.Height / m.Scale - BarHeight - 18).View; }); right.Children.Add(Network);
+                var layout = new BarButton(LayoutLabel, "Раскладка клавиатуры"); Action list = delegate { o.ToggleRight(this, layout, o.LayoutMenu); }, next = delegate { o.CloseFlyout(); WinKey(0x20); };
+                layout.Click += delegate { (Features.Config.LayoutList ? list : next)(); }; Right(layout, delegate { (Features.Config.LayoutList ? next : list)(); }); right.Children.Add(layout);
+                VolumeIcon = Glyph("", 15); Volume = new BarButton(VolumeIcon, "Громкость"); Menu(o, Volume, o.VolumePanel); Right(Volume, delegate { o.ToggleRight(this, Volume, delegate { return o.MenuContent(o.VolumeMenu()); }); }); right.Children.Add(Volume);
+                NetIcon = Glyph("", 15); Network = new BarButton(NetIcon, "Сеть"); Menu(o, Network, delegate { return new NetworkPanel(o.CloseFlyout, delegate { if (o.flyout != null) o.flyout.Fit(); }, m.Bounds.Height / m.Scale - BarHeight - 18).View; }); Right(Network, delegate { o.ToggleRight(this, Network, delegate { return o.MenuContent(o.NetworkMenu()); }); }); right.Children.Add(Network);
                 devices = new BarButton(readings, "Заряд устройств", 7);
                 Menu(o, devices, delegate { o.peripherals.Inspect(); return o.powerPanel = new Border { Child = PowerView.Panel(o.peripherals.Items, m.Bounds.Height / m.Scale - BarHeight - 18) }; });
                 right.Children.Add(devices);
@@ -898,7 +925,9 @@ namespace MacShell
                 Action centre = delegate { o.Toggle(this, Centre, delegate { return o.CentrePanel(Monitor); }); }; // switched off, the button opens the Windows panel
                 Centre.Click += delegate { if (Features.Active("cc")) centre(); else { o.CloseFlyout(); WinKey(0x41); } };
                 Centre.MouseEnter += delegate { if (Features.Active("cc")) o.HoverMenu(Centre, centre); };
-                ClockLabel = Label(""); var clock = new BarButton(ClockLabel, "Дата и время"); clock.Click += delegate { o.CloseFlyout(); if (Features.Active("notes")) NotesModule.Toggle(Monitor); else WinKey(0x4E); }; right.Children.Add(clock);
+                ClockLabel = Label(""); moon = Glyph("\uE708", 13); moon.Margin = new Thickness(0, 0, 6, 0); moon.Visibility = Visibility.Collapsed; news = Label("", 10.5, FontWeights.Bold); news.Foreground = Theme.OnAccent; news.HorizontalAlignment = HorizontalAlignment.Center;
+                newsPill = new Border { Child = news, Background = Theme.Selection, CornerRadius = new CornerRadius(8), Height = 16, MinWidth = 16, Padding = new Thickness(4, 0, 4, 0), Margin = new Thickness(7, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed };
+                var time = new StackPanel { Orientation = Orientation.Horizontal }; time.Children.Add(moon); time.Children.Add(ClockLabel); time.Children.Add(newsPill); var clock = Clock = new BarButton(time, "Дата и время"); Right(clock, delegate { o.ToggleRight(this, clock, delegate { return o.MenuContent(o.ClockMenu()); }); }); clock.Click += delegate { o.CloseFlyout(); if (Features.Active("notes")) NotesModule.Toggle(Monitor); else WinKey(0x4E); }; right.Children.Add(clock);
 
                 root.MouseDown += delegate { o.CloseFlyout(); }; // an empty part of the bar
                 source = Overlay("MacShellBar", m.Bounds.Left, m.Bounds.Top, m.Bounds.Width, Thickness, root, m, Theme.Acrylic(Theme.BarTint),
@@ -915,6 +944,22 @@ namespace MacShell
                 b.MouseEnter += delegate { o.HoverMenu(b, toggle); };
             }
 
+            public readonly BarButton Clock;
+            static void Right(BarButton b, Action run) { b.PreviewMouseRightButtonDown += delegate (object s, MouseButtonEventArgs e) { e.Handled = true; run(); }; }
+            // Beside the clock: "Do Not Disturb", and how many notifications have come since the centre was last open.
+            public void ShowMarks(int count, bool quiet)
+            {
+                moon.Visibility = quiet ? Visibility.Visible : Visibility.Collapsed; newsPill.Visibility = count > 0 ? Visibility.Visible : Visibility.Collapsed; news.Text = count > 99 ? "99+" : count.ToString(CultureInfo.InvariantCulture); newsPill.Opacity = quiet ? 0.6 : 1;
+                AutomationProperties.SetHelpText(Clock, string.Join(", ", new[] { quiet ? "Не беспокоить" : null, count > 0 ? "новых уведомлений: " + count : null }.Where(s => s != null)));
+            }
+            static readonly Tone Placing = Theme.Duo(0xFF0B62C4, 0xFF0B62C4);
+            static readonly Tone Recording = Theme.Duo(0xFFC25A00, 0xFFC25A00);
+            public void ShowWeather()
+            {
+                weather.Visibility = Features.Active("weather") ? Visibility.Visible : Visibility.Collapsed; var f = WeatherService.Now; bool city = WeatherService.Place != null; degrees.Text = f != null ? Forecast.Degrees(f.Temp) : city ? "—" : ""; degrees.Visibility = city ? Visibility.Visible : Visibility.Collapsed;
+                if (f != null) sky.Show(Forecast.Kind(f.Code), f.Day); else sky.Show(Sky.Few, true); sky.Opacity = degrees.Opacity = f != null && f.Old ? Theme.DisabledOpacity : 1;
+                AutomationProperties.SetHelpText(weather, f == null ? city ? "Нет данных" : "Город не выбран" : Forecast.Words(f.Code) + ", " + Forecast.Degrees(f.Temp));
+            }
             public void ShowPower(Peripheral[] items)
             {
                 devices.Visibility = items.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
@@ -936,20 +981,23 @@ namespace MacShell
             void FitLimits()
             {
                 if (closed) return;
-                if (!Features.Active("codexLimits")) { codex.Visibility = Visibility.Collapsed; return; }
-                // Reserve the logo, full app title and every other status item.
+                if (!Features.Active("codexLimits")) { codex.Visibility = Visibility.Collapsed; AppLabel.MaxWidth = AppTitleWidth; return; }
+                // Account for weather, the second clock and transient status icons.
                 // Ignore our own width so collapsing the label cannot make it oscillate.
-                double spare = Content.ActualWidth - 8 - 36 - 18 - AppLabel.MaxWidth - right.Margin.Right;
+                double spare = Content.ActualWidth - 8 - 36 - 18 - right.Margin.Right;
                 foreach (UIElement child in right.Children) if (child != codex) spare -= child.DesiredSize.Width;
                 double small = limitRing.Width + codex.Padding.Left + codex.Padding.Right + 2;
-                limitLabel.Visibility = spare >= small + limitLabel.Margin.Left + limitLabel.Width ? Visibility.Visible : Visibility.Collapsed;
-                codex.Visibility = spare >= small ? Visibility.Visible : Visibility.Collapsed;
+                bool full = spare >= AppTitleWidth + small + limitLabel.Margin.Left + limitLabel.Width;
+                bool ring = spare >= 120 + small;
+                limitLabel.Visibility = full ? Visibility.Visible : Visibility.Collapsed;
+                codex.Visibility = ring ? Visibility.Visible : Visibility.Collapsed;
+                AppLabel.MaxWidth = Math.Min(AppTitleWidth, Math.Max(0, spare - (ring ? small : 0)));
             }
 
             // Shows the buttons of the functions that are on.
             public void Fit()
             {
-                bool tray = Features.Active("tray") && !Taskbar.Peeking; ChevronIcon.Text = tray ? (hidden.Children.Count > 0 ? "\uE76C" : "\uE76B") : Taskbar.Peeking ? "\uE70E" : "\uE70D"; chevron.Visibility = (tray ? behind || carrying : Taskbar.Managed) ? Visibility.Visible : Visibility.Collapsed;
+                ShowWeather(); bool tray = Features.Active("tray") && !Taskbar.Peeking; ChevronIcon.Text = tray ? (hidden.Children.Count > 0 ? "\uE76C" : "\uE76B") : Taskbar.Peeking ? "\uE70E" : "\uE70D"; chevron.Visibility = (tray ? behind || carrying : Taskbar.Managed) ? Visibility.Visible : Visibility.Collapsed;
                 search.Visibility = Features.Active("spot") ? Visibility.Visible : Visibility.Collapsed;
                 FitLimits();
                 Centre.ClickMode = Features.Active("cc") ? ClickMode.Press : ClickMode.Release;
@@ -1145,36 +1193,6 @@ namespace MacShell
                 if (Win.SHCreateItemFromParsingName("shell:AppsFolder\\" + aumid, IntPtr.Zero, ref iid, out item) != 0 || item == null) return null;
                 try { if (item.GetDisplayName(0, out p) != 0) return null; try { return Marshal.PtrToStringUni(p); } finally { Marshal.FreeCoTaskMem(p); } }
                 finally { Marshal.ReleaseComObject(item); }
-            }
-        }
-
-        static class KeyboardLayout
-        {
-            static IntPtr lastHkl; static string lastText;
-            public static string Current()
-            {
-                IntPtr h = Native.GetForegroundWindow(); if (h == IntPtr.Zero) return lastText;
-                uint pid, tid = Native.GetWindowThreadProcessId(h, out pid); string c = Native.Class(h);
-                if (c == "ConsoleWindowClass")
-                {
-                    // Windows reports the console program's thread here; the IME window belongs to the real UI thread.
-                    IntPtr ime = Win.ImmGetDefaultIMEWnd(h); if (ime != IntPtr.Zero) tid = Native.GetWindowThreadProcessId(ime, out pid);
-                }
-                else if (c == "ApplicationFrameWindow")
-                {
-                    IntPtr core = Native.FindWindowEx(h, IntPtr.Zero, "Windows.UI.Core.CoreWindow", null); if (core != IntPtr.Zero) tid = Native.GetWindowThreadProcessId(core, out pid);
-                }
-                else
-                {
-                    var g = new Win.GUITHREADINFO { Size = Marshal.SizeOf(typeof(Win.GUITHREADINFO)) };
-                    if (Win.GetGUIThreadInfo(tid, ref g) && g.Focus != IntPtr.Zero) tid = Native.GetWindowThreadProcessId(g.Focus, out pid);
-                }
-                IntPtr hkl = Win.GetKeyboardLayout(tid); if (hkl == IntPtr.Zero) return lastText;
-                if (hkl == lastHkl) return lastText;
-                lastHkl = hkl;
-                try { string s = CultureInfo.GetCultureInfo((int)(hkl.ToInt64() & 0xFFFF)).TwoLetterISOLanguageName.ToUpperInvariant(); lastText = s == "RU" ? "РУ" : s == "UK" ? "УК" : s; }
-                catch (CultureNotFoundException) { lastText = "??"; }
-                return lastText;
             }
         }
 

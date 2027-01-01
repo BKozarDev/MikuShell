@@ -66,6 +66,27 @@ namespace MacShell
             panel.Children.Add(Row("Обновить список", delegate { Dismiss(); Refresh(); }));
             if (!walls) panel.Children.Add(Row("Игры и папки, добавленные вручную", AddOptions));
         }
+        void AccountOptions()
+        {
+            var panel = Sheet("Чьи обои показывать");
+            bool all = Catalog.Accounts.All(x => x.Key != Prefs.Account);
+            Action<string, string, bool> add = (id, name, chosen) =>
+            {
+                int count = Catalog.Items.Count(x => !Prefs.Get(x.Id).Hidden && Catalog.Of(x, id));
+                var row = Row(name + "  ·  " + count, delegate { hidden = false; Prefs.Account = id; SaveAndRender(true); });
+                if (chosen)
+                {
+                    var mark = Glyph("\uE73E", 13); mark.Foreground = Theme.Accent; mark.Margin = new Thickness(8, 0, 0, 0); DockPanel.SetDock(mark, Dock.Right);
+                    var text = (UIElement)row.Content; row.Content = null; row.Content = new DockPanel { Children = { mark, text } };
+                    AutomationProperties.SetItemStatus(row, "Выбрано");
+                }
+                panel.Children.Add(row);
+            };
+            add(null, "Все аккаунты", all);
+            foreach (var one in Catalog.Accounts) add(one.Key, one.Value + (one.Key == Catalog.Current ? " (текущий)" : ""), one.Key == Prefs.Account);
+            var info = Label("Steam хранит обои всех аккаунтов этого компьютера вместе. Встроенные и свои обои показываются с текущим.", 12);
+            info.TextWrapping = TextWrapping.Wrap; info.Foreground = Theme.SubText; info.Margin = new Thickness(1, 12, 0, 0); panel.Children.Add(info);
+        }
         void AddOptions()
         {
             var panel = Sheet("Добавить в библиотеку");

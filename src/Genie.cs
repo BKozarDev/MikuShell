@@ -4,7 +4,8 @@
 // answered, for at most about 0.1 s. In that time a click-through overlay with a picture of the window is put exactly over it. The
 // answer is then a rectangle without a size: Windows skips its own animation and takes the window away at once, under the overlay. If anything
 // is not right, the answer is the icon and Windows animates as usual. No attribute of the window and no setting is changed.
-// Restoring from the Dock: the overlay plays first, the window appears under its last picture, then the overlay goes.
+// Restoring from the Dock: the overlay plays first, the window appears under its last picture, then the overlay goes. Programs that draw late
+// are covered by a still picture until they have drawn (GenieStill.cs).
 //
 // The picture is DWM's own thumbnail of the window as a composition visual (also there for a minimised window), so nothing is captured
 // or copied. It is cut into horizontal slices; each one is a trapezoid that follows the funnel. All the motion is a set of expressions
@@ -25,7 +26,11 @@ namespace MacShell
     // UI thread only.
     public static class Genie
     {
-        const double DownMs = 360, UpMs = 320, HoldMs = 100; // HoldMs: how long the finished picture may wait for the restored window
+        const double DownMs = 380, UpMs = 320, HoldMs = 100; // HoldMs: how long the finished picture may wait for the restored window
+        // Some versions of Windows fade the window out for about 0.13 s under our picture instead of taking it away at once. The slow start
+        // keeps it covered. Up is even.
+        const double Lead = 1.7; internal static double Ease(double k) { return Math.Pow(k, Lead); }
+        static GenieStill still; static string told = "";
         internal delegate bool IconSource(IntPtr h, out RECT r);
         internal static IconSource IconOf = DockModule.IconRect;    // tests give their own
 
@@ -51,7 +56,7 @@ namespace MacShell
         {
             if (!ready) return; Shell.DisplaysChanged -= OnDisplays; Shell.FullscreenChanged -= OnFullscreen; Shell.ForegroundChanged -= Follow; Shell.WindowsChanged -= OnWindows;
             Unhook(); Native.UnhookWinEvent(start); start = IntPtr.Zero;
-            Kill(); ready = false; timer.Stop(); prewarm.Stop(); load.Stop(); places.Clear(); Drop();
+            Kill(); Uncover(); told = ""; ready = false; timer.Stop(); prewarm.Stop(); load.Stop(); places.Clear(); Drop();
         }
         static void Drop() { var s = scene; scene = null; if (s != null) try { s.Dispose(); } catch (Exception e) { Log.Error("genie", e); } }
         static GenieScene Scene() { if (scene == null && !failed && (broken == 0 || unchecked(Environment.TickCount - retryAt) >= 0)) scene = new GenieScene(); return scene; }
@@ -68,15 +73,21 @@ namespace MacShell
         // Takes the picture off the screen now. A window that was on its way up is shown.
         static void Kill()
         {
-            if (now == Phase.Idle) return; bool up = now == Phase.Up; IntPtr h = window;
+            if (now == Phase.Idle) return; bool up = now == Phase.Up, landed = now == Phase.Landing; IntPtr h = window;
+            if (!landed) Uncover();
             now = Phase.Idle; window = IntPtr.Zero; timer.Stop(); landing++;
             if (scene != null) try { scene.Hide(); } catch (Exception e) { Log.Error("genie", e); Drop(); }
-            Soon(1);
+            // The picture was registered while the window was minimised or still empty: take a new one when the window has drawn.
+            if (landed && scene != null) Guard(scene.Unload);
+            if (still == null) Soon(landed ? 150 : 1);
             if (up && Native.IsWindow(h)) Behind(h, Native.GetForegroundWindow());
         }
+        static void Uncover() { var s = still; still = null; if (s != null) { s.Ended = null; s.End(); } }
+        // Once per reason: without the picture Windows animates by itself, or not at all.
+        static void Say(string why) { if (told.Contains(why + ";")) return; told += why + ";"; Log.Write("genie: not used, " + why); }
         static void OnFullscreen()
         {
-            foreach (var m in MonitorInfo.All()) if (Shell.IsFullscreen(m)) { Kill(); if (scene != null) Guard(scene.Unload); break; } // a game must not have its picture registered
+            foreach (var m in MonitorInfo.All()) if (Shell.IsFullscreen(m)) { Kill(); Uncover(); if (scene != null) Guard(scene.Unload); break; } // a game must not have its picture registered
             if (Full(Shell.Foreground)) Unhook(); Follow(); Soon(30);
         }
         // A game may move the pointer in every frame, and each time we would be told.
@@ -89,12 +100,12 @@ namespace MacShell
             if (!ready || !Native.IsIconic(h) || now != Phase.Idle) return false;
             // This program was busy and Windows has not waited: its own animation runs already.
             if (h == leaving && unchecked((uint)Environment.TickCount - left) > 60) return false;
-            bool ok = false;
+            bool ok = false; Uncover();
             Guard(delegate
             {
-                Place r; if (!Suits(h, icon) || !places.TryGetValue(h, out r) || !Fits(r.Frame, icon)) return;
+                Place r; if (!Suits(h, icon) || !places.TryGetValue(h, out r) || !Fits(r.Frame, icon)) { Say("the window or its icon does not suit"); return; }
                 // The compositor itself waits for this answer, and dwmapi calls that need it would hang until the time is over. So the picture must be there already.
-                var s = scene; if (s == null || !s.Has(h, r)) return; s.Aim(r, icon);
+                var s = scene; if (s == null || !s.Has(h, r)) { Say(s == null || !s.Any ? "no picture of the window yet" : "the picture is of another window or size"); return; } s.Aim(r, icon);
                 window = h; now = Phase.Down; from = 0; length = DownMs;
                 s.Show(0, true); s.Play(0, 1, DownMs, 0); clock.Restart(); Wait(DownMs + 30); ok = true;
             });
@@ -127,10 +138,11 @@ namespace MacShell
                 var s = Scene(); if (s == null || !(s.Has(h, r) || s.Load(h, r))) return; s.Aim(r, icon);
                 window = h; Rising(h); from = 1; length = UpMs;
                 s.Show(1, false); s.Play(1, 0, UpMs, HoldMs); clock.Restart(); Wait(UpMs); ok = true;
+                Uncover(); try { still = new GenieStill(h, r); } catch (Exception e) { Log.Error("genie still", e); }
             });
             return ok;
         }
-        static double Progress { get { double k = Math.Min(1, clock.Elapsed.TotalMilliseconds / Math.Max(1, length)); return now == Phase.Down ? from + (1 - from) * k : from * (1 - k); } }
+        static double Progress { get { double k = Math.Min(1, clock.Elapsed.TotalMilliseconds / Math.Max(1, length)); return now == Phase.Down ? from + (1 - from) * Ease(k) : from * (1 - k); } }
         static void Wait(double ms) { timer.Stop(); timer.Interval = TimeSpan.FromMilliseconds(Math.Max(1, ms)); timer.Start(); }
         static void Tick()
         {
@@ -140,6 +152,7 @@ namespace MacShell
             {
                 IntPtr h = window; if (!Native.IsWindow(h)) { Kill(); return; }
                 now = Phase.Landing; answered = false; clock.Restart();
+                if (still != null && still.Source == h && still.Ready) { var s = still; s.Ended = delegate { if (still == s) { still = null; Soon(1); } }; s.Cover(scene.Dock); } else Uncover();
                 // Another window was asked for in the meantime: that one stays in front.
                 IntPtr other = Native.GetForegroundWindow();
                 if (passed || (other != front && other != h)) Behind(h, other);
@@ -191,10 +204,11 @@ namespace MacShell
         // ---------------------------------------------------------------- where the windows are
         // A window that is being minimised no longer tells where it was, and a snapped one never does. So the window in front is followed:
         // its own thread reports when it moves, nothing runs in between.
-        static void OnDisplays() { Kill(); places.Clear(); Remember(watched); }
+        static void OnDisplays() { Kill(); Uncover(); places.Clear(); Remember(watched); }
         static void Follow()
         {
             IntPtr h = Shell.Foreground; if (now == Phase.Up && h != front && h != window) passed = true;
+            if (still != null && now == Phase.Idle && h != still.Source && h != front && h != IntPtr.Zero) Uncover(); // another window may be over it
             if (h == watched && hook != IntPtr.Zero) { Remember(h); return; }
             Unhook(); watched = h; Soon(30); if (h == IntPtr.Zero || Full(h)) return;
             uint pid, tid = Native.GetWindowThreadProcessId(h, out pid);
@@ -208,14 +222,14 @@ namespace MacShell
             if (ev == 0x16) { leaving = h; left = time; return; } // EVENT_SYSTEM_MINIMIZESTART, just before Windows asks for the icon
             if (ev == 0x17) { if (h == leaving) leaving = IntPtr.Zero; if (h == window && now == Phase.Down) Kill(); return; } // restored by someone else
             if (h != watched || obj != 0 || child != 0) return; Remember(h); Place r;
-            if (now == Phase.Idle && scene != null && places.TryGetValue(h, out r) && !scene.Has(h, r)) Soon(120);
+            if (now == Phase.Idle && still == null && scene != null && places.TryGetValue(h, out r) && !scene.Has(h, r)) Soon(120);
         }
         // Keeps the picture of the window in front ready. It is only registered: DWM draws nothing for a hidden overlay.
         static void Soon(int ms) { if (!ready || load == null) return; load.Stop(); load.Interval = TimeSpan.FromMilliseconds(ms); load.Start(); }
         static void OnWindows() { Place r; if (now == Phase.Idle && !load.IsEnabled && places.TryGetValue(watched, out r) && (scene == null || !scene.Has(watched, r))) Soon(30); }
         static void Load()
         {
-            load.Stop(); IntPtr h = watched; RECT icon; Place r; if (now != Phase.Idle || prewarm.IsEnabled || h == IntPtr.Zero || Native.IsIconic(h)) return; var s = Scene(); if (s == null) return;
+            load.Stop(); IntPtr h = watched; RECT icon; Place r; if (now != Phase.Idle || still != null || prewarm.IsEnabled || h == IntPtr.Zero || Native.IsIconic(h)) return; var s = Scene(); if (s == null) return;
             Remember(h); if (places.TryGetValue(h, out r) && s.Has(h, r)) return;
             if (r == null || !Native.IsWindow(h) || !IconOf(h, out icon) || !Suits(h, icon) || !Fits(r.Frame, icon)) { s.Unload(); return; }
             s.Load(h, r);
@@ -290,11 +304,13 @@ namespace MacShell
         void Commit() { Marshal.ThrowExceptionForHR(device.Commit()); }
 
         // The picture of this window, at this size, is ready.
+        public bool Any { get { return thumbs.Count == Slices; } }
+        public IntPtr Dock { get { return dock; } }
         public bool Has(IntPtr h, Genie.Place w) { return thumbs.Count == Slices && owner == h && size.W == w.Frame.Width && size.H == w.Frame.Height; }
         // Loads the picture of a window: one thumbnail for every slice (one for all, cut by brushes, had to be drawn again for each). False: there is no fitting one.
         public bool Load(IntPtr h, Genie.Place w)
         {
-            Unload(); RECT f = w.Frame, o = f, src = new RECT(); double ky = 1;
+            Unload(); RECT f = w.Frame, src = new RECT(); double ky = 1;
             for (int i = 0; i < Slices; i++)
             {
                 var t = new GenieNative.THUMB { Flags = 1 | 2 | 4 | 8 | 16 | 0x4000000, Opacity = 255, Visible = 1 }; IntPtr v, id; // the last flag: for composition
@@ -305,10 +321,7 @@ namespace MacShell
                     // The picture is counted from the outer corner, also when its size is without the invisible borders. A window that Windows enlarges
                     // for its monitor has a smaller picture. A size that fits neither means that the window has changed since we saw it.
                     SIZE z; if (GenieNative.DwmQueryThumbnailSourceSize(id, out z) != 0 || z.W < 2 || z.H < 2) { Unload(); return false; }
-                    if (Misfit(z, w.Outer) < Misfit(z, f)) o = w.Outer; if (Misfit(z, o) > 0.02) { Unload(); return false; }
-                    double kx = z.W / (double)o.Width; ky = z.H / (double)o.Height;
-                    src.Left = (int)Math.Round((f.Left - w.Outer.Left) * kx); src.Top = (int)Math.Round((f.Top - w.Outer.Top) * ky);
-                    src.Right = (int)Math.Round((f.Right - w.Outer.Left) * kx); src.Bottom = (int)Math.Round((f.Bottom - w.Outer.Top) * ky);
+                    if (!Source(z, w, out src)) { Unload(); return false; } ky = src.Height / (double)f.Height;
                 }
                 // Whole pixels only, so the visual is moved by what was lost: the slices then fit together.
                 double row = f.Height / (double)Slices; int a = (int)Math.Floor(i * row), b = Math.Min(f.Height, (int)Math.Ceiling((i + 1) * row) + 1);
@@ -317,6 +330,15 @@ namespace MacShell
                 Animate(pictures[i], "Offset", "Vector3(0," + F(a - i * row) + ",0)", null, null); cells[i].Children.InsertAtTop(pictures[i]);
             }
             owner = h; size.W = f.Width; size.H = f.Height; Commit(); return true;
+        }
+        // The part of the picture that is really seen. False: it is not a picture of the window as we know it.
+        internal static bool Source(SIZE z, Genie.Place w, out RECT src)
+        {
+            RECT f = w.Frame, o = f; src = new RECT(); if (z.W < 2 || z.H < 2) return false;
+            if (Misfit(z, w.Outer) < Misfit(z, f)) o = w.Outer; if (Misfit(z, o) > 0.02) return false;
+            double kx = z.W / (double)o.Width, ky = z.H / (double)o.Height;
+            src.Left = (int)Math.Round((f.Left - w.Outer.Left) * kx); src.Top = (int)Math.Round((f.Top - w.Outer.Top) * ky);
+            src.Right = (int)Math.Round((f.Right - w.Outer.Left) * kx); src.Bottom = (int)Math.Round((f.Bottom - w.Outer.Top) * ky); return true;
         }
         // Says where the window and the icon are.
         public void Aim(Genie.Place w, RECT icon)
@@ -342,7 +364,8 @@ namespace MacShell
         {
             using (var k = comp.CreateScalarKeyFrameAnimation())
             {
-                k.InsertKeyFrame(0, (float)a); k.InsertKeyFrame(1, (float)b, linear); k.Duration = TimeSpan.FromMilliseconds(Math.Max(1, ms)); p.StartAnimation("p", k);
+                k.InsertKeyFrame(0, (float)a); if (b > a) for (int i = 1; i < 16; i++) k.InsertKeyFrame(i / 16f, (float)(a + (b - a) * Genie.Ease(i / 16.0)), linear);
+                k.InsertKeyFrame(1, (float)b, linear); k.Duration = TimeSpan.FromMilliseconds(Math.Max(1, ms)); p.StartAnimation("p", k);
             }
             using (var k = comp.CreateScalarKeyFrameAnimation())
             {

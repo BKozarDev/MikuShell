@@ -82,7 +82,8 @@ namespace MacShell
 
             NotesToasts.TestClass = cls; NotesToasts.TestTitle = "MacShell toast test"; var ui = Dispatcher.CurrentDispatcher; BannerStack stack = null; int natives = 0; NotesToasts toasts = null;
             toasts = new NotesToasts(l => ui.BeginInvoke(new Action(delegate { try { stack.Show(l); } catch (Exception e) { Console.Error.WriteLine(e); ToastFailed = true; } })), () => ui.BeginInvoke(new Action(delegate { stack.Gone(); })), () => ui.BeginInvoke(new Action(delegate { natives++; stack.Out(); })));
-            stack = new BannerStack(toasts);
+            string listed = null;
+            stack = new BannerStack(toasts, t => listed == t.Title);
             var cards = (List<BannerWindow>)typeof(BannerStack).GetField("cards", Fields).GetValue(stack);
             Func<BannerWindow, string> text = c => { var x = typeof(BannerWindow).GetField("now", Fields).GetValue(c) as Toast; return x == null ? "" : x.Title; };
             Func<BannerWindow, bool> shown = c => c.IsOpen && !(bool)typeof(BannerWindow).GetField("hidden", Fields).GetValue(c);
@@ -111,8 +112,11 @@ namespace MacShell
                 typeof(BannerWindow).GetMethod("HideAll", BindingFlags.Static | BindingFlags.NonPublic).Invoke(null, null); wait("hide all", () => open() == "", 1000); take("message"); ToastPump(900); Check(open() == "", "came back at once"); wait("the reminder returns as a card", () => open() == "Reminder" && away(), 4000); Check(natives == before, "it returned as that of Windows");
                 ((DispatcherTimer)typeof(BannerStack).GetField("hold", Fields).GetValue(stack)).Interval = TimeSpan.FromSeconds(30);
                 press("Reminder"); wait("cross of the reminder", () => dismissed("reminder") == 1 && open() == "", 4000); take("all"); ToastPump(5500); // the hidden row ends with a pause of five seconds
-                bool centre = true; NotesModule.OpenForTests = () => centre; put("reminder", "Call"); put("message", "Listed"); wait("in the open centre only what waits for an answer", () => open() == "Call" && away(), 3000); ToastPump(1200); Check(open() == "Call" && away() && natives == before, "a card beside the open centre");
-                centre = false; ToastPump(600); Check(open() == "Call", "a listed message came up after the centre was closed"); take("message"); ToastPump(700); put("message", "Next"); wait("after the centre", () => open() == "Call,Next", 3000); centre = true; stack.Hush(); wait("the centre opens", () => open() == "Call", 1500); ToastPump(1000); Check(open() == "Call" && natives == before, "hushed card came back");
+                bool centre = true; NotesModule.OpenForTests = () => centre; listed = "Listed"; put("reminder", "Call"); put("message", "Listed"); wait("in the open centre only what waits for an answer", () => open() == "Call" && away(), 3000); ToastPump(1200); Check(open() == "Call" && away() && natives == before, "a card beside the open centre");
+                centre = false; listed = null; ToastPump(600); Check(open() == "Call", "a listed message came up after the centre was closed"); take("message"); ToastPump(700); put("message", "Next"); wait("after the centre", () => open() == "Call,Next", 3000);
+                centre = true; stack.Hush(); ToastPump(500); Check(open() == "Call,Next", "opening the calendar hid a message before the list was shown");
+                put("message", "Unseen"); wait("new message during editing or without access", () => open() == "Call,Unseen", 3000);
+                listed = "Unseen"; stack.Hush(); wait("the centre shows the message", () => open() == "Call", 1500); ToastPump(1000); Check(open() == "Call" && natives == before, "hushed card came back");
                 centre = false; take("all"); wait("nothing left", () => open() == "", 5000); NotesModule.OpenForTests = null; ToastPump(5500);
                 put("message", "Alone"); wait("one alone", () => open() == "Alone" && away(), 3000); Check(Math.Abs(place(card("Alone")).Top - first.Top) < 2, "not in the first place");
                 take("all"); wait("all gone", () => open() == "", 5000); Check(natives == before, "Windows showed a toast at the end");
@@ -123,10 +127,12 @@ namespace MacShell
         static void ToastHost()
         {
             var list = new StackPanel(); var host = new Window { Title = "MacShell toast test", WindowStyle = WindowStyle.None, ShowActivated = false, ShowInTaskbar = false, Width = 396, SizeToContent = SizeToContent.Height, Left = 800, Top = 700, Content = list }; var h = new WindowInteropHelper(host).EnsureHandle();
-            var all = new Dictionary<string, FakeToast> { { "special", new FakeToast("NormalToastView", "", true) }, { "message", new FakeToast("NormalToastView", "") }, { "reminder", new FakeToast("PriorityToastView", "") } }; var ui = Dispatcher.CurrentDispatcher;
+            var all = new Dictionary<string, FakeToast> { { "special", new FakeToast("NormalToastView", "", true) }, { "message", new FakeToast("NormalToastView", "") }, { "reminder", new FakeToast("PriorityToastView", "") }, { "reply", new FakeToast("NormalToastView", "") } }; var answer = new Button { Content = "r" }; AutomationProperties.SetAutomationId(answer, "BuddyButton"); all["reply"].Children.Add(answer); var ui = Dispatcher.CurrentDispatcher;
+            var attribution = new TextBlock { Text = "через Chat" }; AutomationProperties.SetAutomationId(attribution, "AttributionText"); all["reply"].Children.Add(attribution);
+            var typed = new FakeToast("NormalToastView", ""); var field = new TextBox { Height = 30 }; var go = new Button { Content = "s" }; AutomationProperties.SetAutomationId(go, "BuddyButton"); typed.Children.Add(field); typed.Children.Add(go); all["typed"] = typed; string got = ""; go.Click += delegate { got = field.Text; list.Children.Remove(typed); host.Hide(); };
             Func<string, string> run = line =>
             {
-                var w = line.Split(' '); if (w[0] == "window") return Native.Class(h) + "|" + h.ToInt64(); if (w[0] == "dismissed") return all[w[1]].Dismissed.ToString();
+                var w = line.Split(' '); if (w[0] == "window") return Native.Class(h) + "|" + h.ToInt64(); if (w[0] == "dismissed") return all[w[1]].Dismissed.ToString(); if (w[0] == "text") { field.Text = w[1]; field.CaretIndex = int.Parse(w[2]); return "ok"; } if (w[0] == "got") return got; if (w[0] == "caret") return field.CaretIndex + " " + field.Text;
                 if (w[0] == "put") { var t = all[w[1]]; t.Text(w[2]); if (!list.Children.Contains(t)) list.Children.Insert(w[1] == "reminder" ? list.Children.Count : 0, t); } else if (w[1] == "all") list.Children.Clear(); else list.Children.Remove(all[w[1]]);
                 list.UpdateLayout(); if (list.Children.Count > 0) host.Show(); else host.Hide(); return "ok";
             };

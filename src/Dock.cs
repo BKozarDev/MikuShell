@@ -62,10 +62,10 @@ namespace MacShell
         readonly Item games = new Item { Kind = Kind.Games, Name = "Игровая библиотека" };
         readonly Item wallpapers = new Item { Kind = Kind.Wallpapers, Name = "Wallpaper Engine" };
         ShelfWindow shelf;
-        readonly Item sep = new Item { Kind = Kind.Sep };
+        readonly Item sep = new Item { Kind = Kind.Sep }, mid = new Item { Kind = Kind.Sep }; // mid: between the programs that stay and those that are only open, as on a Mac
         readonly Item bin = new Item { Kind = Kind.Bin, Name = "Корзина" };
         readonly List<Item> apps = new List<Item>();            // pinned first, then running
-        BitmapSource[] binEmpty, binFull; bool binHasFiles;
+        BitmapSource[] binEmpty, binFull; bool binHasFiles, binLate;
 
         DockWorker worker; Dispatcher ui; bool stopped, visible, loaded, ready, asked;
         MonitorInfo mon; AppBar bar; DockBack back; Window win; IntPtr hwnd; DockView view;
@@ -189,7 +189,7 @@ namespace MacShell
             RegisterBin();
             shellHook = Native.RegisterWindowMessage("SHELLHOOK"); DockNative.RegisterShellHookWindow(back.Handle);
             LoadApps();
-            ShelfWindow.PrepareGames(Features.Active("games"));
+            ShelfWindow.PrepareGames(Features.Active("games")); Pairs.Start();
         }
 
         void StartPanel(MonitorInfo display)
@@ -211,10 +211,10 @@ namespace MacShell
             HwndSource.FromHwnd(hwnd).AddHook(NoActivate);
             win.MouseMove += OnMove; win.MouseLeave += delegate { if (!dragging) Leave(); };
             win.PreviewMouseDown += OnDown; win.PreviewMouseUp += OnUp; win.LostMouseCapture += delegate { if (dragging) EndDrag(); if (sizing) EndSizing(); };
-            win.DragEnter += OnDrag; win.DragOver += OnDrag; win.DragLeave += delegate { SetDrop(null); }; win.Drop += OnDrop;
+            win.DragEnter += OnDrag; win.DragOver += OnDrag; win.DragLeave += delegate { SetDrop(null); Carry(null); NoPinHere(); }; win.Drop += OnDrop;
 
             scanTimer = Timer(350, delegate { scanTimer.Stop(); Scan(); });
-            binTimer = Timer(500, delegate { binTimer.Stop(); CheckBin(); });
+            binTimer = Timer(500, delegate { binTimer.Stop(); CheckBin(); if (binLate) { binLate = false; binTimer.Interval = TimeSpan.FromSeconds(4); binTimer.Start(); } else binTimer.Interval = TimeSpan.FromMilliseconds(500); });
             hoverTimer = Timer(250, CheckHover);
             placeTimer = Timer(1500, delegate { placeTimer.Stop(); Place(); });
             callTimer = Timer(50, Uncall);
@@ -254,6 +254,7 @@ namespace MacShell
             foreach (var d in mirrors) d.Stop();
             mirrors.Clear();
             Try(delegate { if (Moved != null) Moved(); }); // the islands beside it go too
+            if (walk != null) Try(EndWalk);
             Shell.WindowsChanged -= QueueScan; Shell.ForegroundChanged -= OnForeground; Shell.DisplaysChanged -= SyncScreens;
             Shell.ExplorerRestarted -= OnExplorer; Shell.FullscreenChanged -= OnFullscreen;
             Features.Changed -= OnFeatures;
@@ -271,7 +272,7 @@ namespace MacShell
             Try(delegate { if (veil != null) veil.DestroyHandle(); });
             if (owner == null)
             {
-                ShelfWindow.PrepareGames(false);
+                ShelfWindow.PrepareGames(false); Pairs.Stop();
                 Try(delegate { if (worker != null) worker.Stop(); }); Try(DockPins.Flush);
             }
         }
@@ -331,12 +332,12 @@ namespace MacShell
         void Uncall()
         {
             if (stopped || !called) { callTimer.Stop(); return; }
-            if (peek) { Peeking(); return; }
+            if (peek) { Peeking(); return; } if (walk != null) return;
             bool click = calledFrom && (unchecked(Environment.TickCount - calledAt) < 700 || new[] { 1, 2, 4 }.Any(k => (DockNative.GetAsyncKeyState(k) & 0x8000) != 0));
             if (click || Tiled || shelf?.Using == true || Island.Busy(this) || Island.Used(this) || dragging || sizing || menu != null || notice != null) return;
             callTimer.Stop(); called = false; SetVisible(!Covered()); if (hide && !visible) { shown = false; away = 1; edge = 0; } // else it would come out when the game ends
         }
-        bool Kept() { return called || Tiled || Island.Busy(this) || dragging || sizing || menu != null || notice != null || MissionModule.IsOpen; }
+        bool Kept() { return walk != null || called || Tiled || Island.Busy(this) || dragging || sizing || menu != null || notice != null || MissionModule.IsOpen; }
 
         static DispatcherTimer Timer(int ms, Action a) { var t = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(ms) }; t.Tick += delegate { a(); }; return t; }
         void Post(Action a) { ui.BeginInvoke(new Action(delegate { if (!stopped) a(); })); }
@@ -426,7 +427,7 @@ namespace MacShell
             if (stopped || granted.Width == 0) return; // still starting
             if (msg == 0x8000 + 77 && w.ToInt64() == 1) { if (!placeTimer.IsEnabled) { placeTimer.Interval = TimeSpan.FromSeconds(1.5); placeTimer.Start(); } } // ABN_POSCHANGED
             else if (shellHook != 0 && msg == (int)shellHook) { if (w.ToInt64() == 0x8006) OnFlash(l); } // HSHELL_FLASH
-            else if (msg == 0x8000 + 78) { binTimer.Stop(); binTimer.Start(); }
+            else if (msg == 0x8000 + 78) { binLate = true; binTimer.Stop(); binTimer.Interval = TimeSpan.FromMilliseconds(500); binTimer.Start(); } // and once more later: a large bin is still being emptied
         }
         IntPtr NoActivate(IntPtr h, int msg, IntPtr w, IntPtr l, ref bool handled)
         {
@@ -443,8 +444,9 @@ namespace MacShell
             cells.Clear(); cells.Add(start); if (Features.Active("mission")) cells.Add(overview);
             if (Features.Active("games")) cells.Add(games);
             if (Features.Active("wallpapers")) cells.Add(wallpapers);
-            cells.AddRange(apps); cells.Add(sep); cells.Add(bin);
-            double w = (cells.Count - 1) * Cell + SepCell;
+            cells.AddRange(apps); int kept = apps.Count(i => First(i).Pin != null) + (dragging && pulled ? 1 : 0); bool loose = dragging && pressed != null && First(pressed).Pin == null;
+            if (kept > 0 && (kept < apps.Count || loose)) cells.Insert(cells.Count - apps.Count + kept, mid); else { mid.L = mid.R = 0; mid.X = double.NaN; }
+            cells.Add(sep); cells.Add(bin); double w = cells.Sum(i => i.Kind == Kind.Sep ? SepCell : Cell);
             Fit(w + 2 * PadX);
             double x = ((Widgets?.Shift ?? 0) - Math.Floor(w * unitPx / 2)) / unitPx;
             foreach (var i in cells)
@@ -511,7 +513,7 @@ namespace MacShell
             foreach (var i in apps) { for (int n = 0; n < i.Wins.Count; n++) order[i.Wins[n].Handle] = each ? slot++ : n; i.Wins = new List<DockWin>(); }
             foreach (var w in list)
             {
-                Item hit = apps.FirstOrDefault(i => i.Pin != null && w.Aumid != null && Same(i.Pin.Aumid, w.Aumid)) ?? apps.FirstOrDefault(i => i.Pin != null && Match(i.Pin, w));
+                Item hit = apps.FirstOrDefault(i => i.Pin != null && Same(i.Pin.Aumid, w.Aumid) && SameProfile(i.Pin, w)) ?? apps.FirstOrDefault(i => i.Pin != null && Match(i.Pin, w));
                 if (hit == null)
                 {
                     string key = w.Key;
@@ -522,7 +524,7 @@ namespace MacShell
                         apps.Add(hit); changed = true;
                     }
                 }
-                hit.Wins.Add(w);
+                hit.Wins.Add(w); StartNew.Ran(w.Exe, w.Aumid);
             }
             foreach (var i in apps)
             {
@@ -567,12 +569,29 @@ namespace MacShell
         Item First(Item i) { return i.Of == null ? i : apps.FirstOrDefault(a => a.Token == i.Of) ?? i; }
 
         static bool Same(string a, string b) { return a != null && b != null && string.Equals(a, b, StringComparison.OrdinalIgnoreCase); }
+        // A shortcut may have only the generic browser ID and a profile switch.
+        static string ProfileDirectory(string args)
+        {
+            if (args == null || args.IndexOf("--profile-directory", StringComparison.OrdinalIgnoreCase) < 0) return null;
+            var m = Regex.Match(args, "(?:^|\\s)(?:\"--profile-directory=([^\"]+)\"|--profile-directory(?:=|\\s+)(?:\"([^\"]+)\"|(\\S+)))", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+            return m.Success ? m.Groups[1].Value + m.Groups[2].Value + m.Groups[3].Value : null;
+        }
+        static bool SameProfile(DockPin p, DockWin w)
+        {
+            bool pin = Profile(p.Aumid), window = Profile(w.Aumid);
+            if (pin && window) return Same(p.Aumid, w.Aumid);
+            string a = ProfileDirectory(p.Args), b = ProfileDirectory(w.Args);
+            if (a != null && b != null) return Same(a, b);
+            if (pin || window) return false;
+            // Chrome's primary window normally has no relaunch arguments.
+            return (a == null || Same(a, "Default")) && (b == null || Same(b, "Default"));
+        }
         static bool Match(DockPin p, DockWin w)
         {
             // Packaged apps and installed web apps have their own identity, whatever the exe is.
             if (w.Aumid != null && (w.Aumid.Contains("!") || w.Aumid.Contains("_crx_"))) return false;
             if (p.Target == null) return false;
-            if (Profile(w.Aumid) && !(p.Args != null && w.Args != null && Same(p.Args.Trim(), w.Args.Trim()))) return false; // another profile of the browser, unless the pin starts just this one
+            if (!SameProfile(p, w)) return false;
             string file = Path.GetFileName(p.Target);
             if (Same(file, "Update.exe") && p.Args != null)
             {
@@ -747,14 +766,15 @@ namespace MacShell
                     i.Top = y;
                     if (size >= 8 && (lift > 0 || s > 1.02))
                         dc.DrawEllipse(Contact, null, new Point(c + (l + r) / 2, floor - 0.5), (0.48 - 0.13 * lift / BounceHeight) * size, 4.5);
-                    if (i == dropOn) dc.DrawRoundedRectangle(Theme.Hover, null, new Rect(c + l, floor - Icon - 4, r - l, Icon + 8), Theme.CardRadius, Theme.CardRadius);
+                    if (i == dropOn || i == walk) dc.DrawRoundedRectangle(Theme.Hover, null, new Rect(c + l, floor - Icon - 4, r - l, Icon + 8), Theme.CardRadius, Theme.CardRadius);
                     if (i.Press > 0) { double inset = size * 0.034 * i.Press; x += inset; y += inset; size -= 2 * inset; }
                     DrawIcon(dc, i, c + x, y, size, i.Grow * (1 - 0.28 * i.Press));
                     int dots = Math.Min(3, i.Wins.Count); for (int n = 0; n < dots; n++) dc.DrawEllipse(Dot, null, new Point(c + (l + r) / 2 + (n - (dots - 1) / 2.0) * 6, floor + 6.5), 2, 2); // one for each window, up to three
                 }
                 if (moving != null) DrawIcon(dc, moving, c + dragX - Icon / 2, floor - Icon - 8, Icon, 0.9);
+                if (pinAt >= 0) { double at = c + PinEdge(); dc.DrawRoundedRectangle(Theme.AccentText, null, new Rect(at - 1.5, floor - Icon - 2, 3, Icon + 4), 1.5, 1.5); }
                 if (over && !dragging && !sizing) hovered = Hit(mouse);
-                Item tip = notice != null ? bin : dropOn ?? (over && !dragging && !sizing && menu == null && !(Tiled && hovered == tilesOf) ? hovered : null);
+                Item tip = notice != null ? bin : dropOn ?? walk ?? (over && !dragging && !sizing && menu == null && !(Tiled && hovered == tilesOf) ? hovered : null);
                 if (tip != null && tip.Name != null) DrawLabel(dc, tip, notice ?? (string.IsNullOrEmpty(tip.Tip) ? tip.Name : tip.Tip), c + (tip.L + tip.R) / 2, tip.Top);
             }
             if (glass != null)
@@ -769,7 +789,9 @@ namespace MacShell
             if (opacity < 1) dc.PushOpacity(opacity);
             if (b != null) dc.DrawImage(b, new Rect(x, y, size, size));
             else dc.DrawRoundedRectangle(Blank, null, new Rect(x + 3, y + 3, size - 6, size - 6), 11, 11);
-            if (i.Count != null || i.Attention) DrawBadge(dc, i.Count, x + size, y, size / Icon);
+            if (i.Kind == Kind.App && i.Wins.Count > 0) DrawProgress(dc, i, x, y, size);
+            string told = null, unread = CountOf(i); var mark = i.Kind == Kind.App && unread == null ? MarkOf(i, out told) : null; if (told != null) DrawBadge(dc, told == "" ? null : told, x + size, y, size / Icon); else if (mark != null) DrawMark(dc, mark, x + size, y, size / Icon);
+            else if (unread != null || i.Attention) DrawBadge(dc, unread, x + size, y, size / Icon);
             if (opacity < 1) dc.Pop();
         }
         readonly Dictionary<string, MacLine> badges = new Dictionary<string, MacLine>();
@@ -835,7 +857,7 @@ namespace MacShell
         }
         Item Hit(double x) { foreach (var i in cells) if (x >= i.L && x < i.R) return i.Kind == Kind.Sep ? null : i; return null; }
 
-        bool OnSep(Point p) { return p.X >= sep.L && p.X < sep.R; }
+        bool OnSep(Point p) { return (p.X >= sep.L && p.X < sep.R) || (p.X >= mid.L && p.X < mid.R); }
         void EndSizing()
         {
             sizing = false; if (stopped) return;
@@ -854,7 +876,7 @@ namespace MacShell
             {
                 if (!win.CaptureMouse() || !win.IsMouseCaptured) { pressed = null; Kick(); return; }
                 if (pressed == null) { win.ReleaseMouseCapture(); return; }
-                dragging = true; ampTarget = 0;
+                dragging = true; pulled = false; ampTarget = 0; Relayout();
             }
             if (dragging) { dragX = p.X; DragTo(p.X); Kick(); return; }
             WatchTiles();
@@ -887,21 +909,25 @@ namespace MacShell
             if (dragging || sizing) { if (e.ChangedButton == MouseButton.Left) ReleaseDrag(); return; }
             Item i = pressed; pressed = null; Kick();
             if (swallowClick) { swallowClick = false; return; }
-            if (e.ChangedButton == MouseButton.Right && i == null && !sizing && OnSep(pressAt) && OnSep(CursorUnits())) { OpenMenu(sep); return; }
+            if (e.ChangedButton == MouseButton.Right && i == null && !sizing && OnSep(pressAt) && OnSep(CursorUnits())) { OpenMenu(pressAt.X >= mid.L && pressAt.X < mid.R ? mid : sep); return; }
             if (i == null || Hit(CursorUnits().X) != i) return;
-            if (e.ChangedButton == MouseButton.Left) Click(i);
+            if (e.ChangedButton == MouseButton.Left) { if (!Modified(i)) Click(i); }
             else if (e.ChangedButton == MouseButton.Middle) { if (i.Kind == Kind.App) Launch(i); }
             else if (e.ChangedButton == MouseButton.Right) OpenMenu(i);
         }
 
         void DragTo(double x)
         {
-            int last = apps.Count - 1;
-            if (First(pressed).Pin != null) { last = 0; foreach (var i in apps) if (i != pressed && First(i).Pin != null) last++; }
-            int to = Math.Max(0, Math.Min(last, (int)Math.Floor((x - start.Target) / Cell) - cells.FindIndex(i => i.Kind == Kind.App))); // the slot under the cursor, counted from the first program
-            if (apps.IndexOf(pressed) == to) return;
+            bool pin = First(pressed).Pin != null, was = pulled; int kept = apps.Count(i => i != pressed && First(i).Pin != null);
+            double from = x - start.Target - cells.FindIndex(i => i.Kind == Kind.App || i == mid) * Cell, edge = kept * Cell; // counted from the first program; edge: where the programs that stay end
+            // Behind the line a program is only open, in front of it it is kept. The line gives way when the icon crosses it, so it goes back over another place than it came.
+            pulled = !pin && kept > 0 && pressed.Of == null && CanPin(pressed) && from < (was ? edge + Cell : edge) + SepCell / 2;
+            int to = pin || pulled ? Math.Min(kept, (int)Math.Floor(from / Cell)) : kept + (int)Math.Floor((from - (kept > 0 ? edge + SepCell : 0)) / Cell);
+            to = Math.Max(pin || pulled ? 0 : kept, Math.Min(pin || pulled ? kept : apps.Count - 1, to)); // the slot under the cursor
+            if (apps.IndexOf(pressed) == to && was == pulled) return;
             apps.Remove(pressed); apps.Insert(to, pressed); Relayout();
         }
+        bool pulled; // the dragged program is only open, but it is held among those that stay
         void ReleaseDrag()
         {
             if (win.IsMouseCaptured) win.ReleaseMouseCapture();
@@ -909,13 +935,12 @@ namespace MacShell
         }
         void EndDrag()
         {
-            dragging = false; Item i = pressed; pressed = null;
+            dragging = false; Item i = pressed; pressed = null; bool keep = pulled; pulled = false;
             if (stopped) { pending = null; return; }
             if (i != null)
             {
                 i.X = dragX - Cell / 2;
-                int at = apps.IndexOf(i), pinned = apps.Count(p => First(p).Pin != null);
-                if (i.Pin == null && i.Of == null && at < pinned && CanPin(i)) SetPin(i);      // dropped between pinned apps: keep it
+                if (keep && i.Pin == null) SetPin(i); // dropped among those that stay
                 Normalize(); Save();
             }
             if (pending != null) { var l = pending; pending = null; (owner ?? this).Apply(l); }
@@ -975,17 +1000,16 @@ namespace MacShell
             bool shut = Tiled && tilesOf == i && tilesClicked; CloseTiles(); tilesOff = i; if (shut) return;
             if (i.Wins.Count == 0) { Launch(i); return; }
             if (Features.Active("wins") && !Features.Active("dockEach")) { Front(i, true); return; } // an icon of its own brings its window and minimises it, as a button of the taskbar
-            bool active = !MissionModule.IsOpen && i.Wins[0].Handle == Shell.Foreground && !Native.IsIconic(i.Wins[0].Handle);
-            if (!active) Raise(i.Wins[0].Handle);
-            else if (i.Wins.Count == 1) Native.ShowWindowAsync(i.Wins[0].Handle, Native.SW_MINIMIZE);
-            else Raise(i.Wins[i.Wins.Count - 1].Handle);
+            Next(i);
         }
-        // As on a Mac: all windows of the app come forward and keep their order; a click never minimises. If all of them are minimised,
+        // As on a Mac: all windows of the app come forward and keep their order. Only the window of an app that has no other goes down
+        // when it is in front, as on the taskbar. If all of them are minimised,
         // the ones that went together with "Hide" come back together, otherwise only the one used last.
         // The app is in front already and has several windows: its list opens, for one can hide all the others or they are minimised.
         void Front(Item i, bool click = false)
         {
-            bool choose = click && i.Wins.Count > 1 && !MissionModule.IsOpen && i.Wins.Any(w => w.Handle == Native.GetAncestor(Native.GetForegroundWindow(), 3));
+            bool front = click && !MissionModule.IsOpen && i.Wins.Any(w => w.Handle == Native.GetAncestor(Native.GetForegroundWindow(), 3)), choose = front && i.Wins.Count > 1;
+            if (front && i.All == 1 && i.Wins.Count == 1 && !Native.IsIconic(i.Wins[0].Handle) && Native.IsWindowEnabled(i.Wins[0].Handle)) { Interlocked.Increment(ref orders); Shell.Show(i.Wins[0].Handle, Native.SW_MINIMIZE, 0xF020); return; } // a window that a dialog blocks stays
             var mine = new HashSet<IntPtr>(i.Wins.Select(w => w.Handle)); var up = Shell.Windows().Select(w => w.Handle).Where(h => mine.Contains(h) && !Native.IsIconic(h)).ToList(); // from top to bottom
             Interlocked.Increment(ref orders); // an older click has nothing to say any more
             // A window needs a moment to go down after "Hide".
@@ -1006,7 +1030,7 @@ namespace MacShell
         // Puts each window right below the one before it. One after the other and with waiting, because windows of different programs
         // would otherwise be placed below a window that has not moved yet; so on a thread of its own, which a slow program may hold up.
         int orders;
-        void Order(List<IntPtr> l, bool show)
+        void Order(List<IntPtr> l, bool show, Action done = null)
         {
             if (l.Count < 2) return; int me = Interlocked.Increment(ref orders);
             var t = new Thread(delegate ()
@@ -1022,10 +1046,11 @@ namespace MacShell
                         return;
                     }
                     if (!Native.IsWindow(h) || GenieNative.IsHungAppWindow(h)) continue;
-                    if (show && !Native.ShowWindow(h, 4) && Native.IsIconic(h)) Shell.Show(h, 4, 0xF120); // SW_SHOWNOACTIVATE
+                    if (show && Native.IsIconic(h) && !Native.ShowWindow(h, 4) && Native.IsIconic(h)) Shell.Show(h, 4, 0xF120); // SW_SHOWNOACTIVATE; a window at the edge of the screen that is up already would lose its place by it
                     if (OnTop(h) || OnTop(above)) { if (!OnTop(h)) above = h; continue; }
                     Native.SetWindowPos(h, above, 0, 0, 0, 0, Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE); above = h;
                 }
+                if (done != null) try { done(); } catch (Exception e) { Log.Error("dock order", e); }
             }) { IsBackground = true, Name = "Order" }; t.Start();
         }
         readonly Dictionary<IntPtr, int> hiddenWins = new Dictionary<IntPtr, int>(); // and when
@@ -1055,7 +1080,7 @@ namespace MacShell
         void SetDrop(Item i) { if (dropOn != i) { dropOn = i; Kick(); } }
         void OnDrag(object s, DragEventArgs e)
         {
-            Item i = e.Data.GetDataPresent(DataFormats.FileDrop) ? Hit(CursorUnits().X) : null;
+            Item i = Hit(CursorUnits().X); Carry(i); if (PinHere(i, e)) return; if (!e.Data.GetDataPresent(DataFormats.FileDrop)) i = null; // anything can be carried on into a window, only files can be dropped here
             if (i != null && (i.Kind == Kind.Start || i.Kind == Kind.View || i == games || i == wallpapers)) i = null;
             SetDrop(i); e.Handled = true;
             if (i == null) e.Effects = DragDropEffects.None;
@@ -1064,9 +1089,10 @@ namespace MacShell
         }
         void OnDrop(object s, DragEventArgs e)
         {
-            Item i = dropOn; SetDrop(null); e.Handled = true;
+            Item i = dropOn; int slot = pinAt; SetDrop(null); Carry(null); NoPinHere(); e.Handled = true;
             var files = e.Data.GetData(DataFormats.FileDrop) as string[];
             e.Effects = DragDropEffects.None; // never report "moved": the source would then delete its files for good
+            if (slot >= 0 && files != null) { PinFiles(files, slot); return; }
             if (i == null || files == null || files.Length == 0) return;
             if (i.Kind == Kind.Bin)
                 Run(delegate { string err = DockShell.Recycle(files); if (err != null) Post(delegate { Notice(err); }); }, delegate { Notice("Не удалось переместить в Корзину"); });
@@ -1111,7 +1137,7 @@ namespace MacShell
             }
             else
             {
-                i.Wins.RemoveAll(w => !Native.IsWindow(w.Handle));
+                i.Wins.RemoveAll(w => !Native.IsWindow(w.Handle)); if (!windows) Jumps(i, m);
                 foreach (var w in i.Wins.Take(windows ? 24 : 12))
                 {
                     var x = w; string t = Native.Text(w.Handle); if (t.Length == 0) t = w.Title;
@@ -1148,6 +1174,8 @@ namespace MacShell
                     m.Add(null);
                 }
                 m.Add(new DockMenu.Entry(mac ? "Завершить" : i.Wins.Count == 1 ? "Закрыть окно" : "Закрыть все окна", delegate { foreach (var w in i.Wins) Shell.Close(w.Handle); }));
+                bool shift = (DockNative.GetAsyncKeyState(0x10) & 0x8000) != 0;
+                if (CanForce(i, shift)) m.Add(new DockMenu.Entry("Завершить принудительно", delegate { Force(i, shift); }));
                 if (group.Count > i.Wins.Count) m.Add(new DockMenu.Entry("Закрыть все окна", delegate { foreach (var w in group) Shell.Close(w.Handle); }));
             }
         }
@@ -1228,13 +1256,17 @@ namespace MacShell
     {
         public class Entry
         {
-            public string Text, Mark; public Action Do; public bool Enabled = true;
+            public string Text, Mark; public Action Do; public bool Enabled = true, Head; // Head: the title of a group
             public Entry(string text, Action a) { Text = text; Do = a; }
         }
         readonly Window w; readonly IntPtr h; readonly DispatcherTimer poll; readonly Action closed; bool done;
         static readonly int[] Keys = { 1, 2, 4, 0x1B };
+        readonly List<KeyValuePair<Action<bool>, Action>> rows = new List<KeyValuePair<Action<bool>, Action>>(); int row_ = -1; // for the arrow keys (DockExtras.cs)
+        public void Move(int step) { if (rows.Count == 0) return; if (row_ >= 0) rows[row_].Key(false); row_ = row_ < 0 ? step > 0 ? 0 : rows.Count - 1 : (row_ + step + rows.Count) % rows.Count; rows[row_].Key(true); }
+        public void Run() { if (row_ < 0) return; var a = rows[row_].Value; Dismiss(); a(); }
 
-        public DockMenu(List<Entry> entries, IntPtr owner, int cx, int bottom, MonitorInfo mon, Action closed)
+        // below: under that point instead of above it.
+        public DockMenu(List<Entry> entries, IntPtr owner, int cx, int bottom, MonitorInfo mon, Action closed, bool below = false)
         {
             this.closed = closed;
             var list = new StackPanel { Margin = new Thickness(5) };
@@ -1242,6 +1274,7 @@ namespace MacShell
             foreach (var e in entries)
             {
                 if (e == null) { list.Children.Add(new Border { Height = 1, Background = Theme.Rule, Margin = new Thickness(10, 5, 10, 5) }); continue; }
+                if (e.Head) { list.Children.Add(new MacText { Text = e.Text, FontFamily = Theme.Font, FontSize = Theme.CaptionSize, FontWeight = FontWeights.SemiBold, Foreground = Theme.SubText, Margin = new Thickness(marks ? 28 : 10, 5, 14, 3), MaxWidth = 340, TextTrimming = TextTrimming.CharacterEllipsis }); continue; }
                 var x = e;
                 var row = new Grid { Opacity = e.Enabled ? 1 : Theme.DisabledOpacity }; Action<Brush> ink = delegate (Brush c) { foreach (MacText t in row.Children) t.Foreground = c; };
                 row.Children.Add(new MacText { Text = e.Mark ?? "", FontFamily = Theme.Font, FontSize = 12, Foreground = Theme.Text, VerticalAlignment = VerticalAlignment.Center });
@@ -1252,12 +1285,15 @@ namespace MacShell
                     b.MouseEnter += delegate { b.Background = Theme.Selection; ink(Theme.OnAccent); }; b.MouseLeave += delegate { b.Background = Brushes.Transparent; ink(Theme.Text); };
                     b.MouseLeftButtonDown += delegate { b.Background = MenuBarModule.FlatButton.Deeper(Theme.Selection); };
                     b.MouseLeftButtonUp += delegate { Dismiss(); x.Do(); };
+                    rows.Add(new KeyValuePair<Action<bool>, Action>(delegate (bool on) { b.Background = on ? Theme.Selection : Brushes.Transparent; ink(on ? Theme.OnAccent : Theme.Text); if (on) b.BringIntoView(); }, x.Do));
                 }
                 list.Children.Add(b);
             }
+            // A long list on a low screen is scrolled.
+            var room = new ScrollViewer { Content = list, Focusable = false, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, MaxHeight = Math.Max(120, ((below ? mon.Bounds.Bottom : bottom) - mon.Bounds.Top) / mon.Scale - 12) }; room.Resources[typeof(System.Windows.Controls.Primitives.ScrollBar)] = SettingsWindow.ScrollStyle();
             var root = new Border
             {
-                Child = list, Background = Theme.Menu, BorderBrush = Theme.Stroke, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(Theme.CardRadius), MinWidth = 180, Margin = new Thickness(14),
+                Child = room, Background = Theme.Menu, BorderBrush = Theme.Stroke, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(Theme.CardRadius), MinWidth = 180, Margin = new Thickness(14),
                 Effect = new System.Windows.Media.Effects.DropShadowEffect { BlurRadius = 14, ShadowDepth = 3, Direction = 270, Opacity = Theme.Pick(0.36, 0.22) }
             };
             w = new Window
@@ -1271,7 +1307,7 @@ namespace MacShell
             double k = mon.Scale; // it is made on the main monitor and takes the scale of this one when it gets there
             int pw = (int)Math.Ceiling(root.DesiredSize.Width * k), ph = (int)Math.Ceiling(root.DesiredSize.Height * k), pad = (int)(14 * k);
             int left = Math.Max(mon.Bounds.Left, Math.Min(mon.Bounds.Right - pw, cx - pw / 2));
-            Native.SetWindowPos(h, Native.HWND_TOPMOST, left, bottom - ph + pad, 0, 0, Native.SWP_NOSIZE | Native.SWP_NOACTIVATE);
+            Native.SetWindowPos(h, Native.HWND_TOPMOST, left, below ? Math.Min(bottom - pad, mon.Bounds.Bottom - ph + pad) : bottom - ph + pad, 0, 0, Native.SWP_NOSIZE | Native.SWP_NOACTIVATE);
             w.Show();
             foreach (int key in Keys) DockNative.GetAsyncKeyState(key); // forget earlier presses
             Shell.ForegroundChanged += Dismiss;
@@ -1370,6 +1406,21 @@ namespace MacShell
                 }
                 var l = Import(); Save(l); return l;
             }
+        }
+
+        // A program or a shortcut to one, dropped on the Dock. null: it is neither. On a worker thread.
+        public static DockPin FromFile(string f)
+        {
+            string name = Path.GetFileNameWithoutExtension(f), id;
+            if (f.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+            {
+                if (!File.Exists(f)) return null; try { string s = FileVersionInfo.GetVersionInfo(f).FileDescription; if (!string.IsNullOrWhiteSpace(s)) name = s.Trim(); } catch (Exception) { } return new DockPin { Name = name, Target = f };
+            }
+            if (!f.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase)) return null; var e = JumpList.Shortcut(f, out id); if (e == null) return null;
+            if (id != null && id.Contains("!")) return new DockPin { Name = name, Aumid = id };
+            if (e.Path == null || !e.Path.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) || !File.Exists(e.Path)) return null;
+            string copies = Path.Combine(Log.Dir, "pins"), file = name + ".lnk"; Directory.CreateDirectory(copies); for (int n = 2; File.Exists(Path.Combine(copies, file)); n++) file = name + " " + n + ".lnk"; // the file of another pin stays as it is
+            File.Copy(f, Path.Combine(copies, file)); return new DockPin { Name = name, Target = e.Path, Args = e.Args, Aumid = id, Launch = "pins\\" + file };
         }
 
         // The user's taskbar pins, in taskbar order, File Explorer first. Read only; shortcuts are copied next to the exe.
@@ -1690,6 +1741,8 @@ namespace MacShell
             var list = new List<DockWin>();
             foreach (var w in Shell.Windows())
             {
+                // Windows puts a picture of its own in the place of a window that does not answer.
+                if (Native.Class(w.Handle) == "Ghost") { IntPtr real = DockNative.HungWindowFromGhostWindow(w.Handle); if (real == IntPtr.Zero) continue; uint owner; Native.GetWindowThreadProcessId(real, out owner); w.Pid = owner; w.ExePath = Native.ProcessPath(owner); w.Aumid = Shell.WindowAumid(real); }
                 var d = new DockWin { Handle = w.Handle, Title = w.Title, Exe = w.ExePath, Aumid = string.IsNullOrEmpty(w.Aumid) ? null : w.Aumid };
                 if (d.Exe == null) d.Proc = ProcessName(w.Pid);
                 else if (d.Exe.IndexOf("\\WindowsApps\\", StringComparison.OrdinalIgnoreCase) >= 0) d.Aumid = PackageAumid(w.Pid, d.Exe) ?? d.Aumid;
@@ -1742,17 +1795,24 @@ namespace MacShell
             finally { Marshal.ReleaseComObject(i); }
         }
 
-        public static void Start(string file, string args)
+        public static void Start(string file, string args, string verb = null)
         {
             string dir = null; try { if (Path.IsPathRooted(file)) dir = Path.GetDirectoryName(file); } catch (ArgumentException) { }
-            Native.Open(file, args, dir);
+            Native.Open(file, args, dir, verb);
         }
-        public static void Launch(DockPin p)
+        public static void Launch(DockPin p, string verb = null)
         {
-            if (p.Launch != null && File.Exists(p.LaunchPath)) Start(p.LaunchPath, null);
-            else if (p.Aumid != null && p.Aumid.Contains("!")) Start("shell:AppsFolder\\" + p.Aumid, null);
-            else if (p.Target != null) Start(p.Target, p.Args);
+            if (p.Launch != null && File.Exists(p.LaunchPath)) Start(p.LaunchPath, null, verb);
+            else if (p.Aumid != null && p.Aumid.Contains("!")) Start("shell:AppsFolder\\" + p.Aumid, null, verb);
+            else if (p.Target != null) Start(p.Target, p.Args, verb);
             else throw new FileNotFoundException("nothing to launch for " + p.Name);
+        }
+        // An entry of the program's own list (JumpList.cs).
+        public static void Jump(DockPin p, string runningExe, JumpEntry e)
+        {
+            if (e.File != null) { OpenFiles(p, runningExe, new[] { e.File }); return; }
+            if (e.Path != null) { Native.Open(e.Path, e.Args, e.Dir != null && Directory.Exists(e.Dir) ? e.Dir : null); return; }
+            uint pid; Marshal.ThrowExceptionForHR(((DockNative.IApplicationActivationManager)new DockNative.ApplicationActivationManager()).ActivateApplication(p.Aumid, e.Args, 0, out pid));
         }
         public static void OpenFiles(DockPin p, string runningExe, string[] files)
         {
@@ -1787,11 +1847,16 @@ namespace MacShell
                 {
                     if (d.DriveType != DriveType.Fixed || !d.IsReady) continue;
                     string dir = d.Name + "$Recycle.Bin\\" + sid;
-                    if (Directory.Exists(dir) && Directory.EnumerateFiles(dir, "$I*").Any()) return true;
+                    if (HasFiles(dir)) return true;
                 }
                 catch (IOException) { } catch (UnauthorizedAccessException) { }
             }
             return false;
+        }
+        // Each deleted item is two files: $Iname says where it was, $Rname is the item itself. Windows can leave a lone $I behind and does not show it.
+        internal static bool HasFiles(string dir)
+        {
+            return Directory.Exists(dir) && Directory.EnumerateFiles(dir, "$I*").Any(f => { string item = Path.Combine(dir, "$R" + Path.GetFileName(f).Substring(2)); return File.Exists(item) || Directory.Exists(item); });
         }
         // Moves files to the Recycle Bin. Returns a message when something was refused; never deletes for good.
         public static string Recycle(string[] files)
@@ -1850,6 +1915,7 @@ namespace MacShell
         [DllImport("user32.dll")] public static extern bool SetLayeredWindowAttributes(IntPtr h, uint key, byte alpha, uint flags);
         [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(POINT p);
         [DllImport("user32.dll")] public static extern short GetAsyncKeyState(int vk);
+        [DllImport("user32.dll")] public static extern IntPtr HungWindowFromGhostWindow(IntPtr h);
         [DllImport("user32.dll")] public static extern bool AllowSetForegroundWindow(int pid);
         [DllImport("user32.dll")] public static extern bool RegisterShellHookWindow(IntPtr h);
         [DllImport("user32.dll")] public static extern bool DeregisterShellHookWindow(IntPtr h);

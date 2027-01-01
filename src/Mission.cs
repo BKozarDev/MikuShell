@@ -146,7 +146,7 @@ namespace MacShell
             if (!spaces || Now == Phase.Closing) return; Guid now; var l = Spaces.Ids(out now); if (l.Count == 0) return;
             bool moved = now != desk && !(desk == Guid.Empty && ids.Count == 1); if (moved || !l.SequenceEqual(ids))
             {
-                ids = l; desk = now; foreach (var s in Stages) s.Strip.Set(ids, desk); if (moved) { EndDrag(false); settle = 2; Redraw(); } else { Gather(); Redraw(); }
+                EndCarry(false); if (naming != null && !l.SequenceEqual(ids)) EndName(false); ids = l; desk = now; foreach (var s in Stages) s.Strip.Set(ids, desk); if (moved) { EndDrag(false); settle = 2; Redraw(); } else { Gather(); Redraw(); }
             }
             else if (settle > 0) { if (--settle == 0) { if (go && desk != goal && unchecked(Environment.TickCount - goAt) < 1500) settle = 1; else Arrive(); } } // several steps away: on to the last one
             else if (go) { if (unchecked(Environment.TickCount - goAt) > 1500) go = false; } // Windows has not switched
@@ -165,6 +165,7 @@ namespace MacShell
             if (settle > 0 || go) return;
             if (h.Part == SpacePart.Plus) { if (Spaces.Ready) Spaces.Create((ok, id) => { if (!ok) System.Media.SystemSounds.Beep.Play(); }); else Spaces.KeyNew(); return; }
             Guid id0 = ids[h.N]; int at = ids.IndexOf(desk);
+            if (h.Part == SpacePart.Name) { Name(h.N); return; }
             if (h.Part == SpacePart.Close) { if (Spaces.Ready) Spaces.Remove(id0, ok => { if (!ok) System.Media.SystemSounds.Beep.Play(); }); else Spaces.KeyClose(); return; }
             if (id0 == desk) { Close(null, true); return; }
             go = true; goal = id0; goAt = Environment.TickCount; if (Spaces.Ready) Spaces.Switch(id0, ok => { if (!ok) { go = false; System.Media.SystemSounds.Beep.Play(); } }); else Spaces.KeySwitch(h.N - at);
@@ -175,6 +176,42 @@ namespace MacShell
             var strip = StripAt(p); var h = strip == null ? new SpaceHit() : strip.Hit(p); bool changed = false;
             foreach (var s in Stages) if (s.Strip != null) { var x = s.Strip == strip ? h : new SpaceHit(); if (!x.Same(s.Strip.Over)) { s.Strip.Over = x; changed = true; } }
             if (changed) Redraw(); return h.Part != SpacePart.None;
+        }
+
+        // ---- a name of one's own: a click on it, then type. Enter or a click elsewhere keeps it, Esc does not, nothing at all gives the number back.
+        MissionStrip naming; Guid named;
+        void Name(int n)
+        {
+            POINT p; Native.GetCursorPos(out p); var s = StripAt(p) ?? Stages.Select(x => x.Strip).FirstOrDefault(x => x != null); if (s == null || n >= ids.Count || !Spaces.Ready) return;
+            EndName(true); naming = s; named = ids[n]; s.Naming = n; s.Typed = s.NameOf(n); s.Fresh = true; Selected = null; Native.SetForegroundWindow(Stages.First(x => x.Strip == s).Handle); Redraw();
+        }
+        void EndName(bool keep)
+        {
+            var s = naming; if (s == null) return; naming = null; string text = s.Typed.Trim(); int n = s.Naming; bool same = s.Fresh; s.Naming = -1; Redraw(); if (!keep || same || n >= ids.Count || text == s.NameOf(n)) return;
+            Guid id = named; Spaces.Rename(id, text, ok => { if (!ok) System.Media.SystemSounds.Beep.Play(); else if (IsOpen) Guard(delegate { foreach (var x in Stages) if (x.Strip != null) x.Strip.Set(ids, desk); Redraw(); }); });
+        }
+        internal bool Typing { get { return naming != null; } }
+        internal void Type(char c)
+        {
+            var s = naming; if (s == null) return; if (c == '\b') { if (s.Fresh) s.Typed = ""; else if (s.Typed.Length > 0) s.Typed = s.Typed.Substring(0, s.Typed.Length - (s.Typed.Length > 1 && char.IsLowSurrogate(s.Typed[s.Typed.Length - 1]) ? 2 : 1)); }
+            else if (char.IsControl(c)) return; else { if (s.Fresh) s.Typed = ""; if (s.Typed.Length < 40) s.Typed += c; }
+            s.Fresh = false; Redraw();
+        }
+
+        // ---- the order: a desktop is carried to another place
+        MissionStrip carrier; Guid carriedId;
+        void Carry(POINT p)
+        {
+            if (carrier == null)
+            {
+                var s = StripAt(grip); int n = picked.N; picked = new SpaceHit(); if (s == null || n >= ids.Count) return; EndName(true); carrier = s; carriedId = ids[n]; s.Moving = n; s.Over = new SpaceHit(); MissionNative.SetCapture(Stages.First(x => x.Strip == s).Handle);
+            }
+            int slot = carrier.SlotAt(p.X); if (slot != carrier.Slot) { carrier.Slot = slot; } Redraw();
+        }
+        void EndCarry(bool drop)
+        {
+            var s = carrier; if (s == null) return; carrier = null; int from = s.Moving, slot = s.Slot; s.Moving = -1; MissionNative.ReleaseCapture(); Redraw(); if (!drop || from < 0 || from >= ids.Count || ids[from] != carriedId) return;
+            int to = slot > from ? slot - 1 : slot; if (to == from) return; Spaces.Place(carriedId, to, ok => { if (!ok) System.Media.SystemSounds.Beep.Play(); });
         }
 
         // A window that is being dragged to a desktop: small, in the hand, above everything.
@@ -197,7 +234,7 @@ namespace MacShell
             if (drop && over.Part == SpacePart.Desk && over.N < ids.Count && ids[over.N] != desk) { Spaces.Move(t.W.Handle, ids[over.N], done); return; }
             Run(Phase.Opening); Redraw(); // back to its place
         }
-        internal void LostCapture() { if (drag != null) EndDrag(false); }
+        internal void LostCapture() { if (drag != null) EndDrag(false); if (carrier != null) EndCarry(false); }
         // Shows everything at once, looking exactly like the desktop before; only then the thumbnails move.
         void Reveal() { Sentry(); foreach (var s in Stages) s.Reveal(); Run(Phase.Opening); Focus(); }
         // Everything else that can close the overview runs on the UI thread. If that thread hangs, this one makes the overview invisible,
@@ -225,10 +262,11 @@ namespace MacShell
             var t = Tiles.LastOrDefault(x => seen(x.W.Handle)); if (t != null) Shell.Activate(t.W.Handle);
             else if (spaces) Native.SetForegroundWindow(Native.FindWindow("Progman", null));
         }
-        void Focus()
+        void Focus() { focusAt = Environment.TickCount; Front(); }
+        void Front()
         {
             POINT p; Native.GetCursorPos(out p);
-            var s = Stages.FirstOrDefault(x => x.Contains(p)) ?? Stages[0]; focusAt = Environment.TickCount; Native.SetForegroundWindow(s.Handle);
+            var s = Stages.FirstOrDefault(x => x.Contains(p)) ?? Stages[0]; Native.SetForegroundWindow(s.Handle);
         }
 
         // Our other visible topmost windows (Dock, top bars, their menus), topmost first.
@@ -358,6 +396,7 @@ namespace MacShell
         {
             if (Now == Phase.Closed || Now == Phase.Closing) return;
             if (Now == Phase.Preparing) { Kill(); return; } // nothing is on the screen yet
+            EndName(true); EndCarry(false);
             if (drag != null) { drag = null; MissionNative.ReleaseCapture(); }
             Selected = pressed = null; Redraw();
             foreach (var t in Tiles.ToList()) { if (!Measure(t)) Drop(t); else foreach (var x in t.Thumbs) x.Src = Crop(t, x.Id); }
@@ -385,7 +424,7 @@ namespace MacShell
         {
             if (Now == Phase.Closed) return; Now = Phase.Closed; guards++;
             try { Render(false); CompositionTarget.Rendering -= Warm; watch.Stop(); clock.Stop(); } catch (Exception e) { Log.Error("mission", e); }
-            Selected = pressed = null; if (drag != null) { drag = null; MissionNative.ReleaseCapture(); }
+            Selected = pressed = null; naming = null; if (drag != null || carrier != null) { drag = null; carrier = null; MissionNative.ReleaseCapture(); }
             try { IntPtr f = Native.GetForegroundWindow(); if (!activated && Stages.Any(s => s.Handle == f)) GiveBack(); } catch (Exception e) { Log.Error("mission", e); }
             foreach (var s in Stages) try { s.Conceal(); } catch (Exception e) { Log.Error("mission", e); }
             foreach (var t in Tiles) try { Unregister(t); } catch (Exception e) { Log.Error("mission", e); }
@@ -412,8 +451,12 @@ namespace MacShell
             if (go || settle > 0) { away = 0; return; }
             IntPtr f = Native.GetForegroundWindow(); bool ours = Stages.Any(s => s.Handle == f); if (ours) focused = true;
             if (ours) { away = 0; return; }
-            // A full-screen game may give up the focus late.
-            if (!focused && (f == before || f == IntPtr.Zero)) { if (unchecked(Environment.TickCount - focusAt) >= 1500) Close(null, false); away = 0; return; }
+            // A full-screen game may give up the focus late. And Windows refuses it when the keys were let go in between, so it is asked for again.
+            if (!focused && (f == before || f == IntPtr.Zero))
+            {
+                int age = unchecked(Environment.TickCount - focusAt); away = 0; if (age >= 1500) Close(null, false); else if (age < 1200) { Shell.Claim(); Front(); }
+                return;
+            }
             if (++away >= (f == IntPtr.Zero ? 12 : 2)) Close(null, false);
         }
         static bool Held() { return (DockNative.GetAsyncKeyState(MissionNative.GetSystemMetrics(23) != 0 ? 2 : 1) & 0x8000) != 0; } // SM_SWAPBUTTON
@@ -429,14 +472,18 @@ namespace MacShell
             if (msg == 0x200) // WM_MOUSEMOVE; Windows also sends it when a window appears under a resting mouse
             {
                 if (p.X == cursor.X && p.Y == cursor.Y) return; cursor = p;
-                if (drag != null) { Hold(p); return; }
+                if (drag != null) { Hold(p); return; } if (carrier != null) { if (Held()) Carry(p); else EndCarry(false); return; }
+                if ((picked.Part == SpacePart.Desk || picked.Part == SpacePart.Name) && Spaces.Ready && ids.Count > 1 && settle == 0 && !go && Held() && Math.Abs(p.X - grip.X) > 6 * Stages[0].Monitor.Scale) { Carry(p); return; }
                 if (down && !Held()) { down = false; pressed = null; } // released over the Dock or the bar
                 double far = 6 * (pressed == null ? 1 : pressed.Stage.Monitor.Scale);
                 if (down && pressed != null && spaces && Spaces.Ready && Now == Phase.Open && (Math.Abs(p.X - grip.X) > far || Math.Abs(p.Y - grip.Y) > far)) { StartDrag(p); return; }
                 Select(spaces && OverStrip(p) ? null : Hit(p, false));
             }
             else if (msg == 0x202 && drag != null) { Hold(p); EndDrag(true); }
-            else if (msg == 0x201 && spaces && OverStrip(p)) { down = false; pressed = null; picked = StripAt(p).Hit(p); }
+            else if (msg == 0x202 && carrier != null) { Carry(p); EndCarry(true); }
+            else if (msg == 0x201 && naming != null && !(OverStrip(p) && StripAt(p) == naming && naming.Over.N == naming.Naming && naming.Over.Part == SpacePart.Name)) { EndName(true); picked = new SpaceHit(); down = false; pressed = null; } // a click elsewhere only ends the typing
+            else if (msg == 0x201 && naming != null) { naming.Fresh = false; Redraw(); }
+            else if (msg == 0x201 && spaces && OverStrip(p)) { down = false; pressed = null; picked = StripAt(p).Hit(p); grip = p; }
             else if (msg == 0x202 && picked.Part != SpacePart.None) { var strip = StripAt(p); var h = strip == null ? new SpaceHit() : strip.Hit(p); var was = picked; picked = new SpaceHit(); if (h.Same(was) && (h.Part == SpacePart.Plus || h.N < ids.Count)) Choose(h); }
             else if (msg == 0x201) { picked = new SpaceHit(); pressed = Hit(p, true); down = true; grip = p; }
             else if (msg == 0x202 && down)
@@ -449,7 +496,10 @@ namespace MacShell
         internal bool Key(int vk)
         {
             if (Now != Phase.Opening && Now != Phase.Open) return false; if (drag != null) { if (vk == 0x1B) EndDrag(false); return true; }
+            if (carrier != null) { if (vk == 0x1B) EndCarry(false); return true; }
+            if (naming != null) { if (vk == 0x1B) EndName(false); else if (vk == 0x0D) EndName(true); else if (vk == 0x23 || vk == 0x27) { naming.Fresh = false; Redraw(); } else return false; return true; } // letters come as WM_CHAR
             if (vk == 0x1B) Close(null, true);
+            else if (vk == 0x71 && spaces && ids.IndexOf(desk) >= 0) Name(ids.IndexOf(desk)); // F2, as everywhere
             else if (vk == 0x0D) { if (Selected != null) Close(Selected, true); }
             else if (vk >= 0x25 && vk <= 0x28) Move(vk);
             else return false;
@@ -592,6 +642,7 @@ namespace MacShell
             }
             else if (msg == 0x215 && l != source.Handle) owner.Guard(owner.LostCapture); // WM_CAPTURECHANGED
             else if (msg == 0x100) { bool used = false; int vk = w.ToInt32(); owner.Guard(delegate { used = owner.Key(vk); }); handled = used; }
+            else if (msg == 0x102 && owner.Typing) { char c = (char)w.ToInt64(); handled = true; owner.Guard(delegate { owner.Type(c); }); } // WM_CHAR
             else if (msg == 0x10) { handled = true; owner.Guard(owner.Closing); }   // WM_CLOSE
             else if (msg == 0x7E || msg == 0x2E0) { handled = true; source.Dispatcher.BeginInvoke(new Action(owner.Displays)); } // WM_DISPLAYCHANGE, WM_DPICHANGED
             return IntPtr.Zero;
